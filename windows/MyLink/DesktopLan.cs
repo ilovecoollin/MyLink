@@ -28,20 +28,26 @@ internal readonly record struct LanAddress(IPAddress Address, int Prefix)
     internal static LanAddress[] Local() => NetworkInterface.GetAllNetworkInterfaces()
         .Where(n => n.OperationalStatus == OperationalStatus.Up &&
             n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211)
-        .Select(n => n.GetIPProperties())
-        .OrderByDescending(n => n.GatewayAddresses.Any(g => Private(g.Address)))
-        .SelectMany(n => n.UnicastAddresses)
+        .Select(n => (Properties: n.GetIPProperties(), n.Speed))
+        .OrderByDescending(n => n.Properties.GatewayAddresses.Any(g => Private(g.Address)))
+        .ThenByDescending(n => n.Speed)
+        .SelectMany(n => n.Properties.UnicastAddresses)
         .Where(ip => Private(ip.Address) && ip.PrefixLength is >= 8 and <= 31)
         .Select(ip => new LanAddress(ip.Address, ip.PrefixLength)).Distinct().Take(6).ToArray();
 }
 
-internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress[] addresses) : IDisposable
+internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress[] addresses, int attempt = 1) : IDisposable
 {
     // All control messages including both ephemeral keys travel on the existing relay.
     internal const byte Hello = 0xE0, Invite = 0xE1, Offer = 0xE2, Switch = 0xE3, Back = 0xE4, Lease = 0xE5,
         Protection = 0xE6, CaptureChoice = 0xE7, CaptureStatus = 0xE8,
-        VideoReport = 0xE9, ShowPlayer = 0xEA;
-    private sealed record Introduction(string[] Addresses, string Key, int Port);
+        VideoReport = 0xE9, ShowPlayer = 0xEA, ReversePort = 0xEB, Pipeline = 0xEC;
+    // The original fields stay compatible with v0.2.2–6. An old peer omits
+    // Attempt and always dials from the viewer to the host.
+    private sealed record Introduction(string[] Addresses, string Key, int Port, int Attempt = 0, string? Target = null);
+    private readonly TaskCompletionSource<int> reverse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal bool SupportsRetry { get; private set; }
+    private int waitingForPort;
     private readonly DesktopCipher cipher = new(instance, id, viewer);
     private readonly SemaphoreSlim writing = new(1);
     private readonly TcpClient socket = new(AddressFamily.InterNetwork) { NoDelay = true };
@@ -50,58 +56,95 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
     private bool disposed;
 
     internal byte[] Invitation() => [Invite, .. JsonSerializer.SerializeToUtf8Bytes(
-        new Introduction(addresses.Select(a => a.Address.ToString()).ToArray(), cipher.PublicKey, 0))];
+        new Introduction(addresses.Select(a => a.Address.ToString()).ToArray(), cipher.PublicKey, 0, attempt))];
+
+    internal static IEnumerable<(IPAddress Local, IPAddress Peer)> Routes(LanAddress[] local, string[] advertised)
+    {
+        // Both lists are ranked. Avoid selecting a virtual subnet ahead of
+        // an Ethernet or Wi-Fi interface with a default gateway.
+        return (from own in local.Select((net, rank) => (net, rank))
+                from peer in advertised.Select((ip, rank) => (ip, rank))
+                let ip = IPAddress.TryParse(peer.ip, out var parsed) ? parsed : null
+                where ip != null && own.net.Contains(ip)
+                orderby own.rank + peer.rank
+                select (own.net.Address, ip)).Distinct();
+    }
+
+    internal void ReceivePort(byte[] packet)
+    {
+        if (viewer || packet.Length != 7 || packet[0] != ReversePort || waitingForPort == 0 ||
+            BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(1)) != waitingForPort) return;
+        var port = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(5));
+        if (port >= 49152) reverse.TrySetResult(port);
+    }
 
     internal async Task<bool> Connect(byte[] message, Func<byte[], Task> relay)
     {
         if (message.Length is < 2 or > 1024 || message[0] != (viewer ? Offer : Invite)) return false;
         var intro = JsonSerializer.Deserialize<Introduction>(message.AsSpan(1));
         if (intro?.Addresses is not { Length: >= 1 and <= 6 } || intro.Key is not { Length: 124 } ||
-            (viewer && (intro.Port is < 49152 or > 65535 || intro.Addresses.Length != 1))) return false;
-        foreach (var value in intro.Addresses)
+            intro.Attempt < 0 || (viewer && (intro.Addresses.Length != 1 ||
+            (intro.Attempt != 0 && intro.Attempt != attempt)))) return false;
+        SupportsRetry = intro.Attempt > 0;
+        bool backwards = SupportsRetry && intro.Attempt % 2 == 0;
+        if (viewer && (backwards ? intro.Port != 0 : intro.Port is < 49152 or > 65535)) return false;
+        var routes = Routes(addresses, intro.Addresses)
+            .Where(pair => !viewer || !SupportsRetry || pair.Local.ToString() == intro.Target).ToArray();
+        if (routes.Length == 0) return false;
+        // Give each matching pair a chance in both directions. Never open
+        // a wildcard listener or accept an address outside the selected pair.
+        var (local, remote) = routes[viewer || !SupportsRetry ? 0 : ((intro.Attempt - 1) / 2) % routes.Length];
+        cipher.Connect(intro.Key);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
+        timeout.CancelAfter(SupportsRetry ? 2200 : 4000);
+        var ct = timeout.Token;
+        byte[] Answer(int port) => [Offer, .. JsonSerializer.SerializeToUtf8Bytes(
+            new Introduction([local.ToString()], cipher.PublicKey, port, intro.Attempt, remote.ToString()))];
+        if (viewer != backwards)
         {
-            if (!IPAddress.TryParse(value, out var remote)) continue;
-            foreach (var local in addresses)
+            int port = intro.Port;
+            if (backwards)
             {
-                if (!local.Contains(remote)) continue;
-                cipher.Connect(intro.Key);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
-                timeout.CancelAfter(4000);
-                var ct = timeout.Token;
-                if (viewer)
-                {
-                    socket.Client.Bind(new IPEndPoint(local.Address, 0));
-                    await socket.ConnectAsync(remote, intro.Port, ct);
-                }
-                else
-                {
-                    using var listener = new TcpListener(local.Address, 0) { ExclusiveAddressUse = true };
-                    listener.Start(1);
-                    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-                    if (port < 49152) return false;
-                    await relay([Offer, .. JsonSerializer.SerializeToUtf8Bytes(
-                        new Introduction([local.Address.ToString()], cipher.PublicKey, port))]);
-                    var accepted = await listener.AcceptSocketAsync(ct);
-                    if (accepted.RemoteEndPoint is not IPEndPoint peer || !peer.Address.Equals(remote))
-                    {
-                        accepted.Dispose();
-                        return false;
-                    }
-                    socket.Client.Dispose();
-                    socket.Client = accepted;
-                    socket.NoDelay = true;
-                }
-                stream = socket.GetStream();
-                // Prove possession of fresh call-bound keys in both directions
-                // before processing any input or sending even a single pixel.
-                if (viewer) await Write([1], ct);
-                var proof = await Read(1, ct);
-                if (proof.Length != 1 || proof[0] != (viewer ? 2 : 1)) return false;
-                if (!viewer) await Write([2], ct);
-                return true;
+                waitingForPort = intro.Attempt;
+                await relay(Answer(0));
+                port = await reverse.Task.WaitAsync(ct);
             }
+            socket.Client.Bind(new IPEndPoint(local, 0));
+            await socket.ConnectAsync(remote, port, ct);
         }
-        return false;
+        else
+        {
+            using var listener = new TcpListener(local, 0) { ExclusiveAddressUse = true };
+            listener.Start(1);
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            if (port < 49152) return false;
+            if (backwards)
+            {
+                byte[] response = new byte[7];
+                response[0] = ReversePort;
+                BinaryPrimitives.WriteInt32BigEndian(response.AsSpan(1), intro.Attempt);
+                BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(5), (ushort)port);
+                await relay(response);
+            }
+            else await relay(Answer(port));
+            var accepted = await listener.AcceptSocketAsync(ct);
+            if (accepted.RemoteEndPoint is not IPEndPoint peer || !peer.Address.Equals(remote))
+            {
+                accepted.Dispose();
+                return false;
+            }
+            socket.Client.Dispose();
+            socket.Client = accepted;
+            socket.NoDelay = true;
+        }
+        stream = socket.GetStream();
+        // Prove possession of fresh call-bound keys in both directions
+        // before processing any input or sending even a single pixel.
+        if (viewer) await Write([1], ct);
+        var proof = await Read(1, ct);
+        if (proof.Length != 1 || proof[0] != (viewer ? 2 : 1)) return false;
+        if (!viewer) await Write([2], ct);
+        return true;
     }
 
     internal async Task Write(byte[] payload, CancellationToken ct = default)

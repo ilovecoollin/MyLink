@@ -161,6 +161,43 @@ internal static partial class Program
         var decoded = DesktopWindow.Decode(await pending, true);
         Expect(decoded.PixelWidth == 1920, "Bad size");
         Console.WriteLine($"PASS Direct IPC {decoded.Width} DIP, {decoded.PixelWidth} pixels");
+        foreach (int attempt in new[] { 0, 2, 3 })
+        {
+            using var controller = new DesktopLan(instance, id, true, net, attempt);
+            using var shared = new DesktopLan(instance, id, false, net);
+            Task<bool>? dial = null;
+            var established = await shared.Connect(controller.Invitation(), offer =>
+            {
+                dial = controller.Connect(offer, response =>
+                {
+                    Expect(attempt == 2, "Unexpected reverse listener");
+                    shared.ReceivePort(response);
+                    return Task.CompletedTask;
+                });
+                return Task.CompletedTask;
+            });
+            Expect(established && dial != null && await dial && controller.SupportsRetry == (attempt != 0),
+                "Legacy or reverse TCP connection failed");
+            await shared.Write(frame);
+            Expect((await controller.Read(2 * 1024 * 1024)).SequenceEqual(frame), "Corrupt frame after negotiation");
+            await controller.Write(DesktopInput.Next);
+            Expect((await shared.Read(1025)).SequenceEqual(DesktopInput.Next), "Control lost after negotiation");
+        }
+        Console.WriteLine("PASS legacy, reverse and new LAN handshakes with two-way payloads");
+        using (var source = new System.Drawing.Bitmap(3840, 2160, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+        {
+            using (var canvas = System.Drawing.Graphics.FromImage(source))
+            {
+                canvas.Clear(System.Drawing.Color.Navy);
+                canvas.FillRectangle(System.Drawing.Brushes.Lime, 1920, 1080, 1920, 1080);
+            }
+            using var stream = new MemoryStream(WindowsSurface.Encode(source, true));
+            using var reduced = new System.Drawing.Bitmap(stream);
+            Expect(reduced.Width == 1920 && reduced.Height == 1080 && reduced.GetPixel(0, 0).B > 100 &&
+                reduced.GetPixel(1890, 1070).G > 220 && reduced.GetPixel(920, 1050).G < 15 &&
+                reduced.GetPixel(1800, 500).G < 15, "Bad 4K region or color");
+        }
+        Console.WriteLine($"PASS 4K to 1080p corners and colors, local candidate count={LanAddress.Local().Length}");
 
         using var impostor = new DesktopLan(instance, Guid.NewGuid(), true, net);
         using var destination = new DesktopLan(instance, id, false, net);
@@ -193,12 +230,21 @@ internal static partial class Program
         public int Releases;
         public int DirectFrames;
         public int CloudFrames;
+        public volatile int CloudDelay;
+        public volatile Func<byte[]>? Pattern;
         public void Release() => Releases++;
-        public void Apply(DesktopInput input) => Inputs.Add(input);
+        public long LastMove;
+        public void Apply(DesktopInput input)
+        {
+            if (input.Action == DesktopAction.Move) LastMove = System.Diagnostics.Stopwatch.GetTimestamp();
+            Inputs.Add(input);
+        }
         public CaptureMode ActiveMode { get; private set; }
         public byte[] Capture(bool direct, CaptureMode mode)
         {
             ActiveMode = mode;
+            if (direct && Pattern is { } video) return video();
+            if (!direct && CloudDelay > 0) Thread.Sleep(CloudDelay);
             using var sample = new System.Drawing.Bitmap(1920, 1080);
             using (var canvas = System.Drawing.Graphics.FromImage(sample))
             {
@@ -320,6 +366,16 @@ internal static partial class Program
                 .Any(ip => lan.Contains(IPAddress.Parse(ip))), "Bad LAN boundary");
         Expect(!new DesktopInput(DesktopAction.Text, Text: "abc\0").Valid &&
             !new DesktopInput(DesktopAction.Text, Text: new string('字', 513)).Valid, "Unbounded text packet");
+        var routes = DesktopLan.Routes([lan, new(IPAddress.Parse("10.8.1.3"), 24)],
+            ["192.168.5.45", "10.8.1.10", "192.168.5.255", "8.8.8.8", "10.8.1.3"]).ToArray();
+        Expect(routes.Length == 2 && routes[0].Local.Equals(lan.Address) && routes[1].Peer.Equals(IPAddress.Parse("10.8.1.10")),
+            "Invalid LAN route priority or scope");
+        Expect(MainWindow.CaptureGap(true, true, 50) <= 16 && MainWindow.CaptureGap(true, true, 500) >= 40,
+            "Video gaps confused with idle desktop");
+        Expect(MainWindow.RelayDepth(true, 120, 50000) == 2 &&
+            MainWindow.RelayDepth(false, 120, 50000) == 1 && MainWindow.RelayDepth(true, 120, 1) == 1 &&
+            MainWindow.RelayDepth(true, 320, 50000) == 1 && MainWindow.RelayDepth(true, 120, 210000) == 1,
+            "Unexpected relay queue depth");
         var origin = new Uri("http://127.0.0.1:8812");
         using var http = new HttpClient { BaseAddress = origin };
         http.DefaultRequestHeaders.Add("Origin", origin.GetLeftPart(UriPartial.Authority));
@@ -483,13 +539,24 @@ internal static partial class Program
                 FindVisual<TextBlock>(a.RemoteWindow, t => t.IsVisible && t.Text.Contains("遮蔽")) == null, "Stale protection warning");
             Expect(a.RemoteWindow?.Direct == true && right.DirectFrames > start + 1, "LAN stream stalled");
             Console.WriteLine($"PASS authenticated loopback, 1080p synthetic frames in 2 s: {right.DirectFrames-start}");
+            if (Environment.GetEnvironmentVariable("MYLINK_VIDEO_CHECK") == "1")
+                await MeasureVideo(remote, right);
             var relayed = right.CloudFrames;
+            right.CloudDelay = 90;
             a.DropLocalRoute();
             await Until(() => a.RemoteWindow is { Direct: false } && right.CloudFrames >= relayed + 3, "Relay failover stalled");
+            await Until(() => !remote.Direct && a.PendingFrames == 2, "No pipelining on a delayed relay");
+            right.CloudDelay = 0;
             remote.SourcePicker.SelectedIndex = (int)CaptureMode.DXGI;
-            await Until(() => remote.ActiveMode == CaptureMode.DXGI && remote.SourcePicker.IsEnabled &&
-                !remote.Direct && right.ActiveMode == CaptureMode.DXGI, "Relay source change failed");
+            await Until(() => a.RemoteWindow == null || remote.Direct ||
+                (remote.ActiveMode == CaptureMode.DXGI && remote.SourcePicker.IsEnabled &&
+                right.ActiveMode == CaptureMode.DXGI), "Relay source change failed");
+            Expect(a.RemoteWindow == remote && !remote.Direct, $"Relay interrupted during source change: {remote.ActiveMode}/{right.ActiveMode} {a.Message.Text}/{b.Message.Text}");
             Console.WriteLine("PASS live LAN to relay fallback, IME composition and Unicode");
+            var beforeRetry = right.DirectFrames;
+            await Until(() => remote.Direct && right.DirectFrames > beforeRetry + 2, "LAN never recovered");
+            Expect(remote.HasFrame && remote.ActiveMode == CaptureMode.DXGI, "Recovery reset the viewer");
+            Console.WriteLine("PASS automatic return to LAN on same call with reversed TCP direction");
             right.Video = VideoStatus.Black;
             await Until(() => remote.Video == VideoStatus.Black, "Missing black frame warning");
             await Click(a, remote.OpenPlayer);

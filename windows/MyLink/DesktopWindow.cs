@@ -84,7 +84,7 @@ internal sealed class DesktopWindow : Window
         }
         else status.ToolTip = FrameTip;
     }
-    private const string FrameTip = "FPS 只計算有變化的畫面。回應時間從要求畫面算到解碼完成，包含網路和擷取。";
+    private const string FrameTip = "FPS 只計算有變化的畫面。Mbps 是實際收到的影像資料量。畫面回應從要求畫面算到解碼完成，包含網路和擷取。";
     private readonly Image screen = new() { Stretch = Stretch.Uniform, Focusable = true, ClipToBounds = true };
     private readonly DispatcherTimer moves = new() { Interval = TimeSpan.FromMilliseconds(24) };
     private readonly TextBox ime = new()
@@ -96,6 +96,7 @@ internal sealed class DesktopWindow : Window
     private bool composing;
     private long sampledAt = Environment.TickCount64;
     private int frames;
+    private long receivedBytes, lastMove;
     private int response;
     private readonly string peer;
     internal bool Direct { get; private set; }
@@ -241,8 +242,16 @@ internal sealed class DesktopWindow : Window
         };
         screen.MouseWheel += (_, e) => Pointer(e, DesktopAction.Wheel, (short)Math.Clamp(e.Delta, -1200, 1200));
         screen.MouseMove += (_, e) => Pointer(e, DesktopAction.Move, 0);
-        moves.Tick += (_, _) => { if (move is { } point) { move = null; Control?.Invoke(point); } };
-        moves.Start();
+        moves.Tick += (_, _) =>
+        {
+            moves.Stop();
+            if (move is { } point)
+            {
+                move = null;
+                lastMove = Environment.TickCount64;
+                Control?.Invoke(point);
+            }
+        };
         screen.LostMouseCapture += (_, _) =>
         {
             if (Mouse.LeftButton == MouseButtonState.Pressed || Mouse.RightButton == MouseButtonState.Pressed ||
@@ -302,8 +311,24 @@ internal sealed class DesktopWindow : Window
         static ushort Map(double pos, double size) => (ushort)(Math.Clamp(pos / Math.Max(1, size - 1), 0, 1) * ushort.MaxValue);
         var input = new DesktopInput(action, Map(p.X, screen.ActualWidth), Map(p.Y, screen.ActualHeight), value);
         e.Handled = true;
-        move = action == DesktopAction.Move ? input : null;
-        if (move == null) Control?.Invoke(input);
+        // Send the first movement immediately. Coalesce only subsequent mouse
+        // samples in a burst, never button transitions, wheel events or keys.
+        long now = Environment.TickCount64;
+        long remaining = (Direct ? 6 : 24) - (now - lastMove);
+        if (action == DesktopAction.Move && remaining > 0)
+        {
+            move = input;
+            if (!moves.IsEnabled)
+            {
+                moves.Interval = TimeSpan.FromMilliseconds(remaining);
+                moves.Start();
+            }
+            return;
+        }
+        moves.Stop();
+        move = null;
+        lastMove = now;
+        Control?.Invoke(input);
     }
 
     internal static BitmapSource Decode(byte[] jpeg, bool direct = false)
@@ -320,20 +345,21 @@ internal sealed class DesktopWindow : Window
     internal void SetPath(bool direct)
     {
         Direct = direct;
-        moves.Interval = TimeSpan.FromMilliseconds(direct ? 12 : 24);
+        receivedBytes = lastMove = 0;
         sampledAt = Environment.TickCount64;
         frames = response = 0;
         status.Text = peer + (direct ? "    ·    區網直連" : "    ·    雲端中繼");
         status.ToolTip = FrameTip;
     }
 
-    internal void Display(BitmapSource? frame, long elapsed)
+    internal void Display(BitmapSource? frame, long elapsed, int bytes)
     {
         bool first = !HasFrame;
         if (frame != null)
         {
             screen.Source = frame;
             frames++;
+            receivedBytes += bytes;
             if (first && IsActive) FocusInput();
         }
         response = (int)(response == 0 ? elapsed : .8 * response + .2 * elapsed);
@@ -347,8 +373,10 @@ internal sealed class DesktopWindow : Window
             VideoStatus.Black => "  ·  影片全黑，可試相容播放",
             _ => ""
         };
-        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {peer}";
+        double rate = receivedBytes * .008 / (now - sampledAt);
+        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {rate:0.#} Mbps  ·  {peer}";
         sampledAt = now;
+        receivedBytes = 0;
         frames = 0;
     }
 }

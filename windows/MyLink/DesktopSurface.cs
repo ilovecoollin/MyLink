@@ -3,6 +3,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Windows.Forms;
 
@@ -18,6 +20,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     internal static readonly DesktopInput Negotiate = new(DesktopAction.Frame, 0x4D4C, 2);
     internal static readonly DesktopInput CaptureOptions = new(DesktopAction.Frame, 0x4D4C, 3);
     internal static readonly DesktopInput VideoOptions = new(DesktopAction.Frame, 0x4D4C, 4);
+    internal static readonly DesktopInput StreamOptions = new(DesktopAction.Frame, 0x4D4C, 5);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -194,15 +197,20 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         PlayerPatch? patch = null)
     {
         double ratio = Math.Min(1, Math.Min((direct ? 1920d : 1440d) / full.Width, (direct ? 1080d : 900d) / full.Height));
-        foreach (long quality in direct ? new long[] { 85, 68, 52 } : new long[] { 60, 42, 30 })
+        foreach (long quality in direct ? new long[] { 88, 72, 52 } : new long[] { 60, 42, 30 })
         {
-            using var scaled = new Bitmap(Math.Max(1, (int)(full.Width * ratio)), Math.Max(1, (int)(full.Height * ratio)),
-                PixelFormat.Format32bppRgb);
-            using (var g = Graphics.FromImage(scaled))
+            // WGC already contains the cursor. Encode its read-only pixels directly
+            // unless we actually need to draw or change size.
+            using var scaled = ratio == 1 && patch == null && !cursorVisible ? null :
+                new Bitmap(Math.Max(1, (int)(full.Width * ratio)), Math.Max(1, (int)(full.Height * ratio)),
+                    PixelFormat.Format32bppRgb);
+            if (scaled != null)
             {
+                bool reduced = ratio == .5 && TryHalfSize(full, scaled);
+                using var g = Graphics.FromImage(scaled);
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 if (ratio == 1) g.DrawImageUnscaled(full, 0, 0);
-                else g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+                else if (!reduced) g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
                 patch?.Draw(g, full.Size, scaled.Size);
                 var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
                 if (cursorVisible && GetCursorInfo(ref cursor) && cursor.Flags == 1)
@@ -215,11 +223,42 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             using var stream = new MemoryStream();
             using var options = new EncoderParameters(1);
             options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-            scaled.Save(stream, Jpeg, options);
+            (scaled ?? full).Save(stream, Jpeg, options);
             if (stream.Length <= (direct ? 2048 : 255) * 1024) return stream.ToArray();
             ratio *= .72;
         }
         throw new InvalidDataException();
+    }
+
+    // Common 4K -> 1080p path. Average each 2x2 block of BGRA pixels, respecting
+    // the GPU's row pitch. Other layouts and CPUs keep the GDI+ resampler.
+    private static unsafe bool TryHalfSize(Bitmap full, Bitmap scaled)
+    {
+        if (!Avx2.IsSupported || full.Width % 8 != 0 || full.Width != 2 * scaled.Width ||
+            full.Height != 2 * scaled.Height || full.PixelFormat != PixelFormat.Format32bppRgb) return false;
+        var src = full.LockBits(new Rectangle(Point.Empty, full.Size), ImageLockMode.ReadOnly, full.PixelFormat);
+        try
+        {
+            var dst = scaled.LockBits(new Rectangle(Point.Empty, scaled.Size), ImageLockMode.WriteOnly, scaled.PixelFormat);
+            try
+            {
+                var even = Vector256.Create(0, 2, 4, 6, 0, 0, 0, 0);
+                for (int y = 0; y < dst.Height; y++)
+                {
+                    byte* row = (byte*)src.Scan0 + 2 * y * src.Stride;
+                    byte* output = (byte*)dst.Scan0 + y * dst.Stride;
+                    for (int x = 0; x < src.Width; x += 8)
+                    {
+                        var vertical = Avx2.Average(Vector256.Load(row + 4 * x), Vector256.Load(row + src.Stride + 4 * x));
+                        var pixels = Avx2.Average(vertical, Avx2.ShiftRightLogical128BitLane(vertical, 4));
+                        Avx2.PermuteVar8x32(pixels.AsInt32(), even).GetLower().AsByte().Store(output + 2 * x);
+                    }
+                }
+            }
+            finally { scaled.UnlockBits(dst); }
+        }
+        finally { full.UnlockBits(src); }
+        return true;
     }
 
     public void Apply(DesktopInput input)

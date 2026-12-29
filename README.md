@@ -1,20 +1,22 @@
 # MyLink Personal ｜ Email 登入與遠端桌面
 
-**v0.2.6 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.7 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 兩端都升級後，可使用主控端中文輸入法。相同私有 IPv4 子網優先嘗試加密直連。若前景 MPC-HC 的影片區域全黑，預設的 WGC 模式會嘗試從播放器視窗補回影像。仍無畫面時，可從遠端視窗上方按「相容播放」，在被控端選擇本機 MP4 靜音播放。已有 v0.2.1 的個人服務可直接沿用。
 
 **[虛擬顯示器](docs/windows-client.md#虛擬顯示器)**　若共用螢幕切走後 K-Lite 變成黑畫面，請先在被控端的「我的裝置」勾選「分享時若沒有螢幕，自動使用虛擬顯示器」。此功能預設關閉，首次啟用須允許安裝驅動。偵測到實體螢幕或分享結束後，MyLink 會釋放自己建立的顯示器。
 
+**v0.2.7 區網直連**　兩端更新後會依序嘗試相符的私有網卡和兩個連線方向。直連中斷時先回到中繼，再自動嘗試恢復直連。減少影片空幀造成的停頓、加速 4K 縮圖，並在遠端視窗顯示影像流量。
+
 **v0.2.6 連線修正**　若 v0.2.5 在勾選虛擬顯示器後，雙擊電腦圖示只短暫顯示遠端視窗，請在兩台電腦按「檢查更新」。升級後可沿用原本的登入、配對和驅動程式。
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.6](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.6/MyLink-Setup-0.2.6-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.6)
+**[下載 Windows x64 安裝程式 v0.2.7](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.7/MyLink-Setup-0.2.7-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.7)
 
-第一次使用請執行 `MyLink-Setup-0.2.6-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+第一次使用請執行 `MyLink-Setup-0.2.7-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
 
-若已安裝 v0.1.5 至 v0.2.5，可在每台電腦按「檢查更新」。如尚未使用 v0.2.1 以上的個人服務，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.6，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
+若已安裝 v0.1.5 至 v0.2.6，可在每台電腦按「檢查更新」。如尚未使用 v0.2.1 以上的個人服務，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.7，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
 安裝或升級後，桌面會出現 MyLink Personal 捷徑。最小化後仍會同步，按一下通知區圖示或雙擊桌面捷徑就能回到原視窗。按右上角 × 或在通知區按右鍵選「結束 MyLink」才會離線。
 
@@ -50,7 +52,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.6 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.7 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -103,7 +105,7 @@ npm run dev
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
 - 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
-- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.6 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
+- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.7 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。僅有配對碼無法使用遠端桌面。在學校使用前請確認服務商的資料保存、位置和資安規範。
 
 ## 驗證

@@ -24,11 +24,20 @@ public partial class MainWindow
         public bool Ready, Processing, Presented;
         public int Writes;
         public byte[]? Previous;
+        public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Idle, Protected;
+        public DesktopLan? Lan;
+        public readonly Queue<long> Requested = new();
+        public int Credits;
+        public long LastCapture, LastRelay = Environment.TickCount64, LastLease;
+        public TaskCompletionSource? Wake;
+        public Task<byte[]>? Capture;
     }
 
     private Call? call;
     internal DesktopWindow? RemoteWindow => call?.Window;
     internal Func<IDesktopSurface> CreateSurface { get; init; } = () => new WindowsSurface();
+    internal Func<LanAddress[]> LocalNetworks { get; init; } = LanAddress.Local;
+    internal void DropLocalRoute() => call?.Lan?.Dispose();
     internal event Action<DesktopWindow>? OpeningDesktop;
 
     private void ConfigureDesktop()
@@ -89,7 +98,7 @@ public partial class MainWindow
         window.Control += input =>
         {
             if (call == current && current.Viewer && current.Ready && window.HasFrame)
-                _ = SendPacket(current, input.Encode());
+                _ = SendInputPacket(current, input.Encode());
         };
         OpeningDesktop?.Invoke(window);
         window.Show();
@@ -98,10 +107,16 @@ public partial class MainWindow
         current.Timer.Tick += (_, _) =>
         {
             if (call != current) return;
-            if (Environment.TickCount64 - current.Activity > 10000 ||
+            long now = Environment.TickCount64;
+            if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 !window.IsVisible || (!viewer && window.WindowState == WindowState.Minimized) ||
                 current.Surface?.Available == false)
                 EndDesktop(message: "已中斷遠端桌面。");
+            else if (current.Direct && now - current.LastLease >= 1900)
+            {
+                current.LastLease = now;
+                _ = SendPacket(current, [DesktopLan.Lease]);
+            }
         };
         current.Timer.Start();
         return current;
@@ -126,7 +141,15 @@ public partial class MainWindow
         current.Timer.Stop();
         SystemEvents.SessionSwitch -= DesktopSessionChanged;
         SystemEvents.PowerModeChanged -= DesktopPowerChanged;
+        current.Lan?.Dispose();
+        current.Wake?.TrySetResult();
         current.Surface?.Release();
+        if (current.Surface is IDisposable resources)
+        {
+            if (current.Capture is { IsCompleted: false } capture)
+                _ = capture.ContinueWith(_ => resources.Dispose(), TaskScheduler.Default);
+            else resources.Dispose();
+        }
         current.Cipher.Dispose();
         current.Previous = null;
         if (close) current.Window.Close();
@@ -161,7 +184,7 @@ public partial class MainWindow
             if (binary)
             {
                 if (call is { Ready: true } active && CanUseDesktop)
-                    ReceivePacket(active, active.Cipher.Open(data));
+                    ReceiveRelay(active, active.Cipher.Open(data));
                 return;
             }
             var msg = JsonSerializer.Deserialize<DesktopSignal>(data.AsSpan(5), JsonSerializerOptions.Web);
@@ -194,61 +217,244 @@ public partial class MainWindow
             if (!CanUseDesktop || current.Ready || current.Peer.Id != msg.Peer) throw new InvalidDataException();
             if (current.Viewer) current.Cipher.Connect(msg.Key!);
             current.Ready = true;
-            if (current.Viewer) _ = SendPacket(current, new DesktopInput(DesktopAction.Frame).Encode());
+            if (current.Viewer)
+            {
+                current.Window.SetPath(false);
+                current.Requested.Enqueue(Environment.TickCount64);
+                _ = SendPacket(current, DesktopInput.Negotiate.Encode());
+            }
         }
         catch { EndDesktop(message: "無法建立有效的遠端連線，已停止控制。"); }
     }
 
-    // One outstanding frame at a time. Idle screens return a tiny authenticated
-    // unchanged marker. A slow link cannot build up a queue of old screenshots.
-    private async void ReceivePacket(Call current, byte[] data)
+    // Negotiation is carried by the existing, authenticated relay. Old viewers
+    // request regular frames, and old hosts reply with a JPEG instead of Hello.
+    private void ReceiveRelay(Call current, byte[] data)
+    {
+        current.LastRelay = Environment.TickCount64;
+        if (data is [DesktopLan.Lease]) return;
+        if (current.Modern && current.Viewer && data is [DesktopLan.Protection, var masked])
+        {
+            current.Window.ShowProtection(masked == 1);
+            return;
+        }
+        if (current.Viewer && data is [DesktopLan.Hello] && !current.Modern && !current.Window.HasFrame)
+        {
+            current.Modern = true;
+            current.Window.EnableText();
+            BeginLan(current);
+            return;
+        }
+        if (current.Modern && data[0] == (current.Viewer ? DesktopLan.Offer : DesktopLan.Invite))
+        {
+            if (!current.Negotiating) _ = NegotiateLan(current, data);
+            return;
+        }
+        if (data is [DesktopLan.Back] && current.Modern)
+        {
+            if (current.Direct || current.SwitchRequested) ReturnToRelay(current, !current.Viewer);
+            return;
+        }
+        if (!current.Viewer && current.Modern && data is [DesktopLan.Switch])
+        {
+            if (current.SwitchRequested || current.Lan == null) { _ = SendPacket(current, [DesktopLan.Back]); return; }
+            current.SwitchRequested = true;
+            if (current.Connected) ActivateLan(current);
+            return;
+        }
+        if (current.Direct || current.SwitchRequested) throw new InvalidDataException();
+        if (current.Viewer) _ = DisplayFrame(current, data, false);
+        else ProcessControl(current, data);
+    }
+
+    private void BeginLan(Call current)
     {
         try
         {
-            if (current.Viewer)
+            var addresses = LocalNetworks();
+            if (addresses.Length == 0) return;
+            current.Lan = new DesktopLan(target!.Instance, current.Id, true, addresses);
+            _ = SendPacket(current, current.Lan.Invitation());
+        }
+        catch { current.Lan?.Dispose(); current.Lan = null; }
+    }
+
+    private async Task NegotiateLan(Call current, byte[] intro)
+    {
+        current.Negotiating = true;
+        try
+        {
+            if (!current.Viewer)
+                current.Lan = new DesktopLan(target!.Instance, current.Id, false, LocalNetworks());
+            if (current.Lan != null && await current.Lan.Connect(intro, packet => SendPacket(current, packet))
+                && call == current)
             {
-                if (current.Processing) throw new InvalidDataException();
-                current.Processing = true;
-                if (data.Length == 1 && data[0] == 0 && current.Window.HasFrame)
-                    await Task.Delay(230);
-                else
+                current.Connected = true;
+                if (current.SwitchRequested) ActivateLan(current);
+                return;
+            }
+        }
+        catch { /* Network isolation, firewall and timeouts leave the relay intact. */ }
+        current.Lan?.Dispose();
+        current.Lan = null;
+        if (call == current && current.SwitchRequested) _ = SendPacket(current, [DesktopLan.Back]);
+    }
+
+    private void ActivateLan(Call current)
+    {
+        current.Direct = true;
+        current.Previous = null;
+        if (current.Viewer) current.Window.SetPath(true);
+        _ = ReadLocal(current);
+    }
+
+    private async Task ReadLocal(Call current)
+    {
+        try
+        {
+            while (call == current && current.Direct)
+            {
+                var packet = await current.Lan!.Read(current.Viewer ? 2 * 1024 * 1024 : 1025);
+                if (call != current || !current.Direct) return;
+                if (!CanUseDesktop) { EndDesktop(); return; }
+                if (current.Viewer) await DisplayFrame(current, packet, true);
+                else ProcessControl(current, packet);
+            }
+        }
+        catch { ReturnToRelay(current); }
+    }
+
+    private void ReturnToRelay(Call current, bool peerRequested = false)
+    {
+        if (call != current || !(current.Direct || current.SwitchRequested)) return;
+        current.Direct = current.SwitchRequested = current.Connected = false;
+        current.Lan?.Dispose();
+        current.Lan = null;
+        current.Credits = 0;
+        current.Previous = null;
+        current.Wake?.TrySetResult();
+        current.Surface?.Release();
+        if (!peerRequested) _ = SendPacket(current, [DesktopLan.Back]);
+        if (current.Viewer)
+        {
+            current.Window.SetPath(false);
+            current.Requested.Clear();
+            RequestFrame(current);
+        }
+    }
+
+    private async Task SendLocal(Call current, byte[] payload)
+    {
+        if (++current.Writes > 32) { EndDesktop(message: "網路過慢，已停止遠端控制。"); return; }
+        try { await current.Lan!.Write(payload); }
+        catch { ReturnToRelay(current); }
+        finally { current.Writes--; }
+    }
+
+    private Task SendInputPacket(Call current, byte[] data) =>
+        current.Direct ? SendLocal(current, data) : SendPacket(current, data);
+
+    private void RequestFrame(Call current)
+    {
+        current.Requested.Enqueue(Environment.TickCount64);
+        _ = SendInputPacket(current, DesktopInput.Next);
+    }
+
+    private async Task DisplayFrame(Call current, byte[] data, bool direct)
+    {
+        try
+        {
+            if (current.Requested.Count == 0) throw new InvalidDataException();
+            var requested = current.Requested.Dequeue();
+            var frame = data is [0] && current.Window.HasFrame ? null :
+                await Task.Run(() => DesktopWindow.Decode(data, direct));
+            if (call != current || current.Direct != direct) return;
+            current.Activity = Environment.TickCount64;
+            current.Window.Display(frame, current.Activity - requested);
+            // Switch on a frame boundary. At most two LAN images can be in
+            // flight so capture overlaps decoding without a backlog of frames.
+            if (!direct && current.Connected)
+            {
+                current.SwitchRequested = true;
+                _ = SendPacket(current, [DesktopLan.Switch]);
+                ActivateLan(current);
+                RequestFrame(current);
+            }
+            if (call == current && current.Requested.Count < (current.Direct ? 2 : 1))
+                RequestFrame(current);
+        }
+        catch { if (call == current) EndDesktop(message: "無法顯示遠端畫面，已停止連線。"); }
+    }
+
+    private bool CanShare(Call current) =>
+        CanUseDesktop && current.Window.IsVisible && current.Window.WindowState != WindowState.Minimized &&
+        current.Window.Topmost && AllowDesktop.IsChecked == true && current.Surface!.Available;
+
+    private void ProcessControl(Call current, byte[] data)
+    {
+        if (!CanShare(current)) { EndDesktop(); return; }
+        var input = DesktopInput.Decode(data);
+        if (input.Action != DesktopAction.Frame)
+        {
+            if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
+            current.Surface!.Apply(input);
+            current.Idle = false;
+            current.Wake?.TrySetResult();
+            return;
+        }
+        if (input == DesktopInput.Negotiate && !current.Presented && !current.Modern)
+        {
+            current.Modern = true;
+            _ = SendPacket(current, [DesktopLan.Hello]);
+        }
+        current.Activity = Environment.TickCount64;
+        if (++current.Credits > (current.Direct ? 2 : 1)) throw new InvalidDataException();
+        if (!current.Processing) _ = RenderFrames(current);
+    }
+
+    private async Task RenderFrames(Call current)
+    {
+        current.Processing = true;
+        try
+        {
+            while (call == current && current.Credits > 0)
+            {
+                current.Credits--;
+                bool direct = current.Direct;
+                // Pace from the start of capture, not after each round trip.
+                // Wake immediately on input, even if the desktop had been idle.
+                int gap = current.Idle ? (direct ? 55 : 100) : (direct ? 16 : 55);
+                var delay = gap - (Environment.TickCount64 - current.LastCapture);
+                if (delay > 0)
                 {
-                    var frame = await Task.Run(() => DesktopWindow.Decode(data));
-                    if (call != current) return;
-                    current.Window.Display(frame, current.Peer.Name);
+                    current.Wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await Task.WhenAny(Task.Delay((int)delay), current.Wake.Task);
+                    current.Wake = null;
                 }
                 if (call != current) return;
-                current.Activity = Environment.TickCount64;
-                current.Processing = false;
-                await SendPacket(current, new DesktopInput(DesktopAction.Frame).Encode());
-                return;
+                if (direct != current.Direct) continue;
+                if (!CanShare(current)) { EndDesktop(); return; }
+                current.LastCapture = Environment.TickCount64;
+                current.Capture = Task.Run(() => current.Surface!.Capture(direct));
+                var image = await current.Capture;
+                current.Capture = null;
+                if (call != current) return;
+                if (direct != current.Direct) continue;
+                if (!CanShare(current)) { EndDesktop(); return; }
+                if (current.Modern && current.Protected != current.Surface!.ProtectedContent)
+                {
+                    current.Protected = current.Surface.ProtectedContent;
+                    _ = SendPacket(current, [DesktopLan.Protection, (byte)(current.Protected ? 1 : 0)]);
+                }
+                bool unchanged = current.Presented &&
+                    (image.Length == 0 || image.AsSpan().SequenceEqual(current.Previous));
+                if (image.Length != 0) current.Previous = image;
+                current.Presented = true;
+                current.Idle = unchanged;
+                await SendInputPacket(current, unchanged ? [0] : image);
             }
-
-            var surface = current.Surface!;
-            var input = DesktopInput.Decode(data);
-            if (!current.Window.IsVisible || current.Window.WindowState == WindowState.Minimized ||
-                !current.Window.Topmost || AllowDesktop.IsChecked != true || !surface.Available)
-                throw new InvalidOperationException();
-            if (input.Action != DesktopAction.Frame)
-            {
-                if (current.Presented) surface.Apply(input);
-                return;
-            }
-            if (current.Processing) throw new InvalidDataException();
-            current.Processing = true;
-            current.Activity = Environment.TickCount64;
-            await Task.Delay(current.Presented ? 135 : 60);
-            if (call != current) return;
-            if (!current.Window.IsVisible || current.Window.WindowState == WindowState.Minimized ||
-                !current.Window.Topmost || AllowDesktop.IsChecked != true) throw new InvalidOperationException();
-            var image = await Task.Run(surface.Capture);
-            if (call != current) return;
-            bool unchanged = current.Previous != null && image.AsSpan().SequenceEqual(current.Previous);
-            current.Previous = image;
-            current.Presented = true;
-            current.Processing = false;
-            await SendPacket(current, unchanged ? [0] : image);
         }
-        catch { if (call == current) EndDesktop(message: "無法顯示或操作桌面，已安全中斷。"); }
+        catch { if (call == current) EndDesktop(message: "無法分享桌面，已停止連線。"); }
+        finally { current.Processing = false; }
     }
 }

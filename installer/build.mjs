@@ -52,6 +52,7 @@ function copy(source, target) {
   copyFileSync(source, target)
 }
 copy("artifacts/MyLink-win-x64/MyLink.exe", join(stage, "MyLink.exe"))
+copy("windows/Graphics-LICENSE.txt", join(stage, "Graphics-LICENSE.txt"))
 const sdk = env.DOTNET_ROOT || join(env.ProgramFiles, "dotnet")
 for (const file of ["LICENSE.txt", "ThirdPartyNotices.txt"])
   copy(join(sdk, file), join(stage, "dotnet-" + file))

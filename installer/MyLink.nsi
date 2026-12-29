@@ -104,6 +104,7 @@ Section "MyLink Windows 用戶端（必要）" Client
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "${STAGE}\MyLink.exe"
+  File "${STAGE}\Graphics-LICENSE.txt"
   File "${STAGE}\dotnet-*.txt"
   WriteUninstaller "$INSTDIR\Uninstall-MyLink.exe"
   StrCpy $FinishAction "開啟 MyLink，填入服務網址或接受邀請"
@@ -197,6 +198,7 @@ Section "Uninstall"
   !include "${STAGE}\remove.nsh"
   noTools:
   Delete "$INSTDIR\dotnet-LICENSE.txt"
+  Delete "$INSTDIR\Graphics-LICENSE.txt"
   Delete "$INSTDIR\dotnet-ThirdPartyNotices.txt"
   Delete "$INSTDIR\MyLink.exe"
   Delete "$INSTDIR\Uninstall-MyLink.exe"

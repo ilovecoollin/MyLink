@@ -11,8 +11,27 @@ namespace MyLink;
 internal sealed class DesktopWindow : Window
 {
     private readonly TextBlock status = new() { Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock protectedVideo = new()
+    {
+        Text = "Windows 已遮蔽部分受保護的畫面。", Foreground = Brushes.Gold,
+        Padding = new Thickness(14, 4, 10, 6), Visibility = Visibility.Collapsed
+    };
+    internal void ShowProtection(bool masked) => protectedVideo.Visibility = masked ? Visibility.Visible : Visibility.Collapsed;
     private readonly Image screen = new() { Stretch = Stretch.Uniform, Focusable = true, ClipToBounds = true };
-    private readonly DispatcherTimer moves = new() { Interval = TimeSpan.FromMilliseconds(45) };
+    private readonly DispatcherTimer moves = new() { Interval = TimeSpan.FromMilliseconds(24) };
+    private readonly TextBox ime = new()
+    {
+        FontSize = 15, Padding = new Thickness(10, 4, 10, 4), IsUndoEnabled = false,
+        BorderThickness = new Thickness(0), Visibility = Visibility.Collapsed,
+        ToolTip = "在遠端文件點選輸入位置，使用本機輸入法。選字後自動送出。"
+    };
+    private bool composing;
+    private long sampledAt = Environment.TickCount64;
+    private int frames;
+    private int response;
+    private readonly string peer;
+    internal bool Direct { get; private set; }
+    internal bool Modern => ime.Visibility == Visibility.Visible;
     private DesktopInput? move;
     internal bool HasFrame => screen.Source != null;
     internal event Action<DesktopInput>? Control;
@@ -20,6 +39,7 @@ internal sealed class DesktopWindow : Window
 
     internal DesktopWindow(string name, bool viewer)
     {
+        peer = name;
         Title = viewer ? name + "  ·  MyLink 遠端桌面" : "MyLink  ·  正在分享主螢幕";
         Background = new SolidColorBrush(Color.FromRgb(17, 32, 58));
         FontFamily = new FontFamily("Microsoft JhengHei UI");
@@ -75,6 +95,48 @@ internal sealed class DesktopWindow : Window
         var root = new DockPanel();
         DockPanel.SetDock(bar, Dock.Top);
         root.Children.Add(bar);
+        DockPanel.SetDock(protectedVideo, Dock.Top);
+        root.Children.Add(protectedVideo);
+        var typing = new Grid { Background = Brushes.White };
+        DockPanel.SetDock(typing, Dock.Bottom);
+        typing.Children.Add(ime);
+        typing.Children.Add(new TextBlock
+        {
+            Text = "本機輸入法　·　點選遠端文件後直接打字，選字完成即送出",
+            Margin = new Thickness(12, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Brushes.SlateGray, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        typing.Visibility = Visibility.Collapsed;
+        ime.IsVisibleChanged += (_, _) => { if (!ime.IsVisible) composing = false; };
+        ime.TextChanged += (_, _) => typing.Children[1].Visibility =
+            ime.Text.Length == 0 && !composing ? Visibility.Visible : Visibility.Hidden;
+        InputMethod.SetIsInputMethodEnabled(ime, true);
+        TextCompositionManager.AddPreviewTextInputStartHandler(ime, (_, _) =>
+        {
+            composing = true;
+            typing.Children[1].Visibility = Visibility.Hidden;
+        });
+        ime.PreviewTextInput += (_, e) =>
+        {
+            composing = false;
+            if (HasFrame && !string.IsNullOrEmpty(e.Text))
+            {
+                e.Handled = true;
+                foreach (var packet in DesktopInput.Commit(e.Text)) Control?.Invoke(packet);
+            }
+            // Let the Windows text store finish the composition before clearing pre-edit text.
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (composing) return;
+                ime.Clear();
+                typing.Children[1].Visibility = Visibility.Visible;
+            });
+        };
+        DataObject.AddPastingHandler(ime, (_, e) => e.CancelCommand());
+        ime.PreviewKeyDown += KeyboardEvent;
+        ime.PreviewKeyUp += KeyboardEvent;
+        ime.LostKeyboardFocus += (_, _) => { composing = false; ime.Clear(); Release(); };
+        root.Children.Add(typing);
         root.Children.Add(screen);
         Content = root;
         screen.HorizontalAlignment = HorizontalAlignment.Center;
@@ -82,7 +144,7 @@ internal sealed class DesktopWindow : Window
         screen.MouseDown += (_, e) =>
         {
             if (!HasFrame || ButtonId(e.ChangedButton) is not short id) return;
-            screen.Focus();
+            FocusInput();
             screen.CaptureMouse();
             Pointer(e, DesktopAction.Down, id);
         };
@@ -109,6 +171,17 @@ internal sealed class DesktopWindow : Window
         Closed += (_, _) => { moves.Stop(); screen.Source = null; };
     }
 
+    internal void EnableText()
+    {
+        ime.Visibility = ((Grid)ime.Parent).Visibility = Visibility.Visible;
+    }
+
+    private void FocusInput()
+    {
+        if (Modern) ime.Focus();
+        else screen.Focus();
+    }
+
     private static short? ButtonId(MouseButton button) => button switch
     {
         MouseButton.Left => 0, MouseButton.Right => 1, MouseButton.Middle => 2, _ => null
@@ -123,11 +196,17 @@ internal sealed class DesktopWindow : Window
 
     private void KeyboardEvent(object sender, KeyEventArgs e)
     {
-        if (!HasFrame) return;
+        if (!HasFrame || composing || e.Key is Key.ImeProcessed or Key.DeadCharProcessed) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var input = new DesktopInput(e.RoutedEvent == PreviewKeyDownEvent ? DesktopAction.KeyDown : DesktopAction.KeyUp,
             Value: (short)KeyInterop.VirtualKeyFromKey(key));
         if (!input.Valid) return;
+        // A real WPF text store lets TSF handle composition and candidate selection.
+        // Keep shortcuts, navigation and ordinary English keyboard operation intact.
+        if (sender == ime && InputLanguageManager.Current.CurrentInputLanguage.TwoLetterISOLanguageName is "zh" or "ja" or "ko"
+            && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == 0
+            && input.Value is 32 or >= 48 and <= 90 or >= 96 and <= 111 or >= 186 and <= 222)
+            return;
         e.Handled = true;
         Control?.Invoke(input);
     }
@@ -143,21 +222,42 @@ internal sealed class DesktopWindow : Window
         if (move == null) Control?.Invoke(input);
     }
 
-    internal static BitmapSource Decode(byte[] jpeg)
+    internal static BitmapSource Decode(byte[] jpeg, bool direct = false)
     {
         using var stream = new MemoryStream(jpeg, writable: false);
         var image = new JpegBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None).Frames[0];
-        if (image.PixelWidth is <= 0 or > 1440 || image.PixelHeight is <= 0 or > 900) throw new InvalidDataException();
+        if (image.PixelWidth <= 0 || image.PixelWidth > (direct ? 1920 : 1440) ||
+            image.PixelHeight <= 0 || image.PixelHeight > (direct ? 1080 : 900)) throw new InvalidDataException();
         var result = new WriteableBitmap(image);
         result.Freeze();
         return result;
     }
 
-    internal void Display(BitmapSource frame, string name)
+    internal void SetPath(bool direct)
+    {
+        Direct = direct;
+        moves.Interval = TimeSpan.FromMilliseconds(direct ? 12 : 24);
+        sampledAt = Environment.TickCount64;
+        frames = response = 0;
+        status.Text = peer + (direct ? "    ·    區網直連" : "    ·    雲端中繼");
+        status.ToolTip = "FPS 只計算有變化的畫面。回應時間從要求畫面算到解碼完成，包含網路和擷取。";
+    }
+
+    internal void Display(BitmapSource? frame, long elapsed)
     {
         bool first = !HasFrame;
-        screen.Source = frame;
-        status.Text = name + "    ·    主螢幕    ·    " + (screen.IsKeyboardFocused ? "可操作鍵盤與滑鼠" : "點一下畫面即可操作");
-        if (first && IsActive) screen.Focus();
+        if (frame != null)
+        {
+            screen.Source = frame;
+            frames++;
+            if (first && IsActive) FocusInput();
+        }
+        response = (int)(response == 0 ? elapsed : .8 * response + .2 * elapsed);
+        var now = Environment.TickCount64;
+        if (now - sampledAt < 1000) return;
+        var fps = frames * 1000.0 / (now - sampledAt);
+        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}    ·    {fps:0.#} FPS    ·    畫面回應 {response} ms    ·    {peer}";
+        sampledAt = now;
+        frames = 0;
     }
 }

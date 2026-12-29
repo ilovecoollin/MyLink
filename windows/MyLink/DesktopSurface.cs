@@ -8,12 +8,37 @@ using System.Windows.Forms;
 
 namespace MyLink;
 
-internal enum DesktopAction : byte { Frame = 1, Move, Down, Up, Wheel, KeyDown, KeyUp, Release }
+internal enum DesktopAction : byte { Frame = 1, Move, Down, Up, Wheel, KeyDown, KeyUp, Release, Text }
 
-internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0, ushort Y = 0, short Value = 0)
+internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0, ushort Y = 0, short Value = 0,
+    string? Text = null)
 {
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    // Old hosts ignore frame coordinates and will simply send a JPEG.
+    internal static readonly DesktopInput Negotiate = new(DesktopAction.Frame, 0x4D4C, 2);
+    internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
+
+    internal static IEnumerable<DesktopInput> Commit(string text)
+    {
+        // A composition can commit a whole phrase at once. Never split a surrogate pair.
+        var chunk = new StringBuilder();
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune)) continue;
+            if (chunk.Length + rune.Utf16SequenceLength > 320)
+            {
+                yield return new DesktopInput(DesktopAction.Text, Text: chunk.ToString());
+                chunk.Clear();
+            }
+            chunk.Append(rune.ToString());
+        }
+        if (chunk.Length > 0) yield return new DesktopInput(DesktopAction.Text, Text: chunk.ToString());
+    }
+
     public byte[] Encode()
     {
+        if (!Valid) throw new InvalidDataException();
+        if (Action == DesktopAction.Text) return [(byte)Action, .. Utf8.GetBytes(Text!)];
         byte[] data = new byte[7];
         data[0] = (byte)Action;
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(1), X);
@@ -24,6 +49,11 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
 
     public static DesktopInput Decode(byte[] data)
     {
+        if (data.Length is >= 2 and <= 1025 && data[0] == (byte)DesktopAction.Text)
+        {
+            var text = new DesktopInput(DesktopAction.Text, Text: Utf8.GetString(data.AsSpan(1)));
+            return text.Valid ? text : throw new InvalidDataException();
+        }
         if (data.Length != 7) throw new InvalidDataException();
         var action = (DesktopAction)data[0];
         short value = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(5));
@@ -34,6 +64,8 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
 
     public bool Valid => Action switch
         {
+            DesktopAction.Text => Text is { Length: > 0 and <= 512 } && !Text.Any(char.IsControl) &&
+                Utf8.GetByteCount(Text) <= 1024,
             DesktopAction.Frame or DesktopAction.Move or DesktopAction.Release => Value == 0,
             DesktopAction.Down or DesktopAction.Up => Value is >= 0 and <= 2,
             DesktopAction.Wheel => Value is >= -1200 and <= 1200,
@@ -47,15 +79,19 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
 internal interface IDesktopSurface
 {
     bool Available { get; }
-    byte[] Capture();
+    bool ProtectedContent => false;
+    byte[] Capture(bool direct);
     void Apply(DesktopInput input);
     void Release();
 }
 
 // Only used for a live, visibly indicated share of the current interactive desktop.
 // Never switch desktops, elevate privileges, or open a locked/secure desktop.
-internal sealed class WindowsSurface : IDesktopSurface
+internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 {
+    private DesktopDuplication? duplication;
+    public bool ProtectedContent => duplication?.ProtectedContent ?? false;
+    private long retryAt;
     private readonly HashSet<short> keys = [], buttons = [];
     private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
     public bool Available
@@ -74,37 +110,57 @@ internal sealed class WindowsSurface : IDesktopSurface
         }
     }
 
-    public byte[] Capture()
+    public void Dispose() => duplication?.Dispose();
+
+    public byte[] Capture(bool direct)
     {
         if (!Available) throw new InvalidOperationException();
         var area = Screen.PrimaryScreen!.Bounds;
-        using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb);
-        using (var g = Graphics.FromImage(full))
+        if (Environment.TickCount64 >= retryAt)
         {
-            g.CopyFromScreen(area.Location, Point.Empty, area.Size);
-            var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-            if (GetCursorInfo(ref cursor) && cursor.Flags == 1)
+            try
             {
-                var dc = g.GetHdc();
-                try { DrawIconEx(dc, cursor.X - area.Left, cursor.Y - area.Top, cursor.Icon, 0, 0, 0, 0, 3); }
-                finally { g.ReleaseHdc(dc); }
+                duplication ??= DesktopDuplication.Open(area);
+                return duplication.Read(area, direct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Driver, screen mode or session changed. Retry without closing the call.
+                duplication?.Dispose();
+                duplication = null;
+                retryAt = Environment.TickCount64 + 15_000;
             }
         }
-        return Encode(full);
+        using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        return Encode(full, direct, true);
     }
 
-    internal static byte[] Encode(Bitmap full)
+    internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false)
     {
-        double ratio = Math.Min(1, Math.Min(1440d / full.Width, 900d / full.Height));
-        foreach (long quality in new long[] { 60, 42, 30 })
+        double ratio = Math.Min(1, Math.Min((direct ? 1920d : 1440d) / full.Width, (direct ? 1080d : 900d) / full.Height));
+        foreach (long quality in direct ? new long[] { 85, 68, 52 } : new long[] { 60, 42, 30 })
         {
-            using var scaled = new Bitmap(Math.Max(1, (int)(full.Width * ratio)), Math.Max(1, (int)(full.Height * ratio)));
-            using (var g = Graphics.FromImage(scaled)) g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+            using var scaled = new Bitmap(Math.Max(1, (int)(full.Width * ratio)), Math.Max(1, (int)(full.Height * ratio)),
+                PixelFormat.Format32bppRgb);
+            using (var g = Graphics.FromImage(scaled))
+            {
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                if (ratio == 1) g.DrawImageUnscaled(full, 0, 0);
+                else g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+                var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+                if (cursorVisible && GetCursorInfo(ref cursor) && cursor.Flags == 1)
+                {
+                    var dc = g.GetHdc();
+                    try { DrawIconEx(dc, (int)(cursor.X * ratio), (int)(cursor.Y * ratio), cursor.Icon, 0, 0, 0, 0, 3); }
+                    finally { g.ReleaseHdc(dc); }
+                }
+            }
             using var stream = new MemoryStream();
             using var options = new EncoderParameters(1);
             options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
             scaled.Save(stream, Jpeg, options);
-            if (stream.Length <= 255 * 1024) return stream.ToArray();
+            if (stream.Length <= (direct ? 2048 : 255) * 1024) return stream.ToArray();
             ratio *= .72;
         }
         throw new InvalidDataException();
@@ -113,7 +169,15 @@ internal sealed class WindowsSurface : IDesktopSurface
     public void Apply(DesktopInput input)
     {
         if (!Available) throw new InvalidOperationException();
-        var (action, x, y, value) = input;
+        var (action, x, y, value, _) = input;
+        if (action == DesktopAction.Text)
+        {
+            // Send only committed UTF-16 units. No clipboard changes or IME replay.
+            var batch = UnicodeKeys(input.Text!);
+            if (SendInput((uint)batch.Length, ref batch[0], Marshal.SizeOf<Input>()) != batch.Length)
+                throw new InvalidOperationException();
+            return;
+        }
         if (action == DesktopAction.Release) { Release(); return; }
         if (action is DesktopAction.KeyDown or DesktopAction.KeyUp)
         {
@@ -149,6 +213,15 @@ internal sealed class WindowsSurface : IDesktopSurface
         bool extended = value is >= 33 and <= 40 or 45 or 46 or 111 or 163 or 165;
         Send(new Input { Type = 1, Keyboard = new KeyboardInput { VirtualKey = (ushort)value,
             Flags = (up ? 2u : 0u) | (extended ? 1u : 0u) } });
+    }
+
+    private static Input[] UnicodeKeys(string text)
+    {
+        var batch = new Input[text.Length * 2];
+        for (int i = 0; i < batch.Length; i++)
+            batch[i] = new Input { Type = 1, Keyboard = new KeyboardInput { Scan = text[i / 2],
+                Flags = (i & 1) == 0 ? 4u : 6u } };
+        return batch;
     }
 
     private static void Send(Input input) => SendInput(1, ref input, Marshal.SizeOf<Input>());

@@ -1,6 +1,8 @@
 # MyLink Personal ｜ M1.3 校內同事協作邀請
 
-在自己的電腦開啟 **MyLink.exe**，填入個人 Cloudflare 服務網址，核對服務識別碼，即可啟用、登入或配對。每位使用者只需部署一套雲端服務。Windows 版與網頁版共用同一份裝置清單。
+**[下載 Windows x64 安裝程式 v0.1.4](https://github.com/ilovecoollin/MyLink/releases/download/v0.1.4/MyLink-Setup-0.1.4-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.1.4)
+
+第一次使用請執行 `MyLink-Setup-0.1.4-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
 
 ## 邀請一位同事
 
@@ -18,9 +20,10 @@
 
 | 你目前的狀態 | 接下來的操作 |
 |---|---|
-| 還沒有個人服務 | 解壓縮原始碼，雙擊 [Setup-MyLink.cmd](Setup-MyLink.cmd)。需要 Node.js 24（最低 22.19）。見[部署與驗收指南](docs/personal-setup.md) |
+| 還沒有個人服務 | 在第一台電腦安裝完整版本，先選「只做本機演練」。通過後再登入 Cloudflare。[部署與驗收指南](docs/personal-setup.md) |
+| 已有網址或只想接受邀請 | 安裝時取消勾選「Cloudflare 部署精靈」，填入網址或按「我收到同事邀請」 |
 | 已有 M1.1 或 M1.2 網址 | 原裝置管理仍可使用。發出邀請前先用 [部署精靈更新既有服務](docs/personal-setup.md)，沿用原帳號與網址 |
-| 從 GitHub 下載原始碼 | 在建置電腦安裝 .NET 10 SDK，雙擊 [Build-MyLink-Windows.cmd](Build-MyLink-Windows.cmd)。產出 `artifacts/MyLink-win-x64/MyLink.exe`。見 [Windows 使用指南](docs/windows-client.md) |
+| 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用五分鐘配對碼加入，無須安裝開發工具 |
 
 Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
@@ -29,7 +32,7 @@ Windows 版與網頁版支援即時上線、重新命名、私人配對、移除
 
 ![MyLink Personal 部署精靈](docs/personal-setup.png)
 
-第一次部署請保存網址、服務識別碼和一次性啟用碼。日常使用只需開啟 Windows 版或登入個人網站。
+第一次部署請保存網址、服務識別碼和一次性啟用碼。驗證成功後，若 Windows 版的網址欄是空的，精靈會自動填入網址。請按「檢查網址」並核對識別碼，再選「首次啟用」。
 
 ## 在 Windows 本機試用網頁版
 
@@ -83,6 +86,8 @@ npm run dev
 `npm run collab:check` 使用兩個本機 Personal Worker、兩個瀏覽器環境和 SQLite 測試邀請。涵蓋一次性搶用、同意流程、取消、斷線、固定期限及訪客不傳登入 Cookie。需使用 8799 和 8800 連接埠。
 
 在 Windows 上執行 `npm ci`，再分別執行 `npm run check`、`npm run windows:check` 和 `npx playwright test --config playwright.isolation.config.ts`。Windows 整合測試需要 .NET 10 SDK、Edge 與本機連接埠 8797、8798，涵蓋原生 UI、服務切換、識別碼變更、連線恢復與瀏覽器配對。執行 `npm run windows:publish` 可產生並離線檢查 Windows 單檔版。
+
+發行前另執行 `npm run installer:build` 與 `npm run installer:check`。安裝測試會在獨立暫存目錄驗證只裝用戶端、加裝部署精靈、離線演練、關閉精靈及解除安裝。
 
 `npm run check` 依序執行型別檢查、建置、Playwright 測試、部署精靈測試及 Wrangler 部署演練。測試使用本機 8791、8794 及隔離的測試資料。Windows 預設用 Edge，也可在 PowerShell 設 `$env:MYLINK_BROWSER = "chrome"`。測試會重建 `dist`，若同時開著本機版，開發伺服器可能重新載入。
 

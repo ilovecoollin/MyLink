@@ -6,8 +6,10 @@ namespace MyLink;
 public partial class App : Application
 {
     private Mutex? single;
+    internal static bool OpenSetup { get; private set; }
     protected override void OnStartup(StartupEventArgs e)
     {
+        OpenSetup = e.Args is ["--setup"];
         if (e.Args is ["--check-package"])
         {
             // Exercise the packaged WPF resources without loading any saved profile.

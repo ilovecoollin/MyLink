@@ -87,7 +87,7 @@ async function act(action, input = {}) {
     if (action === "prepare" || action === "upgrade") agreement.value = false
   } catch (e) {
     error.value =
-      e instanceof TypeError ? "無法連上本機精靈。請確認命令視窗仍開啟，或重開 Setup-MyLink.cmd。" : e.message
+      e instanceof TypeError ? "無法連上本機精靈。請從 MyLink 重新開啟部署精靈，並保持程式開啟。" : e.message
     try {
       data.value = await request("state")
     } catch {}
@@ -320,8 +320,7 @@ onMounted(() => act("state"))
           </template>
           <template v-else-if="isReady">
             <p v-if="data.result.registration">
-              開啟 Windows 版
-              MyLink，貼上網址、核對服務識別碼，選「首次啟用」。也可在網站選「建立帳號」。兩種方式擇一，請保存管理者登入金鑰。
+              回到 Windows 版 MyLink，確認網址（若空白請貼上），按「檢查網址」並核對服務識別碼，再選「首次啟用」。也可在網站選「建立帳號」。兩種方式擇一，請保存管理者登入金鑰。
             </p>
             <p v-else>已完成第一次啟用，請用登入金鑰或配對碼加入。</p>
             <a class="primary" :href="target" target="_blank" rel="noreferrer"

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -11,6 +12,8 @@ namespace MyLink;
 public partial class MainWindow : Window
 {
     private readonly ProfileStore store;
+    private readonly DeploymentWizard wizard;
+    private readonly Action<Uri> launch;
     private readonly Func<string, PersonalService> open;
     private Profile? saved, target;
     private DirectoryState? directory;
@@ -24,20 +27,48 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address))) { }
 
-    internal MainWindow(ProfileStore store, Func<string, PersonalService> open)
+    internal MainWindow(ProfileStore store, Func<string, PersonalService> open,
+        DeploymentWizard? wizard = null, Action<Uri>? launch = null)
     {
         this.store = store;
         this.open = open;
+        this.wizard = wizard ?? new DeploymentWizard(Path.Combine(AppContext.BaseDirectory, "Deploy"));
+        this.launch = launch ?? (uri => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose());
         InitializeComponent();
+        if (this.wizard.Installed)
+        {
+            SetupButton.Visibility = ManageButton.Visibility = Visibility.Visible;
+            SetupNote.Text = "第一次使用可在瀏覽器建立個人服務。部署期間請保持 MyLink 開啟。";
+            this.wizard.Verified += DeploymentReady;
+        }
         Icon = (ImageSource)Resources["Mark"];
         timer.Tick += (_, _) => UpdateClock();
-        Loaded += async (_, _) => await Start();
+        Loaded += async (_, _) => await Start(App.OpenSetup);
         Closing += (_, e) =>
         {
             if (busy || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => Stop();
+        Closed += (_, _) => { this.wizard.Dispose(); Stop(); };
+    }
+
+    private async void SetupClick(object sender, RoutedEventArgs e) => await OpenWizard();
+
+    private Task OpenWizard() => Run(async () =>
+    {
+        var uri = await wizard.Start();
+        try { launch(uri); }
+        catch { throw new ClientError("無法開啟瀏覽器。請檢查 Windows 預設瀏覽器後重試。"); }
+        Notice("請在瀏覽器完成部署，並保持 MyLink 開啟。可先選「只做本機演練」。");
+    }, "開啟部署精靈中…");
+
+    internal void DeploymentReady(string address)
+    {
+        if (busy || AddressPage.Visibility != Visibility.Visible) return;
+        if (string.IsNullOrWhiteSpace(AddressBox.Text)) AddressBox.Text = address;
+        Notice(AddressBox.Text == address
+            ? "部署驗證成功。請按「檢查網址」，再核對精靈顯示的服務識別碼。"
+            : "部署驗證成功。若要切換服務，請貼上精靈顯示的新網址。");
     }
 
     private bool ConfirmAction(string text) => MessageBox.Show(this, text, "MyLink Personal",
@@ -112,7 +143,7 @@ public partial class MainWindow : Window
         Connection("尚未連線");
     }
 
-    internal async Task Start()
+    internal async Task Start(bool openSetup = false)
     {
         try { saved = store.Read(); }
         catch
@@ -124,6 +155,7 @@ public partial class MainWindow : Window
         }
         Settings();
         if (saved != null) await Connect(saved.Address);
+        if (openSetup) await OpenWizard();
     }
 
     private void Settings()

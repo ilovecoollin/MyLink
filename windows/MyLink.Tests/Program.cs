@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -18,7 +19,12 @@ internal static class Program
         int result = 1;
         dispatcher.InvokeAsync(async () =>
         {
-            try { await Run(int.Parse(args[0])); await Recover(int.Parse(args[1])); result = 0; }
+            try
+            {
+                if (args is ["--installed", var folder]) await Installed(folder);
+                else { await Run(int.Parse(args[0])); await Recover(int.Parse(args[1])); }
+                result = 0;
+            }
             catch (Exception error) { Console.Error.WriteLine(error); }
             finally { dispatcher.InvokeShutdown(); }
         });
@@ -29,6 +35,46 @@ internal static class Program
     private static void Expect(bool condition, string reason)
     {
         if (!condition) throw new InvalidOperationException(reason);
+    }
+
+    private static async Task Installed(string folder)
+    {
+        using var wizard = new DeploymentWizard(Path.Combine(folder, "Deploy"));
+        Uri? opened = null;
+        var view = new MainWindow(new ProfileStore(Path.Combine(folder, "unused.dat")),
+            _ => throw new InvalidOperationException("Unexpected network connection"), wizard, uri => opened = uri);
+        await view.Start(true);
+        Expect(view.SetupButton.Visibility == Visibility.Visible && opened != null, view.Message.Text);
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
+        var origin = opened!.GetLeftPart(UriPartial.Authority);
+        Expect((await http.GetStringAsync(origin)).Contains("Cloudflare 部署精靈"), "Missing wizard HTML");
+        await Click(view, view.SetupButton);
+        Expect(opened.GetLeftPart(UriPartial.Authority) == origin, "Second wizard started");
+
+        http.DefaultRequestHeaders.Add("Origin", origin);
+        http.DefaultRequestHeaders.Add("X-MyLink-Session", opened.Fragment[1..]);
+        using var body = new StringContent("{}");
+        body.Headers.ContentType = new("application/json");
+        using var run = await http.PostAsync(origin + "/setup/dry", body);
+        var message = await run.Content.ReadAsStringAsync();
+        Expect(run.IsSuccessStatusCode && message.Contains("演練通過"), "Installed dry run failed: " + message);
+        Expect(view.AddressBox.Text == "", "A dry run must not set the address");
+        const string address = "https://mylink.test-teacher.workers.dev";
+        view.DeploymentReady(address);
+        Expect(view.AddressBox.Text == address, "Empty address was not filled");
+        view.DeploymentReady("https://other.test-teacher.workers.dev");
+        Expect(view.AddressBox.Text == address, "Current address overwritten");
+        view.Close();
+        await Task.Delay(500);
+        try { await http.GetAsync(origin); throw new InvalidOperationException("Service still running after window close"); }
+        catch (HttpRequestException) { }
+        Console.WriteLine("PASS installed WPF wizard launch, reuse, offline Wrangler deployment, address and shutdown");
+
+        var preview = new MainWindow(new ProfileStore(Path.Combine(folder, "unused.dat")),
+            _ => throw new InvalidOperationException(), wizard);
+        await preview.Start();
+        Preview(preview, "windows-installed");
+        preview.Close();
     }
 
     private static async Task Denied(Func<Task> operation, int status)

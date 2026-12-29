@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { access } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { homedir } from "node:os"
@@ -91,7 +92,7 @@ export function deployArgs(plan, dry) {
   ]
 }
 
-export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) {
+export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuilt = false } = {}) {
   async function accounts() {
     let info
     try {
@@ -256,6 +257,15 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
     return actual
   }
   async function build() {
+    if (prebuilt) {
+      try {
+        await access(join(root, assetDir, "index.html"))
+        await access(join(root, "worker", "index.ts"))
+        return
+      } catch {
+        throw new SetupError("部署檔案不完整，請重跑 MyLink 安裝程式，勾選「Cloudflare 部署精靈」。")
+      }
+    }
     try {
       await run(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", assetDir], {
         cwd: root,
@@ -303,7 +313,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
     return { verified: false }
   }
   async function publish(plan, progress) {
-    progress("建置個人版，檢查部署設定")
+    progress("檢查個人版網站和部署設定")
     await check(plan)
     progress(plan.update ? "再次核對既有服務和資料庫" : "重新核對子網域及 Worker 名稱")
     const current = await preflight(plan)

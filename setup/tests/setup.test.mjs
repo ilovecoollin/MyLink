@@ -185,6 +185,33 @@ test("網站識別碼不符不報成功，重試只驗證而不重發部署", as
   assert.equal(calls.filter((c) => c.method === "PUT").length, 0)
 })
 
+test("驗證失敗不回填，重驗成功只交給 Windows 公開網址", async (t) => {
+  const options = { unverified: true }
+  const { cloud } = fakeApi(options)
+  const received = []
+  const { url, stop } = await startSetup({ cloud, onVerified: (...args) => received.push(args) })
+  t.after(stop)
+  const { origin, hash } = new URL(url)
+  async function call(action, data = {}) {
+    const response = await fetch(origin + "/setup/" + action, {
+      method: "POST",
+      headers: { Origin: origin, "X-MyLink-Session": hash.slice(1), "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  await call("accounts")
+  await call("select", { account: id })
+  const { plan } = await call("prepare", { name: "mylink" })
+  await call("publish", { instance: plan.instance, confirm: true })
+  assert.deepEqual(received, [])
+  options.unverified = false
+  await call("verify")
+  await call("state")
+  assert.deepEqual(received, [["https://mylink.test-teacher.workers.dev"]])
+})
+
 test("本機服務拒絕跨站操作及缺少本機憑證的操作，允許真正的離線部署演練", async (t) => {
   const { url, stop } = await startSetup()
   t.after(stop)
@@ -208,7 +235,8 @@ test("本機服務拒絕跨站操作及缺少本機憑證的操作，允許真�
 
 test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 呼叫由測試替身處理", async (t) => {
   const { cloud, calls } = fakeApi({ newDomain: true })
-  const { url, stop } = await startSetup({ cloud })
+  const verified = []
+  const { url, stop } = await startSetup({ cloud, onVerified: (...args) => verified.push(args) })
   t.after(stop)
   const browser = await chromium.launch({
     channel: process.env.MYLINK_BROWSER || (process.platform === "win32" ? "msedge" : undefined),
@@ -233,6 +261,7 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   const instance = await page.getByTestId("instance").innerText()
   assert.match(instance, /^[a-f0-9-]{36}$/)
   assert.equal(await deploy.isEnabled(), false)
+  assert.deepEqual(verified, [])
   assert.ok(!calls.some((c) => c.method === "PUT"))
   await page.reload()
   await page.getByRole("checkbox").check()
@@ -240,6 +269,7 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await deploy.click()
   await page.getByText("你的 MyLink 已就緒").waitFor()
+  assert.deepEqual(verified, [["https://mylink-personal.teacher-demo.workers.dev"]])
   assert.equal(await page.getByTestId("instance").innerText(), instance)
   assert.ok(calls.some((c) => c.args?.includes("PERSONAL_INSTANCE:" + instance)))
   assert.equal(

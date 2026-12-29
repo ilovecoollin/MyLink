@@ -41,7 +41,7 @@ export function newSession(cloud) {
     busy = true
     try {
       if (action === "dry") {
-        report("正在本機建置網站並檢查 Worker 設定")
+        report("正在本機檢查網站和 Worker 設定")
         await cloud.check(planFor("0".repeat(32), "mylink-personal", "demo", false))
         report("演練通過，未上傳任何內容")
       } else if (action === "login" || action === "accounts") {
@@ -107,7 +107,7 @@ const contentTypes = {
   css: "text/css; charset=utf-8",
   svg: "image/svg+xml",
 }
-export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000 } = {}) {
+export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000, onVerified } = {}) {
   const key = randomBytes(32).toString("base64url")
   const session = newSession(cloud)
   let timer, host
@@ -167,7 +167,10 @@ export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000 } 
         reply(200, { closed: true })
         return stop()
       }
-      reply(200, await session.command(action, data))
+      const state = await session.command(action, data)
+      if ((action === "publish" || action === "verify") && state.result?.verified)
+        onVerified?.(state.plan.url)
+      reply(200, state)
     } catch (e) {
       // Arbitrary API errors can contain credentials. Only send curated messages.
       reply(400, { error: e instanceof SetupError ? e.message : "未能完成操作。請檢查本機設定後重試。" })

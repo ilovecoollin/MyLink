@@ -6,10 +6,18 @@
 
 Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電腦完成[個人 Cloudflare 部署](personal-setup.md)。本階段不開放任何桌面、鍵盤、滑鼠或檔案權限。
 
-## 取得程式
+## 安裝 MyLink Personal
+
+1. 開啟 `MyLink-Setup-0.1.4-win-x64.exe`，安裝位置為目前使用者的 `%LOCALAPPDATA%\Programs\MyLink Personal`。測試版尚未加上發行者數位簽章，請依機構規定核對來源。
+2. **第一台或管理服務的電腦**保留「Cloudflare 部署精靈」。完成時可直接啟動 MyLink 與精靈。請先在瀏覽器選「只做本機演練」，再按照[部署指南](personal-setup.md)操作。完整安裝已包含執行環境。
+3. **已有服務網址的電腦**取消勾選「Cloudflare 部署精靈」。啟動後填入個人網址，或按「我收到同事邀請」。
+
+可以從開始功能表開啟 MyLink Personal。要變更安裝項目，先關閉 MyLink 再重跑安裝檔。要移除程式，請在 Windows「已安裝的應用程式」選 MyLink Personal。解除安裝會保留本機配對設定、Cloudflare 授權與雲端服務。若需清除配對，請先在程式登出並清除本機設定。
+
+## 其他取得方式
 
 - **已有 Windows x64 單檔版**。只需複製 `MyLink.exe`。請用自己的 Windows 帳戶開啟，不需系統管理員權限、Node.js、Cloudflare 密碼或 API Token。本次測試版未加上發行者數位簽章，請依機構規定核對來源，保留系統安全檢查。
-- **從 GitHub 下載原始碼**。解壓縮後在建置用電腦安裝 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，雙擊根目錄的 `Build-MyLink-Windows.cmd`。首次建置需連線還原官方元件。看到 Ready 後，開啟 `artifacts\MyLink-win-x64\MyLink.exe`。此程式已包含執行環境，部署精靈仍需另外使用 Node.js。
+- **從 GitHub 下載原始碼**。在 Windows x64 建置電腦準備 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)、[Node.js 24](https://nodejs.org/en/download) 和 [NSIS 3](https://nsis.sourceforge.io/Download)。必要時將 `MAKENSIS` 設為 `makensis.exe` 的完整路徑。在專案根目錄依序執行 `npm ci`、`npm run installer:build`、`npm run installer:check`，安裝檔位於 `artifacts`。只需免安裝用戶端時，雙擊 `Build-MyLink-Windows.cmd`，產物為 `artifacts\MyLink-win-x64\MyLink.exe`。
 - **只想試用網頁版**。可沿用 `Start-MyLink.cmd` 的本機示範。這個示範沒有個人服務識別碼，無法填進正式 Windows 用戶端。
 
 ## 第一次連線

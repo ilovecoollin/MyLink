@@ -95,13 +95,21 @@ internal static partial class Program
                 from.RenameBox.Text = name;
                 var watch = Stopwatch.StartNew();
                 var saved = Click(from, from.SaveNameButton);
-                while ((!Displayed(to.Rows, name) || !Displayed(observer.Rows, name)) && watch.ElapsedMilliseconds < 30000)
+                while ((!saved.IsCompleted || windows.Any(w => !Displayed(w.Rows, name))) && watch.ElapsedMilliseconds < 3000)
                     await Task.Delay(10);
-                var shown = watch.ElapsedMilliseconds;
                 await saved;
-                Console.WriteLine($"Cloud WPF {(from == owner ? "A->B+C" : "B->A+C")}, idle {idle} ms, both remote TextBlocks {shown} ms");
+                var shown = watch.ElapsedMilliseconds;
+                Console.WriteLine($"Cloud WPF {(from == owner ? "A->B+C" : "B->A+C")}, idle {idle} ms, saved and all labels {shown} ms");
                 max = Math.Max(max, shown);
-                Expect(windows.All(w => Displayed(w.Rows, name)), "Peer did not render name");
+                void VerifyLabels()
+                {
+                    Expect(Displayed(to.Rows, name), "Other device did not render name");
+                    Expect(Displayed(observer.Rows, name), "Third device did not render name");
+                    Expect(Displayed(from.Rows, name), "Sender did not render saved name");
+                }
+                VerifyLabels();
+                await Task.Delay(200);
+                VerifyLabels();
             }
             await Change(peer, owner, 0);
             await Change(owner, peer, 500);

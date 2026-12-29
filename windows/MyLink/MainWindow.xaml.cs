@@ -340,6 +340,9 @@ public partial class MainWindow : Window
             await service.Watch(profile, devices =>
             {
                 if (ct.IsCancellationRequested) return;
+                // Both channels can deliver the same snapshot a few milliseconds
+                // apart. Keep the already displayed cards and their bindings.
+                if (synced && directory != null && devices.SequenceEqual(directory.Devices)) return;
                 Connection("即時同步", true);
                 RenderRows(devices);
             }, () =>
@@ -477,6 +480,7 @@ public partial class MainWindow : Window
             if (directory == null || target != profile) return;
             // Merge only our own label. Other computers may have changed while saving.
             pendingName = null;
+            if (directory.Devices.Any(d => d.Id == directory.Current && d.Name == confirmed)) return;
             RenderRows(directory.Devices.Select(d => d.Id == directory.Current ? d with { Name = confirmed } : d).ToArray());
         }
         catch

@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Text;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http;
@@ -11,10 +13,52 @@ internal sealed partial class PersonalService
 {
     private static readonly HttpMessageInvoker WebSocketTransport = new(NewHandler());
 
-    // Keep the application-level ping distinct from WebSocket protocol keepalives.
-    // A busy directory may keep sending updates while the server still needs a ping.
-    private bool supportsSpeed;
-    private async Task SampleSpeed(ClientWebSocket socket, Profile profile, CancellationToken ct)
+    private bool supportsSpeed, supportsLiveRename;
+    private readonly ConcurrentDictionary<Profile, LiveConnection> connections = new();
+
+    private sealed class LiveConnection(ClientWebSocket socket, Guid instance, Guid current)
+    {
+        // ClientWebSocket permits only one send at a time. Never hold this lock
+        // during a speed download or while waiting for a directory broadcast.
+        private readonly SemaphoreSlim writes = new(1);
+        private TaskCompletionSource<bool>? confirmation;
+        private string? requested;
+
+        public async Task Send(string text, CancellationToken ct)
+        {
+            await writes.WaitAsync(ct);
+            try { await socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, ct); }
+            finally { writes.Release(); }
+        }
+
+        public async Task<bool> TryRename(string name)
+        {
+            if (socket.State != WebSocketState.Open || confirmation != null) return false;
+            requested = name;
+            confirmation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1400));
+            try
+            {
+                await Send($"rename:{instance:D}:{name}", timeout.Token);
+                return await confirmation.Task.WaitAsync(timeout.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException or IOException)
+            {
+                return false;
+            }
+            finally { confirmation = null; requested = null; }
+        }
+
+        public void Received(Device[] devices)
+        {
+            if (confirmation != null && devices.Any(d => d.Id == current && d.Name == requested))
+                confirmation.TrySetResult(true);
+        }
+
+        public void Disconnected() => confirmation?.TrySetResult(false);
+    }
+
+    private async Task SampleSpeed(LiveConnection connection, Profile profile, CancellationToken ct)
     {
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(8));
@@ -29,25 +73,27 @@ internal sealed partial class PersonalService
             var data=await response.Content.ReadAsByteArrayAsync(limit.Token);
             if (data.Length!=65536) return;
             int kbps=(int)Math.Min(999999,data.Length*8/Math.Max(1,watch.Elapsed.TotalMilliseconds));
-            await socket.SendAsync(System.Text.Encoding.ASCII.GetBytes($"speed:{kbps}").AsMemory(),WebSocketMessageType.Text,true,ct);
+            await connection.Send($"speed:{kbps}", ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or IOException)
         {
-            await socket.SendAsync("speed:0"u8.ToArray().AsMemory(), WebSocketMessageType.Text,true,ct);
+            await connection.Send("speed:0", ct);
         }
     }
 
-    private async Task Heartbeat(ClientWebSocket socket, Profile profile, CancellationToken ct)
+    // Workers auto-respond to ping without running a query. Keep probes
+    // independent so a slow download cannot delay either pings or renames.
+    private async Task KeepAlive(ClientWebSocket socket, LiveConnection connection, Profile profile,
+        bool speed, CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(25));
+        using var timer = new PeriodicTimer(speed ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(2));
         try
         {
-            int ticks=0;
-            if (supportsSpeed) await SampleSpeed(socket,profile,ct);
+            if (speed) await SampleSpeed(connection, profile, ct);
             while (await timer.WaitForNextTickAsync(ct))
             {
-                await socket.SendAsync("ping"u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, ct);
-                if (supportsSpeed && ++ticks%12==0) await SampleSpeed(socket,profile,ct);
+                if (speed) await SampleSpeed(connection, profile, ct);
+                else await connection.Send("ping", ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -62,7 +108,7 @@ internal sealed partial class PersonalService
         var buffer = new byte[8192];
         using var data = new MemoryStream();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(80));
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
         while (true)
         {
             var frame = await socket.ReceiveAsync(buffer.AsMemory(), deadline.Token);
@@ -82,7 +128,7 @@ internal sealed partial class PersonalService
         {
             try
             {
-                await Me(profile, ct); // Re-check both instance and revocation before each reconnect.
+                var state = await Me(profile, ct); // Re-check both instance and revocation before each reconnect.
                 using var socket = new ClientWebSocket();
                 socket.Options.SetRequestHeader("Origin", Address);
                 socket.Options.SetRequestHeader("Cookie", SessionCookie(profile));
@@ -93,7 +139,10 @@ internal sealed partial class PersonalService
                     await socket.ConnectAsync(uri.Uri, WebSocketTransport, timeout.Token);
                 }
                 using var stream = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var heartbeat = Heartbeat(socket, profile,stream.Token);
+                var connection = new LiveConnection(socket, profile.Instance, state.Current);
+                if (supportsLiveRename) connections[profile] = connection;
+                var heartbeat = KeepAlive(socket, connection, profile, false, stream.Token);
+                var speed = supportsSpeed ? KeepAlive(socket, connection, profile, true, stream.Token) : Task.CompletedTask;
                 try
                 {
                     while (!ct.IsCancellationRequested)
@@ -102,14 +151,17 @@ internal sealed partial class PersonalService
                         if (data.AsSpan().SequenceEqual("pong"u8)) continue;
                         var devices = JsonSerializer.Deserialize<Device[]>(data, JsonSerializerOptions.Web) ?? throw new JsonException();
                         foreach (var device in devices) Label(device.Name);
+                        connection.Received(devices);
                         if (!ct.IsCancellationRequested) update(devices);
                         seconds = 1;
                     }
                 }
                 finally
                 {
+                    connections.TryRemove(new KeyValuePair<Profile, LiveConnection>(profile, connection));
+                    connection.Disconnected();
                     stream.Cancel();
-                    await heartbeat;
+                    await Task.WhenAll(heartbeat, speed);
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or WebSocketException or IOException

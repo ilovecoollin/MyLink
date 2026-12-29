@@ -261,7 +261,7 @@
                   <TextBlock Text="修改本機名稱" Style="{StaticResource Label}"/>
                   <DockPanel>
                     <Button DockPanel.Dock="Right" Content="取消" Click="CancelRename" Margin="6,0,0,0"/>
-                    <Button DockPanel.Dock="Right" Content="儲存" Click="SaveName" Margin="6,0,0,0"/>
+                    <Button x:Name="SaveNameButton" DockPanel.Dock="Right" Content="儲存" Click="SaveName" Margin="6,0,0,0"/>
                     <TextBox x:Name="RenameBox" MaxLength="32"/>
                   </DockPanel>
                 </StackPanel>
@@ -300,7 +300,7 @@
                   <Ellipse Width="9" Height="9" Fill="#E5AB0B" Margin="0,0,6,0"/><TextBlock Text="連線較慢" FontSize="13" Margin="0,0,18,0"/>
                   <Ellipse Width="9" Height="9" Fill="#DF4545" Margin="0,0,6,0"/><TextBlock Text="離線" FontSize="13"/>
                 </WrapPanel>
-                <TextBlock Text="速率為電腦到個人雲端的下載估計值。關閉 MyLink 後會離線。" Style="{StaticResource Note}" FontSize="13"/>
+                <TextBlock Text="速率為電腦到個人雲端的下載估計值。最小化到通知區會保持連線，關閉後會離線。" Style="{StaticResource Note}" FontSize="13"/>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

@@ -21,6 +21,7 @@ const temp = realpathSync(tmpdir())
 const root = mkdtempSync(join(temp, "MyLink-test-"))
 const folder = join(root, "MyLink Personal")
 const client = join(folder, "MyLink.exe")
+const shortcut = join(root, "Desktop", "MyLink Personal.lnk")
 const deploy = join(folder, "Deploy")
 const test = resolve("windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.exe")
 const env = { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: root, APPDATA: root }
@@ -38,6 +39,18 @@ const install = (...args) => {
   run(installer, ["/S", "/TEST", ...args])
   assert.ok(existsSync(client), "Missing installed app in isolated TEMP")
   run(client, ["--check-package"])
+  assert.ok(existsSync(shortcut), "Missing desktop shortcut")
+  run(join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `$ErrorActionPreference = "Stop"
+     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:TEMP "Desktop\\MyLink Personal.lnk"))
+     $exe = Join-Path $env:TEMP "MyLink Personal\\MyLink.exe"
+     if ($link.TargetPath -ne $exe -or $link.Arguments -or $link.IconLocation.Split(',')[0] -ne $exe) {
+       throw "Invalid MyLink shortcut"
+     }`,
+  ])
 }
 const uninstall = async () => {
   run(join(folder, "Uninstall-MyLink.exe"), ["/S"])
@@ -53,7 +66,9 @@ writeFileSync(profile, "preserve")
 install("/CLIENTONLY")
 assert.ok(!existsSync(deploy))
 console.log("PASS client-only install without Node.js")
+rmSync(shortcut)
 install()
+console.log("PASS desktop shortcut target, icon and repair on upgrade")
 for (const path of [
   "node.exe",
   "node_modules/@napi-rs/keyring-win32-x64-msvc/package.json",
@@ -72,6 +87,7 @@ for (const path of [
   assert.ok(!existsSync(join(deploy, path)), "Unexpected " + path)
 run(test, ["--installed", folder])
 await uninstall()
+assert.ok(!existsSync(shortcut), "Desktop shortcut was left behind")
 for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
 assert.ok(!existsSync(folder), "Unexpected files left after removing the full install")
 assert.equal(readFileSync(profile, "utf8"), "preserve")
@@ -81,7 +97,9 @@ install("/CLIENTONLY")
 assert.ok(!existsSync(deploy), "Changing to client-only left deployment tools behind")
 const keep = join(folder, "unrelated.txt")
 writeFileSync(keep, "test")
+writeFileSync(shortcut, "replaced shortcut")
 await uninstall()
+assert.equal(readFileSync(shortcut, "utf8"), "replaced shortcut")
 assert.equal(readFileSync(keep, "utf8"), "test")
 console.log("PASS reinstall, remove optional tools, preserve unrelated files at uninstall")
 if (dirname(root) === temp && realpathSync(root) === root)

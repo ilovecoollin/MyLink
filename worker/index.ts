@@ -13,7 +13,7 @@ interface Env extends MailEnv {
 }
 type Input = Record<string, unknown>
 type User = { id: string; space: string; owner: number; expires: number }
-type Link = User & { connected: number; kbps?: number; measured?: number }
+type Link = User & { connected: number; kbps?: number; measured?: number; sessionHash?: string }
 const DAY = 86_400_000
 const PAIR_MS = 5 * 60_000
 const IDLE_MS = 100_000
@@ -168,6 +168,7 @@ export class Registry extends DurableObject<Env> {
           collaboration: 1,
           emailLogin: mailEnabled(this.env),
           quality: 1,
+          liveRename: true,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -234,7 +235,7 @@ export class Registry extends DurableObject<Env> {
         case "me":
           return json(this.snapshot(me))
         case "live":
-          return this.open(me)
+          return this.open(me, hash)
         case "logout": {
           this.sql.exec("UPDATE devices SET session=NULL, expires=0,lastSeen=? WHERE id=?", Date.now(), me.id)
           if (me.owner) this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
@@ -445,16 +446,47 @@ export class Registry extends DurableObject<Env> {
       }
     }
   }
-  private open(me: User) {
+  private open(me: User, sessionHash: string) {
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server, ["s:" + me.space, "d:" + me.id])
-    server.serializeAttachment({ ...me, connected: Date.now() })
+    server.serializeAttachment({ ...me, connected: Date.now(), sessionHash })
     if (this.ctx.getWebSockets().length === 1)
       this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 60_000))
     this.publish(me.space)
     return new Response(null, { status: 101, webSocket: client })
   }
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    // Only the authenticated socket's own device may be renamed. Recheck the exact
+    // session on write, including after hibernation, sign-out or re-registration.
+    if (typeof message === "string" && message.startsWith("rename:")) {
+      const link = ws.deserializeAttachment() as Link
+      const instance = this.env.PERSONAL_INSTANCE
+      const prefix = "rename:" + instance + ":"
+      if (
+        !instance ||
+        !link.sessionHash ||
+        !message.startsWith(prefix) ||
+        message.length > prefix.length + 32
+      )
+        return ws.close(1008, "invalid rename")
+      let name: string
+      try {
+        name = label(message.slice(prefix.length))
+      } catch {
+        return ws.close(1008, "invalid name")
+      }
+      const result = this.sql.exec(
+        "UPDATE devices SET name=? WHERE id=? AND space=? AND session=? AND expires>?",
+        name,
+        link.id,
+        link.space,
+        link.sessionHash,
+        Date.now(),
+      )
+      if (!result.rowsWritten) return ws.close(4001, "signed out")
+      this.publish(link.space)
+      return
+    }
     if (typeof message === "string" && /^speed:[0-9]{1,6}$/.test(message)) {
       const link = ws.deserializeAttachment() as Link
       const now = Date.now()

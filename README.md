@@ -1,8 +1,10 @@
 # MyLink Personal ｜ Email 登入與裝置狀態
 
-**[下載 Windows x64 安裝程式 v0.1.5](https://github.com/ilovecoollin/MyLink/releases/download/v0.1.5/MyLink-Setup-0.1.5-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.1.5)
+**[下載 Windows x64 安裝程式 v0.1.6](https://github.com/ilovecoollin/MyLink/releases/download/v0.1.6/MyLink-Setup-0.1.6-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.1.6)
 
-第一次使用請執行 `MyLink-Setup-0.1.5-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+第一次使用請執行 `MyLink-Setup-0.1.6-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+
+已有 v0.1.5 時，在每台電腦按「檢查更新」。安裝或升級後，桌面會出現 MyLink Personal 捷徑。最小化後仍會同步，按一下通知區圖示或雙擊桌面捷徑就能回到原視窗。按右上角 × 或在通知區按右鍵選「結束 MyLink」才會離線。
 
 ## 在自己的第二台電腦登入
 
@@ -36,7 +38,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.1.6 配合新版個人雲端，會透過現有連線直接同步本機名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -87,7 +89,7 @@ npm run dev
 ## 技術與預算
 
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
-- 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
+- 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
 - [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。M1 不使用影像中繼。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。正式進入桌面控制階段前必須分開實作操作授權與配對，並確認服務商的資料保存、位置和資安規範。

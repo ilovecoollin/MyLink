@@ -6,6 +6,72 @@ import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { WebSocketServer } from "ws"
 
+test("Windows 改名使用即時連線，漏收確認時改走 HTTP，拒絕時還原", async () => {
+  const instance = randomUUID()
+  const current = randomUUID()
+  const device = { id: current, name: "測試", online: true, owner: true, kind: "desktop", lastSeen: 0 }
+  const changes: string[] = []
+  const ws = new WebSocketServer({ noServer: true })
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/api/config")
+      return res.end(
+        JSON.stringify({
+          product: "mylink-personal",
+          protocol: 1,
+          instance,
+          registration: false,
+          liveRename: true,
+          quality: 1,
+        }),
+      )
+    if (req.url === "/api/speed") return // A stalled probe must not block a rename.
+    if (req.url === "/api/rename") {
+      const parts = []
+      for await (const part of req) parts.push(part)
+      const { name } = JSON.parse(Buffer.concat(parts).toString())
+      changes.push("http:" + name)
+      if (name !== "備援") return res.writeHead(403).end()
+      device.name = name
+    }
+    res.end(JSON.stringify({ workspace: "測試", current, owner: true, devices: [device] }))
+  })
+  server.on("upgrade", (req, socket, head) => {
+    ws.handleUpgrade(req, socket, head, (client) => {
+      client.send(JSON.stringify([device]))
+      client.on("message", (data) => {
+        const msg = data.toString()
+        if (msg === "ping") return client.send("pong")
+        changes.push(msg)
+        if (msg === "rename:" + instance + ":即時") {
+          // Send an unrelated broadcast first, followed by the real acknowledgement.
+          client.send(JSON.stringify([device]))
+          device.name = "即時"
+          setTimeout(() => client.send(JSON.stringify([device])), 400)
+        }
+      })
+    })
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  try {
+    const address = server.address()
+    if (!address || typeof address === "string") throw Error("Missing mock address")
+    const { stdout } = await promisify(execFile)(
+      "dotnet",
+      ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--rename", String(address.port)],
+      { timeout: 20000, windowsHide: true },
+    )
+    console.log(stdout)
+    const prefix = "rename:" + instance + ":"
+    expect(changes).toEqual([prefix + "即時", prefix + "備援", "http:備援", prefix + "拒絕", "http:拒絕"])
+  } finally {
+    for (const client of ws.clients) client.terminate()
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("Windows 個人版、雙服務隔離及網頁相容性", async ({ page }) => {
   const requests: string[] = []
   const redirect = createServer((req, res) => {

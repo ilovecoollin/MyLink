@@ -24,9 +24,10 @@ internal static class Program
             {
                 if (args is ["--installed", var folder]) await Installed(folder);
                 else if (args is ["--email"]) await Email();
+                else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,1,4));
+                    var release = await SoftwareUpdate.Check(new Version(0,1,5));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -224,6 +225,95 @@ internal static class Program
         Console.WriteLine("PASS device status colors, release rules and download checksum");
     }
 
+    private static string Card(MainWindow view, int index)
+    {
+        var card = view.Rows.Items[index];
+        return (string)card.GetType().GetProperty("Title")!.GetValue(card)!;
+    }
+
+    private static async Task VerifyRenameFallback(int port)
+    {
+        var service = new PersonalService(new Uri($"http://127.0.0.1:{port}"));
+        var profile = new Profile(service.Address, (await service.Inspect()).Instance, null, new string('s', 43));
+        var store = new ProfileStore(Path.GetFullPath($"artifacts/mock-{Guid.NewGuid():N}.dat"));
+        var view = new MainWindow(store, _ => service);
+        try
+        {
+            await view.ResumeProfile(profile);
+            await Until(() => view.Status.Text == "即時同步", "No mock connection");
+            foreach (var name in new[] { "即時", "備援", "拒絕" })
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                view.RenameBox.Text = name;
+                var saving = Click(view, view.SaveNameButton);
+                Expect(Card(view, 0) == name, "Missing pending name");
+                await saving;
+                if (name == "拒絕")
+                {
+                    Expect(view.RenameForm.Visibility == Visibility.Visible && Card(view, 0) == "備援"
+                        && view.RenameBox.Text == name, "Rejected name not reverted");
+                    continue;
+                }
+                Expect(Card(view, 0) == name && watch.ElapsedMilliseconds < 3000, "Rename failed or late");
+                var path = name == "即時" ? "WebSocket" : "HTTP fallback";
+                Console.WriteLine($"PASS {path} rename {watch.ElapsedMilliseconds} ms");
+            }
+        }
+        finally { view.Close(); store.Forget(); }
+    }
+
+    private static async Task RenameAcrossWindows(MainWindow owner, Profile paired)
+    {
+        var store = new ProfileStore(Path.GetFullPath($"artifacts/second-{Guid.NewGuid():N}.dat"));
+        var service = new PersonalService(new Uri(paired.Address));
+        var peer = new MainWindow(store, _ => service)
+        {
+            ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000, Top = -20000, Opacity = 0
+        };
+        try
+        {
+            peer.Show();
+            await peer.ResumeProfile(paired);
+            Expect(peer.DevicesPage.Visibility == Visibility.Visible, peer.Message.Text);
+            await Until(() => peer.Status.Text == "即時同步" && owner.Summary.Text.StartsWith("2 台"), "Second WPF connection");
+            async Task Rename(MainWindow from, MainWindow to, string name)
+            {
+                from.RenameForm.Visibility = Visibility.Visible;
+                from.RenameBox.Text = name;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var save = Click(from, from.SaveNameButton);
+                Expect(Card(from, 0) == name, "No immediate local feedback");
+                await Until(() => Card(to, 1) == name, "Other computer did not update");
+                var elapsed = watch.ElapsedMilliseconds;
+                await save;
+                Expect(elapsed <= 3000 && watch.ElapsedMilliseconds <= 3000, "Rename exceeded three seconds");
+                Expect(from.RenameForm.Visibility == Visibility.Collapsed && Card(from, 0) == name, from.Message.Text);
+                Console.WriteLine($"PASS WPF peer rename in {elapsed} ms, recipient in tray = {to.InTray}");
+            }
+            await Rename(peer, owner, "家中桌機");
+            var saved = await service.Me(paired);
+            Expect(saved.Devices.Single(d => d.Id == saved.Current).Name == "家中桌機", "Rename not persisted");
+            await Denied(() => service.Rename(paired with { Instance = Guid.NewGuid() }, "錯誤服務"), 0);
+            await Rename(peer, owner, "書房電腦");
+            peer.WindowState = WindowState.Minimized;
+            await Until(() => peer.InTray && !peer.IsVisible, "Minimize should leave only the tray icon");
+            await Task.Delay(2200);
+            await Rename(owner, peer, "教室");
+            Expect(peer.InTray && peer.Summary.Text.StartsWith("2 台"), "Tray did not stay connected");
+            peer.RestoreWindow();
+            await Until(() => peer.IsVisible && !peer.InTray && peer.WindowState == WindowState.Normal, "Restore from tray");
+            await Rename(owner, peer, "辦公室");
+            await Rename(peer, owner, "家中筆電");
+            peer.WindowState = WindowState.Minimized;
+            await Until(() => peer.InTray && !peer.IsVisible, "Second minimize to tray failed");
+        }
+        finally { peer.Close(); store.Forget(); }
+        Expect(!peer.InTray, "Stale tray icon");
+        await Until(() => owner.Summary.Text.StartsWith("1 台"), "Closing hidden client must disconnect");
+        Console.WriteLine("PASS minimize, online background, restore, second minimize and exit");
+    }
+
     private static async Task Run(int redirectPort)
     {
         await Updates();
@@ -280,6 +370,7 @@ internal static class Program
         await Until(() => view.Rows.Items.Count == 2 && view.PairCard.Visibility == Visibility.Collapsed,
             "Updated peer count and consumed code");
         Console.WriteLine("PASS native activation, single-use pairing, permission and instance isolation");
+        await RenameAcrossWindows(view, guest);
 
         var visible = new List<Device[]>();
         using var stop = new CancellationTokenSource();

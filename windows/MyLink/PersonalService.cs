@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false);
 internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
@@ -87,6 +87,7 @@ internal sealed partial class PersonalService(Uri origin)
         if (expected != null && expected.Instance != info.Instance)
             throw new ClientError("這個網址的服務已更換，未傳送登入資料。請向部署者確認後重新設定。");
         supportsSpeed = info.Quality == 1;
+        supportsLiveRename = info.LiveRename;
         return info;
     }
 
@@ -198,8 +199,15 @@ internal sealed partial class PersonalService(Uri origin)
 
     public Task<DirectoryState> Me(Profile p, CancellationToken ct = default) =>
         Authorized<DirectoryState>(p, "me", ct: ct);
-    public Task<DirectoryState> Rename(Profile p, string name) =>
-        Authorized<DirectoryState>(p, "rename", new { name = Label(name) });
+    public async Task<string> Rename(Profile p, string name)
+    {
+        name = Label(name);
+        if (connections.TryGetValue(p, out var connection) && await connection.TryRename(name))
+            return name;
+        // Older Workers and interrupted streams retain the verified HTTPS path.
+        var state = await Authorized<DirectoryState>(p, "rename", new { name });
+        return state.Devices.Single(d => d.Id == state.Current).Name;
+    }
     public Task<DirectoryState> Remove(Profile p, Guid id) => Authorized<DirectoryState>(p, "remove", new { id });
     public Task<Pairing> Pair(Profile p) => Authorized<Pairing>(p, "pair", new { });
     public Task CancelPair(Profile p) => Authorized<JsonElement>(p, "cancel-pair", new { });

@@ -21,13 +21,18 @@ public partial class MainWindow : Window
     private CancellationTokenSource? live;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Pairing? pairing;
+    private string? pendingName;
+    private const string PairExpired = "配對碼已過期，請重新產生。";
     private bool busy, corrupt, synced;
     private bool emailEnabled;
     private CancellationTokenSource? emailPending;
     private Entry Mode => EmailOption.IsChecked == true ? Entry.Email : CreateOption.IsChecked == true ? Entry.Create :
         LoginOption.IsChecked == true ? Entry.Login : Entry.Join;
 
-    public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address))) { }
+    public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address)))
+    {
+        Loaded += FirstLoad;
+    }
 
     internal MainWindow(ProfileStore store, Func<string, PersonalService> open,
         DeploymentWizard? wizard = null, Action<Uri>? launch = null)
@@ -46,14 +51,20 @@ public partial class MainWindow : Window
         Icon = (ImageSource)Resources["Mark"];
         timer.Tick += (_, _) => UpdateClock();
         VersionLabel.Text = "Windows   /   v" + SoftwareUpdate.Current;
-        Loaded += async (_, _) => { BeginUpdates(); await Start(App.OpenSetup); };
         Closing += (_, e) =>
         {
             if (emailPending != null) emailPending.Cancel();
             if (busy || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => { updateTimer.Stop(); this.wizard.Dispose(); Stop(); };
+        Closed += (_, _) => { DisposeTray(); updateTimer.Stop(); this.wizard.Dispose(); Stop(); };
+    }
+
+    private async void FirstLoad(object sender, RoutedEventArgs e)
+    {
+        Loaded -= FirstLoad;
+        BeginUpdates();
+        await Start(App.OpenSetup);
     }
 
     private async void SetupClick(object sender, RoutedEventArgs e) => await OpenWizard();
@@ -137,6 +148,7 @@ public partial class MainWindow : Window
         live?.Cancel();
         live?.Dispose();
         live = null;
+        pendingName = null;
         HidePair();
         RenameForm.Visibility = Visibility.Collapsed;
         directory = null;
@@ -149,7 +161,8 @@ public partial class MainWindow : Window
 
     internal async Task Start(bool openSetup = false)
     {
-        try { saved = store.Read(); }
+        Profile? profile;
+        try { profile = store.Read(); }
         catch
         {
             corrupt = true;
@@ -157,9 +170,15 @@ public partial class MainWindow : Window
             Notice("無法解開已儲存的設定。請使用原 Windows 帳戶，或清除本機設定後重新配對。", true);
             return;
         }
-        Settings();
-        if (saved != null) await Connect(saved.Address);
+        await ResumeProfile(profile);
         if (openSetup) await OpenWizard();
+    }
+
+    internal async Task ResumeProfile(Profile? profile)
+    {
+        saved = profile;
+        Settings();
+        if (profile != null) await Connect(profile.Address);
     }
 
     private void Settings()
@@ -360,7 +379,12 @@ public partial class MainWindow : Window
     private void RenderRows(Device[] devices)
     {
         if (directory == null) return;
-        if (pairing != null && devices.Any(d => directory.Devices.All(old => old.Id != d.Id))) HidePair();
+        if ((pairing != null || Message.Text == PairExpired) &&
+            devices.Any(d => directory.Devices.All(old => old.Id != d.Id)))
+        {
+            HidePair();
+            if (Message.Text == PairExpired) Notice();
+        }
         var me = directory.Current;
         directory = directory with { Devices = devices };
         Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
@@ -369,7 +393,7 @@ public partial class MainWindow : Window
             {
                 Device = d,
                 Icon = d.Kind == "laptop" ? "\uE7F8" : "\uE7F4",
-                Title = d.Name,
+                Title = d.Id == me ? pendingName ?? d.Name : d.Name,
                 Tile = d.Id == me ? "#355BCD" : !d.Online ? "#7B8AA6" : d.Kind=="laptop" ? "#087D79" : "#7652B2",
                 Badge = (d.Id == me ? "本機  ·  " : "") + (d.Owner ? "管理者" : d.Kind=="laptop" ? "筆記型電腦" : "桌上型電腦"),
                 Detail = Quality(d),
@@ -440,9 +464,31 @@ public partial class MainWindow : Window
     private void CancelRename(object sender, RoutedEventArgs e) => RenameForm.Visibility = Visibility.Collapsed;
     private async void SaveName(object sender, RoutedEventArgs e) => await Run(async () =>
     {
-        RenderRows((await service.Rename(target!, RenameBox.Text)).Devices);
+        if (directory == null || target == null) return;
+        var profile = target;
+        var name = PersonalService.Label(RenameBox.Text);
+        pendingName = name;
         RenameForm.Visibility = Visibility.Collapsed;
-    });
+        RenderRows(directory.Devices);
+        try
+        {
+            var confirmed = await service.Rename(profile, name);
+            if (directory == null || target != profile) return;
+            // Merge only our own label. Other computers may have changed while saving.
+            pendingName = null;
+            RenderRows(directory.Devices.Select(d => d.Id == directory.Current ? d with { Name = confirmed } : d).ToArray());
+        }
+        catch
+        {
+            pendingName = null;
+            if (directory != null && target == profile)
+            {
+                RenderRows(directory.Devices);
+                RenameForm.Visibility = Visibility.Visible;
+            }
+            throw;
+        }
+    }, "正在同步電腦名稱…");
 
     private async void Pair(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -460,7 +506,7 @@ public partial class MainWindow : Window
     {
         if (pairing == null) return;
         var left = (pairing.Expires - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000;
-        if (left <= 0) { HidePair(); Notice("配對碼已過期，請重新產生。"); }
+        if (left <= 0) { HidePair(); Notice(PairExpired); }
         else Countdown.Text = $"剩餘 {left / 60}:{left % 60:00}";
     }
 

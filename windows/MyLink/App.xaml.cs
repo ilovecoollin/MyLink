@@ -6,6 +6,9 @@ namespace MyLink;
 public partial class App : Application
 {
     private Mutex? single;
+    private const string RestoreEvent = @"Local\MyLink.Personal.ShowWindow";
+    private EventWaitHandle? signal;
+    private RegisteredWaitHandle? listener;
     internal static bool OpenSetup { get; private set; }
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -21,14 +24,24 @@ public partial class App : Application
         single = new Mutex(true, @"Local\MyLink.Personal.Client", out bool first);
         if (!first)
         {
-            MessageBox.Show("MyLink 已經開啟，請從工作列切換到原來的視窗。", "MyLink Personal");
+            if (EventWaitHandle.TryOpenExisting(RestoreEvent, out var existing))
+            {
+                using (existing) existing.Set();
+            }
+            else MessageBox.Show("MyLink 正在開啟，請稍候。", "MyLink Personal");
             Shutdown();
             return;
         }
+        signal = new EventWaitHandle(false, EventResetMode.AutoReset, RestoreEvent);
+        listener = ThreadPool.RegisterWaitForSingleObject(signal, (_, _) =>
+            Dispatcher.InvokeAsync(() => (MainWindow as MyLink.MainWindow)?.RestoreWindow()),
+            null, Timeout.Infinite, false);
         base.OnStartup(e);
     }
     protected override void OnExit(ExitEventArgs e)
     {
+        listener?.Unregister(null);
+        signal?.Dispose();
         single?.Dispose();
         base.OnExit(e);
     }

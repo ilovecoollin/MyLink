@@ -154,7 +154,7 @@ public partial class MainWindow
             }
             catch { Notice("下載、驗證或啟動更新失敗。請檢查網路與磁碟空間後重試。", true); }
         }, "正在下載新版並驗證安裝檔…");
-        if (IsVisible)
+        if (IsLoaded)
         {
             UpdateButton.Content = "更新至 v" + release.Version;
             UpdateButton.IsEnabled = true;

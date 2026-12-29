@@ -79,7 +79,7 @@ public partial class MainWindow
         finally { configuringDisplay = false; RefreshDisplay(); }
     }
 
-    private void SaveDisplay(bool enable)
+    internal void SaveDisplay(bool enable)
     {
         target = target! with { VirtualDisplay = enable, PauseDesktop = AllowDesktop.IsChecked != true };
         try { store.Save(target); saved = target; }

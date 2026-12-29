@@ -211,7 +211,7 @@ internal sealed partial class PersonalService(Uri origin)
     public async Task<string> Rename(Profile p, string name)
     {
         name = Label(name);
-        if (connections.TryGetValue(p, out var connection) && await connection.TryRename(name))
+        if (connections.TryGetValue(p.Connection, out var connection) && await connection.TryRename(name))
             return name;
         // Older Workers and interrupted streams retain the verified HTTPS path.
         var state = await Authorized<DirectoryState>(p, "rename", new { name });

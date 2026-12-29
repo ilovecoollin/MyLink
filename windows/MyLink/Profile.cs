@@ -10,9 +10,18 @@ internal sealed class ClientError(string message, int status = 0) : Exception(me
     public int Status { get; } = status;
 }
 
+// A live socket belongs to a specific deployment, device registration and
+// login. Changing local display or sharing preferences must not orphan it.
+internal readonly record struct ConnectionKey(string Address, Guid Instance, string? Browser, string? Session)
+{
+    public override string ToString() => Address;
+}
+
 internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null,
     bool PauseDesktop = false, bool VirtualDisplay = false)
 {
+    internal ConnectionKey Connection => new(Address, Instance, Browser, Session);
+
     private const string Label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 
     public static Uri Parse(string input)

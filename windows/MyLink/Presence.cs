@@ -14,7 +14,7 @@ internal sealed partial class PersonalService
     private static readonly HttpMessageInvoker WebSocketTransport = new(NewHandler());
 
     private bool supportsSpeed, supportsLiveRename, supportsNameEvents;
-    private readonly ConcurrentDictionary<Profile, LiveConnection> connections = new();
+    private readonly ConcurrentDictionary<ConnectionKey, LiveConnection> connections = new();
 
     private sealed class LiveConnection(ClientWebSocket socket, Guid instance, Guid current, Action<Device[]> update)
     {
@@ -159,7 +159,7 @@ internal sealed partial class PersonalService
 
     internal async Task DesktopSend(Profile profile, byte[] data, bool binary)
     {
-        if (!SupportsDesktop || !connections.TryGetValue(profile, out var connection))
+        if (!SupportsDesktop || !connections.TryGetValue(profile.Connection, out var connection))
             throw new WebSocketException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         await connection.Send(data, binary, timeout.Token);
@@ -210,7 +210,7 @@ internal sealed partial class PersonalService
                 }
                 using var stream = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var connection = new LiveConnection(socket, profile.Instance, state.Current, update);
-                if (supportsLiveRename || share) connections[profile] = connection;
+                if (supportsLiveRename || share) connections[profile.Connection] = connection;
                 var heartbeat = KeepAlive(socket, connection, profile, false, stream.Token);
                 var speed = supportsSpeed ? KeepAlive(socket, connection, profile, true, stream.Token) : Task.CompletedTask;
                 var names = supportsNameEvents ? connection.FollowNames(this, profile, stream.Token) : Task.CompletedTask;
@@ -233,7 +233,7 @@ internal sealed partial class PersonalService
                 }
                 finally
                 {
-                    connections.TryRemove(new KeyValuePair<Profile, LiveConnection>(profile, connection));
+                    connections.TryRemove(new KeyValuePair<ConnectionKey, LiveConnection>(profile.Connection, connection));
                     connection.Disconnected();
                     stream.Cancel();
                     await Task.WhenAll(heartbeat, speed, names);

@@ -34,7 +34,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,4));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,5));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -158,6 +158,15 @@ internal static partial class Program
         store.Save(profile);
         Expect(store.Read() == profile, "DPAPI round trip");
         Expect(!profile.VirtualDisplay, "Display enabled by default");
+        var key = profile.Connection;
+        Expect(key == (profile with { VirtualDisplay = true }).Connection &&
+            key == (profile with { PauseDesktop = true }).Connection, "Local setting changed the live socket key");
+        Expect(key != (profile with { Address = "https://other.example.workers.dev" }).Connection &&
+            key != (profile with { Instance = Guid.NewGuid() }).Connection &&
+            key != (profile with { Browser = new string('c', 43) }).Connection &&
+            key != (profile with { Session = new string('d', 43) }).Connection &&
+            key != (profile with { Session = null }).Connection, "Socket identity crossed login or device boundary");
+        Expect(key.ToString() == profile.Address, "Connection key leaked credentials");
         store.Save(profile with { VirtualDisplay = true, PauseDesktop = true });
         Expect(store.Read() is { VirtualDisplay: true, PauseDesktop: true }, "Lost local display or pause setting");
         var bytes = File.ReadAllBytes(file);
@@ -247,6 +256,7 @@ internal static partial class Program
         {
             await view.ResumeProfile(profile);
             await Until(() => view.Status.Text == "即時同步", "No mock connection");
+            view.SaveDisplay(true);
             foreach (var name in new[] { "即時", "備援", "拒絕" })
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();

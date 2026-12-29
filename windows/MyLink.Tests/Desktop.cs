@@ -390,12 +390,18 @@ internal static partial class Program
             if (direct)
                 await Until(() => viewer.Direct && screen.Source is System.Windows.Media.Imaging.BitmapSource { PixelWidth: 1920 }, "No authenticated direct desktop");
             else Expect(!viewer.Direct && screen.Source.Width <= 1440, "Relay should stay active");
+            // The first decoded frame can precede WPF's first layout of the Image.
+            viewer.UpdateLayout();
+            Expect(screen.ActualWidth > 0 && screen.ActualHeight > 0, "Remote image has no input area");
             fake.Inputs.Clear();
             foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
                 screen.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(screen)!, 0, Key.A)
                 { RoutedEvent = routed });
-            screen.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent });
-            await Until(() => fake.Inputs.Any(i => i.Action == DesktopAction.Wheel && i.Value == 120), "No input");
+            var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent };
+            screen.RaiseEvent(wheel);
+            Expect(wheel.Handled, "Viewer ignored wheel input");
+            await Until(() => fake.Inputs.Any(i => i.Action == DesktopAction.Wheel && i.Value == 120),
+                "Wheel did not reach " + name);
             Expect(fake.Inputs.Take(2).SequenceEqual(new[] {
                 new DesktopInput(DesktopAction.KeyDown, Value: 65),
                 new DesktopInput(DesktopAction.KeyUp, Value: 65)
@@ -444,6 +450,11 @@ internal static partial class Program
             await Until(() => c.RemoteWindow == null, "Unverified connection accepted");
             Expect(a.RemoteWindow == null, "Unauthorized offer");
             Preview(a, "windows-desktop");
+            // Exercise the same preference change made after the local helper is ready.
+            // Never install a driver or switch the test computer's actual monitor.
+            a.SaveDisplay(true);
+            b.SaveDisplay(true);
+            Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
             var remote = a.RemoteWindow!;
             await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
@@ -494,11 +505,13 @@ internal static partial class Program
             Console.WriteLine("PASS live video reporting, empty player on demand and stop");
             Expect(right.Releases == 2, "Inputs not released on fallback and stop");
             await Connect(b, a, "新辦公室", left, true);
+            Console.WriteLine("PASS immediate two-way desktop after enabling virtual display on both live profiles");
             Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");
             left.Available = false;
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
             b.AllowDesktop.IsChecked = false;
+            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             await Task.Delay(3100);
             DoubleClick(a, "測試電腦 B");
             await Until(() => a.RemoteWindow == null, "Pause ignored");
@@ -509,6 +522,7 @@ internal static partial class Program
             c.DeviceBox.Text = "Code only";
             await Verify(c);
             b.AllowDesktop.IsChecked = true;
+            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             Expect(!b.PairButton.IsVisible && !c.PairButton.IsVisible, "Unexpected change in device roles");
             await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.DeviceControl) == 3,
                 "Missing third verified device");
@@ -518,6 +532,9 @@ internal static partial class Program
             Expect(c.RemoteWindow?.HasFrame == true, "Busy rejection interrupted original call");
             await Click(c, c.RemoteWindow!.Disconnect);
             await Until(() => b.RemoteWindow == null && c.RemoteWindow == null, "Viewer stop did not end session");
+            // Pausing inbound control must still allow outgoing calls.
+            b.AllowDesktop.IsChecked = false;
+            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             await Connect(b, c, "Code only", third);
             await service.Logout(previous);
             await Until(() => c.RemoteWindow == null, "Remote client exit did not stop sharing");

@@ -1,10 +1,10 @@
 # MyLink Personal ｜ Email 登入與裝置狀態
 
-**[下載 Windows x64 安裝程式 v0.1.7](https://github.com/ilovecoollin/MyLink/releases/download/v0.1.7/MyLink-Setup-0.1.7-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.1.7)
+**[下載 Windows x64 安裝程式 v0.1.8](https://github.com/ilovecoollin/MyLink/releases/download/v0.1.8/MyLink-Setup-0.1.8-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.1.8)
 
-第一次使用請執行 `MyLink-Setup-0.1.7-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+第一次使用請執行 `MyLink-Setup-0.1.8-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
 
-已有 v0.1.5 或 v0.1.6 時，在每台電腦按「檢查更新」。安裝或升級後，桌面會出現 MyLink Personal 捷徑。最小化後仍會同步，按一下通知區圖示或雙擊桌面捷徑就能回到原視窗。按右上角 × 或在通知區按右鍵選「結束 MyLink」才會離線。
+已有 v0.1.5 至 v0.1.7 時，在每台電腦按「檢查更新」。v0.1.8 修正裝置改名後卡片和提示框顯示不一致的問題。使用 v0.1.7 雲端服務的使用者只需更新 Windows 程式。安裝或升級後，桌面會出現 MyLink Personal 捷徑。最小化後仍會同步，按一下通知區圖示或雙擊桌面捷徑就能回到原視窗。按右上角 × 或在通知區按右鍵選「結束 MyLink」才會離線。
 
 ## 在自己的第二台電腦登入
 
@@ -38,7 +38,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.1.7 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.1.8 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 

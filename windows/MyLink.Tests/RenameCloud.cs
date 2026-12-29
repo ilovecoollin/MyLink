@@ -39,9 +39,15 @@ internal static partial class Program
         {
             await view.ResumeProfile(profile);
             await Until(() => Displayed(view.Rows, "Office"), "Missing first card");
+            var title = LabelAt(view, 1);
+            var tip = (ToolTip)title.ToolTip;
+            tip.PlacementTarget = title;
+            Expect(title.Text == "Office" && tip.Content as string == title.Text, "Initial title mismatch");
             var watch = Stopwatch.StartNew();
             await Until(() => Displayed(view.Rows, "New Office"), "Missed independent notification");
             Expect(watch.ElapsedMilliseconds < 3000, "Late name on receiving computer");
+            Expect(LabelAt(view, 1) == title && title.Text == "New Office" && tip.Content as string == title.Text,
+                "The existing title and its tooltip must update together");
             await Task.Delay(1000);
             Expect(Displayed(view.Rows, "New Office") && !Displayed(view.Rows, "Office"),
                 "Stale WebSocket broadcast overwrote the newer device card");

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -42,6 +43,13 @@ public partial class MainWindow : Window
         this.wizard = wizard ?? new DeploymentWizard(Path.Combine(AppContext.BaseDirectory, "Deploy"));
         this.launch = launch ?? (uri => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose());
         InitializeComponent();
+        // Use a software-backed surface for this small dashboard. A tooltip is a
+        // separate HWND and can otherwise show fresh text over a stale GPU frame.
+        SourceInitialized += (_, _) =>
+        {
+            if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } surface })
+                surface.RenderMode = RenderMode.SoftwareOnly;
+        };
         if (this.wizard.Installed)
         {
             SetupButton.Visibility = ManageButton.Visibility = Visibility.Visible;
@@ -363,7 +371,7 @@ public partial class MainWindow : Window
     internal static string Lamp(Device device, bool connected) =>
         !connected ? "#93A3BB" : !device.Online ? "#DF4545" : device.Kbps is < 1000 ? "#E5AB0B" : "#109968";
 
-    private string Quality(Device d)
+    private static string Quality(Device d, bool synced)
     {
         if (!synced) return "等待同步";
         if (!d.Online)
@@ -392,19 +400,18 @@ public partial class MainWindow : Window
         var me = directory.Current;
         directory = directory with { Devices = devices };
         Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
-        Rows.ItemsSource = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online).ThenByDescending(d => d.LastSeen)
-            .Select(d => new
-            {
-                Device = d,
-                Icon = d.Kind == "laptop" ? "\uE7F8" : "\uE7F4",
-                Title = d.Id == me ? pendingName ?? d.Name : d.Name,
-                Tile = d.Id == me ? "#355BCD" : !d.Online ? "#7B8AA6" : d.Kind=="laptop" ? "#087D79" : "#7652B2",
-                Badge = (d.Id == me ? "本機  ·  " : "") + (d.Owner ? "管理者" : d.Kind=="laptop" ? "筆記型電腦" : "桌上型電腦"),
-                Detail = Quality(d),
-                Color = Lamp(d,synced),
-                Command = d.Id == me ? "重新命名" : "移除",
-                Action = VisibleIf(d.Id == me || directory.Owner)
-            }).ToArray();
+        var ordered = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
+            .ThenByDescending(d => d.LastSeen).ToArray();
+        // Keep the rendered controls (and their open tooltips) attached on a
+        // rename. Only a membership/order change needs a different item list.
+        if (Rows.ItemsSource is DeviceCard[] cards &&
+            cards.Select(c => c.Device.Id).SequenceEqual(ordered.Select(d => d.Id)))
+        {
+            for (int i = 0; i < cards.Length; i++)
+                cards[i].Update(ordered[i], synced, pendingName);
+            return;
+        }
+        Rows.ItemsSource = ordered.Select(d => new DeviceCard(d, d.Id == me, directory.Owner, synced, pendingName)).ToArray();
     }
 
     private void Expired(string message)

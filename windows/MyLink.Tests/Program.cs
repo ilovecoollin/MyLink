@@ -29,7 +29,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,1,6));
+                    var release = await SoftwareUpdate.Check(new Version(0,1,7));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -227,11 +227,7 @@ internal static partial class Program
         Console.WriteLine("PASS device status colors, release rules and download checksum");
     }
 
-    private static string Card(MainWindow view, int index)
-    {
-        var card = view.Rows.Items[index];
-        return (string)card.GetType().GetProperty("Title")!.GetValue(card)!;
-    }
+    private static string Card(MainWindow view, int index) => ((MainWindow.DeviceCard)view.Rows.Items[index]).Title;
 
     private static async Task VerifyRenameFallback(int port)
     {
@@ -279,6 +275,8 @@ internal static partial class Program
             await peer.ResumeProfile(paired);
             Expect(peer.DevicesPage.Visibility == Visibility.Visible, peer.Message.Text);
             await Until(() => peer.Status.Text == "即時同步" && owner.Summary.Text.StartsWith("2 台"), "Second WPF connection");
+            if (Environment.GetEnvironmentVariable("MYLINK_CHECK_DISPLAY") == "1")
+                await RenameScreen(owner, peer);
             async Task Rename(MainWindow from, MainWindow to, string name)
             {
                 from.RenameForm.Visibility = Visibility.Visible;

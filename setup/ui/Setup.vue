@@ -250,8 +250,7 @@ onMounted(() => act("state"))
             <b>{{ profile?.name }} · {{ data.account.slice(-6) }}</b>
             <small>服務網址</small>
             <div class="line">
-              <code>{{ target }}</code
-              ><button
+              <code>{{ target }}</code><button
                 class="quiet"
                 title="複製服務網址"
                 aria-label="複製服務網址"
@@ -260,11 +259,12 @@ onMounted(() => act("state"))
                 <Check v-if="copied === 'url'" /><Copy v-else />
               </button>
             </div>
+            <small>服務識別碼（Windows 用戶端核對用）</small>
+            <code data-testid="instance">{{ data.plan.instance }}</code>
             <template v-if="data.result?.registration !== false">
               <small>一次性啟用碼</small>
               <div class="line">
-                <code>{{ data.plan.activation }}</code
-                ><button
+                <code>{{ data.plan.activation }}</code><button
                   class="quiet"
                   title="複製啟用碼"
                   aria-label="複製啟用碼"
@@ -297,7 +297,8 @@ onMounted(() => act("state"))
           </template>
           <template v-else-if="isReady">
             <p v-if="data.result.registration">
-              打開網站，在「建立帳號」貼上啟用碼。完成後請保存另一組管理者登入金鑰，再用配對碼加入其他電腦。
+              開啟 Windows 版
+              MyLink，貼上網址、核對服務識別碼，選「首次啟用」。也可在網站選「建立帳號」。兩種方式擇一，請保存管理者登入金鑰。
             </p>
             <p v-else>已完成第一次啟用，請用登入金鑰或配對碼加入。</p>
             <a class="primary" :href="target" target="_blank" rel="noreferrer"
@@ -322,5 +323,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · M1.1 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · M1.2 <span>雲端部署精靈</span></footer>
 </template>

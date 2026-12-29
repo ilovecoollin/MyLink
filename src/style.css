@@ -447,6 +447,10 @@ code {
   font-size: 16px;
   user-select: all;
 }
+.service-id {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
 code.pair {
   font-size: clamp(15px, 4.6vw, 22px);
   text-align: center;

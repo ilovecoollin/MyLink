@@ -27,7 +27,13 @@ type Mode = "create" | "join" | "login"
 type Action = "key" | "pair" | "remove" | "rename" | "help" | "logout"
 const titles = { create: "建立帳號", join: "配對裝置", login: "金鑰登入" }
 const mode = ref<Mode>("create")
-const config = ref<{ local: boolean; registration: boolean; signedIn: boolean; product?: string }>()
+const config = ref<{
+  local: boolean
+  registration: boolean
+  signedIn: boolean
+  product?: string
+  instance?: string
+}>()
 const personal = computed(() => config.value?.product === "mylink-personal")
 const connecting = ref(true),
   busy = ref(false),
@@ -423,6 +429,9 @@ onBeforeUnmount(() => {
             config?.local ? "用同一台電腦的無痕視窗開啟此網址" : "在另一台電腦開啟此網址"
           }}，選擇「配對裝置」並輸入下方配對碼。產生新碼後舊碼立即失效。
         </p>
+        <small v-if="action === 'pair' && personal && config?.instance" class="service-id">
+          Windows 用戶端請核對服務識別碼<br />{{ config.instance }}
+        </small>
         <code v-if="action === 'key' || remaining" :class="{ pair: action === 'pair' }">{{
           action === "key" ? ownerKey : grouped
         }}</code>

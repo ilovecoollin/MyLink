@@ -1,0 +1,231 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using MyLink;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+        int result = 1;
+        dispatcher.InvokeAsync(async () =>
+        {
+            try { await Run(int.Parse(args[0])); await Recover(int.Parse(args[1])); result = 0; }
+            catch (Exception error) { Console.Error.WriteLine(error); }
+            finally { dispatcher.InvokeShutdown(); }
+        });
+        Dispatcher.Run();
+        return result;
+    }
+
+    private static void Expect(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidOperationException(reason);
+    }
+
+    private static async Task Denied(Func<Task> operation, int status)
+    {
+        try { await operation(); }
+        catch (ClientError e) when (e.Status == status) { return; }
+        throw new InvalidOperationException($"Expected rejection with {status}");
+    }
+
+    private static async Task Until(Func<bool> complete, string reason)
+    {
+        for (int i = 0; i < 160; ++i)
+        {
+            if (complete()) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException(reason);
+    }
+
+    private static async Task Click(MainWindow view, Button button)
+    {
+        Expect(button.IsEnabled, $"Unexpected disabled button {button.Name}");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Until(() => view.Body.IsEnabled, button.Name + " timed out");
+    }
+
+    // Render the local XAML into an image offline. No capture of the user's desktop.
+    private static void Preview(MainWindow view, string filename)
+    {
+        var root = (FrameworkElement)view.Content;
+        var size = new Size(944, 672);
+        root.Measure(size);
+        root.Arrange(new Rect(size));
+        root.UpdateLayout();
+        var image = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
+        image.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        using var stream = File.Create(Path.Combine("artifacts", filename + ".png"));
+        encoder.Save(stream);
+    }
+
+    private static void CheckStorage(string file)
+    {
+        var store = new ProfileStore(file);
+        var profile = new Profile("https://mylink.example.workers.dev", Guid.NewGuid(),
+            new string('b', 43), new string('a', 43));
+        store.Save(profile);
+        Expect(store.Read() == profile, "DPAPI round trip");
+        var bytes = File.ReadAllBytes(file);
+        Expect(!Encoding.UTF8.GetString(bytes).Contains(profile.Session!), "Plaintext session");
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(file, bytes);
+        try { store.Read(); throw new InvalidOperationException("Damaged data was accepted"); }
+        catch (CryptographicException) { }
+        store.Save(profile with { Session = null });
+        Expect(store.Read() == profile with { Session = null }, "Preserve only registration after logout");
+        store.Forget();
+        Expect(store.Read() == null, "Forget local settings");
+    }
+
+    private static async Task Recover(int port)
+    {
+        var service = new PersonalService(new Uri($"http://127.0.0.1:{port}"));
+        var session = new Profile(service.Address, (await service.Inspect()).Instance, null, new string('s', 43));
+        var updates = 0;
+        var interruptions = 0;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await Denied(() => service.Watch(session, _ => updates++, () => interruptions++, deadline.Token), 401);
+        Expect(updates >= 2 && interruptions == 2, "Handshake redirect and transient disconnect must both recover");
+        Console.WriteLine("PASS interrupted socket recovery, heartbeat and revocation");
+    }
+
+    private static async Task Run(int redirectPort)
+    {
+        Directory.CreateDirectory("artifacts");
+        string file = Path.Combine("artifacts", $"profile-{Guid.NewGuid():N}.dat");
+        CheckStorage(file);
+        string host = "https://mylink.teacher.workers.dev";
+        Expect(Profile.Parse(host.ToUpperInvariant() + "/").AbsoluteUri == host + "/", "Normalize address");
+        foreach (var bad in new[] { "http://mylink.teacher.workers.dev", host + ":443", host + "/api",
+            host + "/../", host + "?", host + "#", host + ".example.org", host + @"\@example.org",
+            "https://user:pass@mylink.teacher.workers.dev", "https://x.workers.dev", "https://127.0.0.1",
+            "https://a..workers.dev", "https://-x.y.workers.dev", "https://x.教室.workers.dev" })
+        {
+            try { Profile.Parse(bad); throw new InvalidOperationException("Bad origin accepted"); }
+            catch (ClientError) { }
+        }
+        var redirect = new PersonalService(new Uri($"http://127.0.0.1:{redirectPort}"));
+        await Denied(() => redirect.Inspect(), 302);
+        Console.WriteLine("PASS origin validation, redirect rejection, encrypted storage and tampering");
+
+        var a = new PersonalService(new Uri("http://127.0.0.1:8797"));
+        var b = new PersonalService(new Uri("http://127.0.0.1:8798"));
+        var first = new Profile(a.Address, (await a.Inspect()).Instance);
+        var second = new Profile(b.Address, (await b.Inspect()).Instance);
+        var boot = "mlp_" + new string('x', 43);
+        var store = new ProfileStore(file);
+        var view = new MainWindow(store, s => s == b.Address ? b : a);
+        await view.Start();
+        Preview(view, "windows-start");
+        view.AddressBox.Text = a.Address;
+        await Click(view, view.InspectButton);
+        Expect(view.CreateOption.IsChecked == true && !view.EnterButton.IsEnabled, "Confirm before activation");
+        view.Confirm.IsChecked = true;
+        view.WorkspaceBox.Text = "我的個人空間";
+        view.DeviceBox.Text = "辦公室";
+        Preview(view, "windows-activation");
+        view.SecretBox.Password = boot;
+        await Click(view, view.EnterButton);
+        Expect(view.KeyPage.Visibility == Visibility.Visible && view.SecretBox.Password.Length == 0,
+            "First owner key screen: " + view.Message.Text);
+        var key = view.OwnerKey.Text;
+        Expect(key.StartsWith("ml1_") && (await a.Inspect()).Registration == false, "Close registration");
+        await Click(view, view.SavedKeyButton);
+        await Until(() => view.Status.Text == "即時同步", "WebSocket: " + view.Message.Text);
+        Expect(view.OwnerKey.Text == "" && view.Rows.Items.Count == 1, "Do not retain key");
+        await Click(view, view.PairButton);
+        var code = view.PairText.Text;
+        var (guest, member) = await a.SignIn(first, Entry.Join, "家中筆電", "laptop", code);
+        await Denied(() => a.SignIn(first, Entry.Join, "重複", "desktop", code), 401);
+        await Denied(() => a.Pair(guest), 403);
+        await Denied(() => a.Remove(guest, member.Devices.First(d => d.Owner).Id), 403);
+        await Denied(() => b.Me(guest), 0);
+        await Denied(() => a.Me(guest with { Instance = Guid.NewGuid() }), 0);
+        await Until(() => view.Rows.Items.Count == 2 && view.PairCard.Visibility == Visibility.Collapsed,
+            "Updated peer count and consumed code");
+        Console.WriteLine("PASS native activation, single-use pairing, permission and instance isolation");
+
+        var visible = new List<Device[]>();
+        using var stop = new CancellationTokenSource();
+        var watching = a.Watch(guest, visible.Add, () => { }, stop.Token);
+        await Until(() => view.Summary.Text.StartsWith("2 台"), "Both clients must be online");
+        Preview(view, "windows-devices");
+        await a.Rename(guest, "書房");
+        await Until(() => visible.LastOrDefault()?.Any(d => d.Name == "書房") == true, "Rename broadcast");
+        var encrypted = File.ReadAllBytes(file);
+        await Click(view, view.ChangeButton);
+        await Until(() => visible.Last().Count(d => d.Online) == 1, "Switch must take original client offline");
+        view.AddressBox.Text = b.Address;
+        await Click(view, view.InspectButton);
+        Expect(!view.EnterButton.IsEnabled && view.SecretBox.Password == "", "Do not carry credentials or confirmation");
+        view.LoginOption.IsChecked = true;
+        view.Confirm.IsChecked = true;
+        view.DeviceBox.Text = "另一台";
+        view.SecretBox.Password = "ml1_" + new string('x', 43);
+        await Click(view, view.EnterButton);
+        Expect(view.AuthPage.Visibility == Visibility.Visible && File.ReadAllBytes(file).SequenceEqual(encrypted),
+            "Failed login must leave original profile intact");
+        await Click(view, view.BackButton);
+        await Click(view, view.ResumeButton);
+        await Until(() => view.Summary.Text.StartsWith("2 台") && view.Status.Text == "即時同步", "Restore original service");
+        Expect((await b.Inspect()).Registration == true, "Second service still isolated");
+        Console.WriteLine("PASS presence, rename, failed switch, resume and reconnect");
+
+        var (admin, state) = await a.SignIn(first, Entry.Login, "工作站", "desktop", key);
+        await a.Remove(admin, member.Current);
+        await Denied(() => watching.WaitAsync(TimeSpan.FromSeconds(6)), 401);
+        await Denied(() => a.Me(guest), 401);
+        var canceled = await a.Pair(admin);
+        await a.CancelPair(admin);
+        await Denied(() => a.SignIn(first, Entry.Join, "測試", "desktop", canceled.Code), 401);
+        var original = state.Devices.Single(d => d.Name == "辦公室");
+        await a.Remove(admin, original.Id);
+        await Until(() => view.AuthPage.Visibility == Visibility.Visible, "Removed WPF device must leave live screen");
+        await a.Logout(admin);
+        await Denied(() => a.Me(admin), 401);
+        var (again, updated) = await a.SignIn(admin with { Session = null }, Entry.Login, "工作站", "desktop", key);
+        Expect(updated.Current == state.Current && updated.Devices.Length == 1, "Same device after re-login");
+        Console.WriteLine("PASS removal, forced disconnect, cancellation, logout and re-login");
+
+        view.LoginOption.IsChecked = true;
+        view.DeviceBox.Text = "舊服務";
+        view.SecretBox.Password = key;
+        await Click(view, view.EnterButton);
+        await Until(() => view.Status.Text == "即時同步", "Sign in after removal");
+        var oldId = (await a.Me(again)).Devices.Single(d => d.Name == "舊服務").Id;
+        await Click(view, view.PairButton);
+        var pending = view.PairText.Text;
+        Expect(pending.Length == 19, "Issue a pairing before switching");
+        await Click(view, view.ChangeButton);
+        view.AddressBox.Text = b.Address;
+        await Click(view, view.InspectButton);
+        view.Confirm.IsChecked = true;
+        view.WorkspaceBox.Text = "另一個空間";
+        view.DeviceBox.Text = "新服務";
+        view.SecretBox.Password = boot;
+        await Click(view, view.EnterButton);
+        Expect(view.KeyPage.Visibility == Visibility.Visible, "Switch to second service");
+        await Click(view, view.SavedKeyButton);
+        await Until(() => view.Status.Text == "即時同步", "Second service presence");
+        Expect(view.Rows.Items.Count == 1 && view.Instance.Text == second.Instance.ToString(), "Second service only");
+        await Denied(() => a.SignIn(first, Entry.Join, "舊配對", "desktop", pending), 401);
+        await a.Remove(again, oldId);
+        await Click(view, view.ChangeButton);
+        store.Forget();
+        Console.WriteLine("PASS successful service switch and old session revocation");
+        Console.WriteLine("WEB-PAIR=" + (await a.Pair(again)).Code);
+    }
+}

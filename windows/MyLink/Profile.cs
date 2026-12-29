@@ -1,0 +1,72 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace MyLink;
+
+internal sealed class ClientError(string message, int status = 0) : Exception(message)
+{
+    public int Status { get; } = status;
+}
+
+internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null)
+{
+    private const string Label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+
+    public static Uri Parse(string input)
+    {
+        string address = input.Trim();
+        // Validate the original string, before Uri can normalize userinfo, dot paths or backslashes.
+        if (address.Length > 160 || !address.All(char.IsAscii) ||
+            !Regex.IsMatch(address.ToLowerInvariant(), $@"\Ahttps://{Label}\.{Label}\.workers\.dev/?\z"))
+            throw new ClientError("請貼上部署精靈提供的完整 HTTPS 網址，不含帳密、連接埠或路徑。");
+        return new Uri(address);
+    }
+
+    public static bool Token(string? value) => value != null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{43}\z");
+    public override string ToString() => Address;
+}
+
+// The only persisted secrets are two random opaque cookies, never the administrator or activation key.
+internal sealed class ProfileStore(string path)
+{
+    public static ProfileStore Default => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "Client", "personal.dat"));
+
+    public Profile? Read()
+    {
+        if (!File.Exists(path)) return null;
+        if (new FileInfo(path).Length > 16384) throw new InvalidDataException();
+        var bytes = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+        try
+        {
+            var profile = JsonSerializer.Deserialize<Profile>(bytes) ?? throw new InvalidDataException();
+            if (profile.Instance == Guid.Empty || profile.Address is null ||
+                Profile.Parse(profile.Address).GetLeftPart(UriPartial.Authority) != profile.Address ||
+                !Profile.Token(profile.Browser) || (profile.Session != null && !Profile.Token(profile.Session)))
+                throw new InvalidDataException();
+            return profile;
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    public void Save(Profile profile)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var plain = JsonSerializer.SerializeToUtf8Bytes(profile);
+        var temp = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser));
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+            File.Delete(temp);
+        }
+    }
+
+    public void Forget() => File.Delete(path);
+}

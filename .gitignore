@@ -9,3 +9,9 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 /MyLink-*.zip
+/windows/**/bin/
+/windows/**/obj/
+/.vs/
+/artifacts/
+*.user
+*.suo

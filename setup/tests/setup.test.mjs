@@ -156,6 +156,8 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   await click("檢查名稱與設定")
   const deploy = page.getByRole("button", { name: "確認部署", exact: true })
   await deploy.waitFor()
+  const instance = await page.getByTestId("instance").innerText()
+  assert.match(instance, /^[a-f0-9-]{36}$/)
   assert.equal(await deploy.isEnabled(), false)
   assert.ok(!calls.some((c) => c.method === "PUT"))
   await page.reload()
@@ -164,6 +166,8 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await deploy.click()
   await page.getByText("你的 MyLink 已就緒").waitFor()
+  assert.equal(await page.getByTestId("instance").innerText(), instance)
+  assert.ok(calls.some((c) => c.args?.includes("PERSONAL_INSTANCE:" + instance)))
   assert.equal(
     await page.getByRole("link", { name: "開啟我的 MyLink" }).getAttribute("href"),
     "https://mylink-personal.teacher-demo.workers.dev",

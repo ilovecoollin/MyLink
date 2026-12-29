@@ -14,7 +14,7 @@ export default defineConfig({
     trace: "off",
   },
   webServer: {
-    command: `node scripts/wrangler.mjs dev --local --assets .wrangler/personal-app --ip 127.0.0.1 --port 8794 --inspector-port 9244 --show-interactive-dev-session=false --persist-to .wrangler/personal-test-${randomUUID()} --var PERSONAL_INSTANCE:local-personal --var ACTIVATION_HASH:${hash}`,
+    command: `node scripts/wrangler.mjs dev --local --assets .wrangler/personal-app --ip 127.0.0.1 --port 8794 --inspector-port 9244 --show-interactive-dev-session=false --persist-to .wrangler/p-${randomUUID().slice(0, 12)} --var PERSONAL_INSTANCE:local-personal --var ACTIVATION_HASH:${hash}`,
     url: url + "/api/config",
     timeout: 60000,
     reuseExistingServer: false,

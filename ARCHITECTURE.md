@@ -1,10 +1,16 @@
-# MyLink Personal｜個人版架構 v0.5
+# MyLink Personal｜個人版架構 v0.6
+
+## M1.2 交付範圍
+
+[Windows 用戶端](docs/windows-client.md)以 .NET 10 WPF 在本機提供介面。只接受部署精靈格式的個人 HTTPS 網址。初次連線先讀取公開的 `/api/config`，比對產品、協定與部署識別碼，經使用者核對後才允許登入。後續操作及 WebSocket 重連之前，重新檢查服務，禁止 HTTP 與 WebSocket 自動重新導向。
+
+原生程式沿用 M1.1 的工作階段與裝置識別協定。每個 Windows 使用者保留一份以 DPAPI 加密的設定，與瀏覽器分離。更換服務時先斷開舊 WebSocket，保留可返回的設定，等新服務登入並寫入設定後嘗試登出舊服務。Worker 不需遷移資料或新增特權端點。雲端內容只作資料使用，不載入遠端網頁執行原生操作。
 
 ## M1.1 交付範圍
 
 採用[個人 Cloudflare 部署](docs/personal-setup.md)。每位使用者獨立部署一套服務，自己的多台裝置共用同一個網址。部署精靈只在設定時於本機執行。雲端由使用者持有 Worker、靜態網站、WebSocket 與 SQLite 型 Durable Object。啟用後的新帳號註冊關閉，裝置配對繼續可用。
 
-後續順序為 M1.2 Windows Client 與個人網址、M1.3 [同事協作邀請](docs/teacher-collaboration.md)、M1.4 雙向傳檔，再處理 M2 畫面與鍵鼠控制。單校共用後台、集中式名冊及跨校管理不屬於這版。下方舊版藍圖中涉及校外服務商或學校管理員的角色，保留供未來校園版討論。
+後續順序為 M1.3 [同事協作邀請](docs/teacher-collaboration.md)、M1.4 雙向傳檔，再處理 M2 畫面與鍵鼠控制。單校共用後台、集中式名冊及跨校管理不屬於這版。下方舊版藍圖中涉及校外服務商或學校管理員的角色，保留供未來校園版討論。
 
 ## M1 實作範圍
 

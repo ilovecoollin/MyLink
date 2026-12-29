@@ -1,0 +1,403 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace MyLink;
+
+public partial class MainWindow : Window
+{
+    private readonly ProfileStore store;
+    private readonly Func<string, PersonalService> open;
+    private Profile? saved, target;
+    private DirectoryState? directory;
+    private PersonalService service = null!;
+    private CancellationTokenSource? live;
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private Pairing? pairing;
+    private bool busy, corrupt, synced;
+    private Entry Mode => CreateOption.IsChecked == true ? Entry.Create :
+        LoginOption.IsChecked == true ? Entry.Login : Entry.Join;
+
+    public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address))) { }
+
+    internal MainWindow(ProfileStore store, Func<string, PersonalService> open)
+    {
+        this.store = store;
+        this.open = open;
+        InitializeComponent();
+        Icon = (ImageSource)Resources["Mark"];
+        timer.Tick += (_, _) => UpdateClock();
+        Loaded += async (_, _) => await Start();
+        Closing += (_, e) =>
+        {
+            if (busy || (KeyPage.Visibility == Visibility.Visible &&
+                !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
+        };
+        Closed += (_, _) => Stop();
+    }
+
+    private bool ConfirmAction(string text) => MessageBox.Show(this, text, "MyLink Personal",
+        MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    private void Notice(string text = "", bool warning = false)
+    {
+        Message.Text = text;
+        Banner.Visibility = VisibleIf(text.Length > 0);
+        Banner.Background = warning ? Brushes.MistyRose : Brushes.AliceBlue;
+        Message.Foreground = warning ? Brushes.Maroon : Brushes.MidnightBlue;
+    }
+
+    private static string Explain(Exception ex) => ex switch
+    {
+        ClientError error => error.Message,
+        JsonException => "無法辨識此服務的回應，請核對個人網址。",
+        IOException or CryptographicException or UnauthorizedAccessException => "無法讀寫本機設定，請檢查 Windows 使用者與儲存空間。",
+        _ => "連線未完成，請檢查網址與網路後重試。"
+    };
+
+    private async Task Run(Func<Task> action, string message = "處理中…")
+    {
+        if (busy) return;
+        busy = true;
+        Body.IsEnabled = false;
+        Notice(message);
+        try
+        {
+            await action();
+            if (Message.Text == message) Notice();
+        }
+        catch (ClientError ex) when (ex.Status == 401 && DevicesPage.Visibility == Visibility.Visible)
+        {
+            Expired(ex.Message);
+        }
+        catch (Exception ex) { Notice(Explain(ex), true); }
+        finally { Body.IsEnabled = true; busy = false; }
+    }
+
+    private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
+
+    private void Page(StackPanel panel)
+    {
+        foreach (var page in new[] { AddressPage, AuthPage, KeyPage, DevicesPage })
+            page.Visibility = VisibleIf(page == panel);
+        AccountActions.Visibility = VisibleIf(panel == DevicesPage);
+        Scroll.ScrollToTop();
+        Notice();
+    }
+
+    private void Connection(string text, bool connected = false)
+    {
+        Status.Text = text;
+        Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
+        synced = connected;
+    }
+
+    private void Stop()
+    {
+        live?.Cancel();
+        live?.Dispose();
+        live = null;
+        HidePair();
+        RenameForm.Visibility = Visibility.Collapsed;
+        directory = null;
+        Rows.ItemsSource = null;
+        SecretBox.Clear();
+        OwnerKey.Clear();
+        target = null;
+        Connection("尚未連線");
+    }
+
+    internal async Task Start()
+    {
+        try { saved = store.Read(); }
+        catch
+        {
+            corrupt = true;
+            Settings();
+            Notice("無法解開已儲存的設定。請使用原 Windows 帳戶，或清除本機設定後重新配對。", true);
+            return;
+        }
+        Settings();
+        if (saved != null) await Connect(saved.Address);
+    }
+
+    private void Settings()
+    {
+        Stop();
+        Page(AddressPage);
+        AddressBox.Text = saved?.Address ?? "";
+        InspectButton.IsEnabled = !corrupt;
+        ResumeButton.Visibility = VisibleIf(saved != null);
+        ForgetButton.Visibility = VisibleIf(saved != null || corrupt);
+        Section.Text = "個人服務";
+        SideTitle.Text = saved == null ? "連結你的電腦" : "設定服務";
+        SideNote.Text = saved == null
+            ? "每台電腦都使用同一個個人網址。完成配對後，就能在這裡看見彼此的連線狀態。"
+            : "原連線已中斷。新服務登入成功後才會替換設定並嘗試登出原服務。";
+        DeviceBox.Clear();
+        WorkspaceBox.Clear();
+        Laptop.IsChecked = false;
+    }
+
+    private void Change(object sender, RoutedEventArgs e) => Settings();
+    private async void Resume(object sender, RoutedEventArgs e) => await Connect(saved!.Address);
+    private async void CheckAddress(object sender, RoutedEventArgs e) => await Connect(AddressBox.Text);
+
+    private Task Connect(string address) => Run(async () =>
+    {
+        service = open(address);
+        var previous = saved?.Address == service.Address ? saved : null;
+        var info = await service.Inspect(previous);
+        target = previous ?? new Profile(service.Address, info.Instance);
+        if (target.Session != null)
+        {
+            try
+            {
+                ShowDevices(await service.Me(target));
+                return;
+            }
+            catch (ClientError ex) when (ex.Status == 401) { Expired(ex.Message); return; }
+        }
+        Auth(info.Registration == true, previous != null);
+    }, "正在核對服務…");
+
+    private void Auth(bool registration, bool known)
+    {
+        Page(AuthPage);
+        SideTitle.Text = "確認這台電腦";
+        SideNote.Text = "只在自己的 Windows 帳戶登入。程式會記住服務與登入狀態，不會儲存管理者金鑰或配對碼。";
+        VerifiedUrl.Text = target!.Address;
+        VerifiedId.Text = "服務識別碼   " + target.Instance.ToString("D");
+        Confirm.IsChecked = known;
+        Confirm.Visibility = VisibleIf(!known);
+        EnterButton.IsEnabled = known;
+        CreateOption.Visibility = VisibleIf(registration);
+        (registration ? CreateOption : JoinOption).IsChecked = true;
+        UpdateMode();
+    }
+
+    private void CanEnter(object sender, RoutedEventArgs e) => EnterButton.IsEnabled = Confirm.IsChecked == true;
+    private void ModeChanged(object sender, RoutedEventArgs e) => UpdateMode();
+
+    private void UpdateMode()
+    {
+        SecretBox.Clear();
+        WorkspaceField.Visibility = VisibleIf(Mode == Entry.Create);
+        (SecretLabel.Text, Hint.Text, EnterButton.Content) = Mode switch
+        {
+            Entry.Create => ("一次性啟用碼", "貼上部署精靈產生的 mlp_ 啟用碼。", "建立帳號並啟用"),
+            Entry.Login => ("管理者登入金鑰", "貼上首次建立帳號時保存的 ml1_ 金鑰。", "登入並註冊本機"),
+            _ => ("五分鐘配對碼", "請在管理者裝置按「新增裝置」，取得 16 碼配對碼。", "配對這台電腦")
+        };
+    }
+
+    private async void SignIn(object sender, RoutedEventArgs e)
+    {
+        if (Confirm.IsChecked != true || target == null) return;
+        await Run(async () =>
+        {
+            var old = saved;
+            var secret = SecretBox.Password;
+            SecretBox.Clear();
+            var (profile, state) = await service.SignIn(target, Mode, DeviceBox.Text,
+                Laptop.IsChecked == true ? "laptop" : "desktop", secret, WorkspaceBox.Text);
+            // Never hide a newly issued key if a disk write fails after successful activation.
+            target = profile;
+            directory = state with { LoginKey = null };
+            if (state.LoginKey != null)
+            {
+                Page(KeyPage);
+                OwnerKey.Text = state.LoginKey;
+            }
+            else ShowDevices(state);
+            try { store.Save(profile); saved = profile; }
+            catch
+            {
+                Notice("已登入，但無法儲存本機設定，請先保存金鑰。關閉後須重新登入。", true);
+                return;
+            }
+            if (old?.Session != null && old.Address != profile.Address)
+            {
+                try { await open(old.Address).Logout(old); }
+                catch { Notice("已切換服務。原服務未能確認登出，請在原服務的管理者清單移除此裝置。", true); }
+            }
+        }, "正在登入…");
+    }
+
+    private void Acknowledge(object sender, RoutedEventArgs e)
+    {
+        OwnerKey.Clear();
+        ShowDevices(directory!);
+    }
+
+    private void ShowDevices(DirectoryState state)
+    {
+        directory = state;
+        Page(DevicesPage);
+        Section.Text = state.Owner ? "管理者" : "已配對裝置";
+        SideTitle.Text = state.Workspace;
+        SideNote.Text = target!.Address;
+        Instance.Text = target.Instance.ToString("D");
+        PairButton.Visibility = VisibleIf(state.Owner);
+        Connection("連線中");
+        RenderRows(state.Devices);
+        live = new CancellationTokenSource();
+        _ = Observe(target, live.Token);
+    }
+
+    private async Task Observe(Profile profile, CancellationToken ct)
+    {
+        try
+        {
+            await service.Watch(profile, devices =>
+            {
+                if (ct.IsCancellationRequested) return;
+                Connection("即時同步", true);
+                RenderRows(devices);
+            }, () =>
+            {
+                if (ct.IsCancellationRequested) return;
+                Connection("正在重連");
+                RenderRows(directory!.Devices);
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return;
+            if (ex is ClientError { Status: 401 }) Expired(ex.Message);
+            else { Settings(); Notice(Explain(ex), true); }
+        }
+    }
+
+    private void RenderRows(Device[] devices)
+    {
+        if (directory == null) return;
+        if (pairing != null && devices.Any(d => directory.Devices.All(old => old.Id != d.Id))) HidePair();
+        var me = directory.Current;
+        directory = directory with { Devices = devices };
+        Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
+        Rows.ItemsSource = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
+            .Select(d => new
+            {
+                Device = d,
+                Icon = d.Kind == "laptop" ? "\uE7F8" : "\uE7F4",
+                Title = d.Name + (d.Id == me ? "  ·  本機" : ""),
+                Detail = (!synced ? "等待同步" : d.Online ? "在線" : "離線") + (d.Owner ? "   ·   管理者" : "   ·   已配對"),
+                Color = synced && d.Online ? "#067765" : "#647693",
+                Command = d.Id == me ? "重新命名" : "移除",
+                Action = VisibleIf(d.Id == me || directory.Owner)
+            }).ToArray();
+    }
+
+    private void Expired(string message)
+    {
+        var profile = target! with { Session = null };
+        Stop();
+        target = profile;
+        Auth(false, true);
+        if (saved?.Address == profile.Address)
+        {
+            saved = profile;
+            try { store.Save(profile); }
+            catch { message += " 無法更新本機設定，請在設定頁清除。"; }
+        }
+        Notice(message, true);
+    }
+
+    private async void Logout(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmAction("登出這台電腦？下次需重新登入或配對。")) return;
+        await Run(async () =>
+        {
+            var current = target!;
+            try { await service.Logout(current); }
+            catch (ClientError ex) when (ex.Status == 401) { }
+            if (target == current) Expired("已登出本機。");
+        });
+    }
+
+    private void Forget(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmAction("只清除本機設定，無法撤銷雲端登入。請在管理者清單移除舊裝置。確定要清除？")) return;
+        try
+        {
+            store.Forget();
+            saved = null;
+            corrupt = false;
+            Settings();
+        }
+        catch (Exception ex) { Notice(Explain(ex), true); }
+    }
+
+    private async void DeviceAction(object sender, RoutedEventArgs e)
+    {
+        var device = (Device)((Button)sender).Tag;
+        if (directory?.Current == device.Id)
+        {
+            RenameBox.Text = device.Name;
+            RenameForm.Visibility = Visibility.Visible;
+            RenameBox.Focus();
+            RenameBox.SelectAll();
+        }
+        else if (ConfirmAction($"移除「{device.Name}」並中斷它的連線？") && directory != null)
+            await Run(async () =>
+            {
+                RenderRows((await service.Remove(target!, device.Id)).Devices);
+                HidePair();
+            });
+    }
+
+    private void CancelRename(object sender, RoutedEventArgs e) => RenameForm.Visibility = Visibility.Collapsed;
+    private async void SaveName(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        RenderRows((await service.Rename(target!, RenameBox.Text)).Devices);
+        RenameForm.Visibility = Visibility.Collapsed;
+    });
+
+    private async void Pair(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        var code = await service.Pair(target!);
+        if (directory == null) return;
+        pairing = code;
+        PairText.Text = string.Join("-", code.Code.Chunk(4).Select(chars => new string(chars)));
+        PairCard.Visibility = Visibility.Visible;
+        PairButton.Content = "重發配對碼";
+        timer.Start();
+        UpdateClock();
+    });
+
+    private void UpdateClock()
+    {
+        if (pairing == null) return;
+        var left = (pairing.Expires - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000;
+        if (left <= 0) { HidePair(); Notice("配對碼已過期，請重新產生。"); }
+        else Countdown.Text = $"剩餘 {left / 60}:{left % 60:00}";
+    }
+
+    private void HidePair()
+    {
+        timer.Stop();
+        pairing = null;
+        PairText.Text = "";
+        PairCard.Visibility = Visibility.Collapsed;
+        PairButton.Content = "＋  新增裝置";
+    }
+
+    private async void CancelPair(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        await service.CancelPair(target!);
+        HidePair();
+    });
+
+    private void CopyKey(object sender, RoutedEventArgs e) => Copy(OwnerKey.Text);
+    private void CopyPair(object sender, RoutedEventArgs e) => Copy(PairText.Text);
+    private void Copy(string text)
+    {
+        try { Clipboard.SetText(text); Notice("已複製。請留意 Windows 剪貼簿記錄及同步設定。"); }
+        catch { Notice("無法使用剪貼簿，請稍後再試。", true); }
+    }
+}

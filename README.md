@@ -1,12 +1,25 @@
-# MyLink Personal ｜ M1.1 個人 Cloudflare 自動部署
+# MyLink Personal ｜ M1.2 Windows 用戶端與個人網址
 
-**第一次設定請解壓縮後雙擊 [Setup-MyLink.cmd](Setup-MyLink.cmd)。** 需要 Node.js 24（最低 22.19），初次執行會下載鎖定版本的專案套件。安裝前可先閱讀[部署與驗收指南](docs/personal-setup.md)。
+在自己的電腦開啟 **MyLink.exe**，填入個人 Cloudflare 服務網址，核對服務識別碼，即可啟用、登入或配對。每位使用者只需部署一套雲端服務。Windows 版與網頁版共用同一份裝置清單。
+
+![Windows 用戶端設定個人網址](docs/windows-start.png)
+
+| 你目前的狀態 | 接下來的操作 |
+|---|---|
+| 還沒有個人服務 | 解壓縮原始碼，雙擊 [Setup-MyLink.cmd](Setup-MyLink.cmd)。需要 Node.js 24（最低 22.19）。見[部署與驗收指南](docs/personal-setup.md) |
+| 已有 M1.1 Personal 網址 | 直接在 Windows 版填入原網址，免重新部署。只支援部署精靈產生的 HTTPS workers.dev 網址 |
+| 從 GitHub 下載原始碼 | 在建置電腦安裝 .NET 10 SDK，雙擊 [Build-MyLink-Windows.cmd](Build-MyLink-Windows.cmd)。產出 `artifacts/MyLink-win-x64/MyLink.exe`。見 [Windows 使用指南](docs/windows-client.md) |
+| 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用五分鐘配對碼加入，無須安裝開發工具 |
+
+此版支援即時上線、重新命名、配對、移除裝置及中斷後重連。關閉程式即停止回報。Windows 用戶端和同一台電腦的瀏覽器各算一台裝置。尚無背景常駐、桌面擷取、鍵鼠控制或傳檔。請勿把私人配對碼交給同事。下一階段 M1.3 會處理[獨立的校內協作邀請](docs/teacher-collaboration.md)。
+
+## 第一次部署
 
 ![MyLink Personal 部署精靈](docs/personal-setup.png)
 
-這個版本把 M1 裝置中心部署到個人 Cloudflare，讓自己的電腦透過同一個網址註冊、登入、配對及回報在線狀態。裝置以瀏覽器設定檔識別，關閉網頁就無法繼續回報。此版尚無背景常駐、桌面擷取、鍵鼠控制或傳檔。[校內教師協作](docs/teacher-collaboration.md)仍是 Personal 的後續功能，屆時同事將使用獨立的協作邀請。請勿將目前的私人配對碼提供給同事。
+第一次部署請保存網址、服務識別碼和一次性啟用碼。日常使用只需開啟 Windows 版或登入個人網站。
 
-## 在 Windows 本機試用
+## 在 Windows 本機試用網頁版
 
 使用 Node.js 22.19 以上版本，本專案開發環境為 Node.js 24。可雙擊 [Start-MyLink.cmd](Start-MyLink.cmd) 啟動，首次開啟會自動安裝缺少的專案依賴。也可在專案目錄的 PowerShell 執行以下指令。若已安裝依賴，只需執行第二行。
 
@@ -30,7 +43,7 @@ npm run dev
 1. 在個人管理的電腦啟動部署精靈，也可在安裝依賴後執行 `npm run setup`。選「只做本機演練」可先檢查建置流程，不上傳資料。
 2. 按「登入 Cloudflare」，完成官方授權，選擇帳號並讀取子網域。精靈會檢查是否有同名 Worker。
 3. 核對網址，保存一次性啟用碼，勾選確認後再部署。部署會上傳網站、Worker 並提供可從網際網路開啟的登入頁。精靈不會代為升級付費方案。
-4. 按「開啟我的 MyLink」，用啟用碼建立唯一的個人帳號，保存另一組管理者登入金鑰。註冊入口會自動關閉。
+4. 在 Windows 版選「首次啟用」，或按精靈的「開啟我的 MyLink」進入網頁版。用啟用碼建立唯一的個人帳號，保存另一組管理者登入金鑰。註冊入口會自動關閉。
 5. 在其他電腦開啟同一個 HTTPS 網址，用第一台產生的五分鐘配對碼加入。第二台不需重新部署、安裝 Node.js 或登入 Cloudflare。使用校內設備前請確認服務及資料範圍符合校方規定。
 
 ## 登入與授權
@@ -40,7 +53,7 @@ npm run dev
 | 個人版一次性啟用碼 | 建立此服務的第一個帳號，僅初次啟用使用 | 直到首次成功註冊，自動作廢 |
 | 管理者登入金鑰 | 恢復管理者身分，用於建立配對碼及移除裝置 | 長期有效，只在建立帳號時顯示 |
 | 配對碼 | 將另一台裝置加入相同清單，沒有管理權 | 5 分鐘內限用一次，重發會使舊碼失效 |
-| 登入工作階段 | 記住本機登入，保存在 HttpOnly Cookie | 最長 7 天，登出或移除後失效 |
+| 登入工作階段 | 網頁版使用 HttpOnly Cookie，Windows 版由目前使用者的 DPAPI 保護本機設定 | 最長 7 天，登出或移除後失效 |
 
 配對後可看見同一清單內全部裝置名稱和上線狀態。移除持有登入金鑰的管理者裝置只能終止其工作階段，無法作廢已知的管理者金鑰。
 
@@ -53,6 +66,8 @@ npm run dev
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。正式進入桌面控制階段前必須分開實作操作授權與配對，並確認服務商的資料保存、位置和資安規範。
 
 ## 驗證
+
+在 Windows 上執行 `npm ci`，再分別執行 `npm run check`、`npm run windows:check` 和 `npx playwright test --config playwright.isolation.config.ts`。Windows 整合測試需要 .NET 10 SDK、Edge 與本機連接埠 8797、8798，涵蓋原生 UI、服務切換、識別碼變更、連線恢復與瀏覽器配對。執行 `npm run windows:publish` 可產生並離線檢查 Windows 單檔版。
 
 `npm run check` 依序執行型別檢查、建置、Playwright 測試、部署精靈測試及 Wrangler 部署演練。測試使用本機 8791、8794 及隔離的測試資料。Windows 預設用 Edge，也可在 PowerShell 設 `$env:MYLINK_BROWSER = "chrome"`。測試會重建 `dist`，若同時開著本機版，開發伺服器可能重新載入。
 

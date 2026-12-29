@@ -1,0 +1,181 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { chromium } from "playwright"
+import { makeCloud, planFor, deployArgs, validateLabel } from "../cloudflare.mjs"
+import { newSession, startSetup } from "../service.mjs"
+
+const id = "a".repeat(32)
+const profile = { id, name: "教學用帳號" }
+function fakeApi(options = {}) {
+  const calls = []
+  let domain = options.newDomain ? null : "test-teacher"
+  let instance = null
+  const invoke = async (args, account) => {
+    calls.push({ args, account })
+    if (args[0] === "login") return ""
+    if (args[0] === "whoami") return JSON.stringify({ loggedIn: true, accounts: [profile] })
+    if (args[0] === "auth") return JSON.stringify({ type: "oauth", token: "not-a-real-token" })
+    if (args[0] === "deploy" && !args.includes("--dry-run")) {
+      instance = args.find((x) => x.startsWith("PERSONAL_INSTANCE:")).split(":")[1]
+      if (options.fail) throw new Error("private debug text")
+    }
+    return ""
+  }
+  const request = async (url, init) => {
+    calls.push({ url, method: init.method })
+    if (url.startsWith("https://api.cloudflare.com/")) {
+      assert.equal(init.headers.Authorization, "Bearer not-a-real-token")
+      assert.equal(init.redirect, "error")
+      if (options.denied) return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 })
+      if (url.endsWith("/subdomain")) {
+        if (init.method === "PUT") domain = JSON.parse(init.body).subdomain
+        if (domain) return Response.json({ success: true, result: { subdomain: domain } })
+      } else if (options.exists) return Response.json({ success: true, result: { bindings: [] } })
+      return Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 })
+    }
+    assert.equal(init.headers, undefined)
+    if (url.endsWith("/api/config")) {
+      return Response.json({
+        product: "mylink-personal",
+        protocol: 1,
+        instance: options.unverified ? "mismatch" : instance,
+        registration: true,
+      })
+    }
+    return new Response('<div id="app"></div>')
+  }
+  return { cloud: makeCloud({ invoke, request, wait: async () => {} }), calls }
+}
+
+test("檢查名稱，啟用碼不出現在上傳參數與伺服器設定", () => {
+  for (const v of ["a.b", "aaa/../b", " --config", "x;cmd", "-x", "UPPER", "x-", "x".repeat(64), null])
+    assert.throws(() => validateLabel(v))
+  const plan = planFor(id, "mylink-personal", "teacher", false)
+  assert.equal(plan.url, "https://mylink-personal.teacher.workers.dev")
+  const args = deployArgs(plan, false)
+  assert.ok(args.includes("--strict"))
+  assert.ok(!args.join(" ").includes(plan.activation))
+  assert.ok(args.some((v) => /^ACTIVATION_HASH:[a-f0-9]{64}$/.test(v)))
+})
+
+test("缺少同意、帳號錯誤、同名服務及權限不明時都不寫入", async () => {
+  for (const option of [{ exists: true }, { denied: true }, {}]) {
+    const { cloud, calls } = fakeApi(option)
+    const { command } = newSession(cloud)
+    await command("accounts")
+    await assert.rejects(command("select", { account: "b".repeat(32) }))
+    if (option.denied) await assert.rejects(command("select", { account: id }), /權限不足/)
+    else {
+      await command("select", { account: id })
+      if (option.exists) await assert.rejects(command("prepare", { name: "mylink" }), /同名/)
+      else {
+        const { plan } = await command("prepare", { name: "mylink" })
+        await assert.rejects(command("publish", { instance: plan.instance, confirm: false }))
+        await assert.rejects(command("publish", { instance: "wrong", confirm: true }))
+      }
+    }
+    assert.ok(!calls.some((c) => c.method === "PUT" || c.args?.[0] === "deploy"))
+  }
+})
+
+test("預覽後同名 Worker 被建立，正式上傳前再次檢查", async () => {
+  const option = {}
+  const { cloud, calls } = fakeApi(option)
+  const { command } = newSession(cloud)
+  await command("accounts")
+  await command("select", { account: id })
+  const { plan } = await command("prepare", { name: "mylink" })
+  option.exists = true
+  await assert.rejects(command("publish", { instance: plan.instance, confirm: true }), /同名/)
+  assert.equal(calls.filter((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run")).length, 0)
+})
+
+test("網站識別碼不符不報成功，重試只驗證而不重發部署", async () => {
+  const options = { unverified: true, fail: true }
+  const { cloud, calls } = fakeApi(options)
+  const { command } = newSession(cloud)
+  await command("accounts")
+  await command("select", { account: id })
+  const { plan } = await command("prepare", { name: "mylink" })
+  const publish = () => command("publish", { instance: plan.instance, confirm: true })
+  const publishing = publish()
+  await assert.rejects(publish(), /執行中/)
+  const status = await publishing
+  assert.equal(status.result.verified, false)
+  assert.equal(status.result.completed, false)
+  assert.ok(!JSON.stringify(status).includes("private debug text"))
+  await assert.rejects(publish(), /已送出/)
+  options.unverified = false
+  assert.equal((await command("verify")).result.verified, true)
+  assert.equal(calls.filter((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run")).length, 1)
+  assert.equal(calls.filter((c) => c.method === "PUT").length, 0)
+})
+
+test("本機服務拒絕跨站操作及缺少本機憑證的操作，允許真正的離線部署演練", async (t) => {
+  const { url, stop } = await startSetup()
+  t.after(stop)
+  const { origin, hash } = new URL(url)
+  const call = (source, key) =>
+    fetch(origin + "/setup/dry", {
+      method: "POST",
+      headers: {
+        Origin: source,
+        "X-MyLink-Session": key,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    })
+  assert.equal((await call(origin, "bad")).status, 403)
+  assert.equal((await call("https://wrong.invalid", hash.slice(1))).status, 403)
+  const result = await call(origin, hash.slice(1))
+  assert.equal(result.status, 200)
+  assert.match((await result.json()).status, /演練通過/)
+})
+
+test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 呼叫由測試替身處理", async (t) => {
+  const { cloud, calls } = fakeApi({ newDomain: true })
+  const { url, stop } = await startSetup({ cloud })
+  t.after(stop)
+  const browser = await chromium.launch({
+    channel: process.env.MYLINK_BROWSER || (process.platform === "win32" ? "msedge" : undefined),
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
+  const errors = []
+  page.on("pageerror", (e) => errors.push(e.message))
+  page.setDefaultTimeout(12_000)
+  const click = (name) => page.getByRole("button", { name, exact: true }).click()
+  await page.goto(url)
+  await page.getByText("登入 Cloudflare", { exact: true }).waitFor()
+  await page.waitForFunction(() => !document.querySelector("button.primary:disabled"))
+  assert.equal(new URL(page.url()).hash, "")
+  await page.screenshot({ path: ".wrangler/personal-start.png", fullPage: true })
+  await click("登入 Cloudflare")
+  await click("讀取帳號子網域")
+  await page.getByLabel(/新增帳號的/).fill("teacher-demo")
+  await click("檢查名稱與設定")
+  const deploy = page.getByRole("button", { name: "確認部署", exact: true })
+  await deploy.waitFor()
+  assert.equal(await deploy.isEnabled(), false)
+  assert.ok(!calls.some((c) => c.method === "PUT"))
+  await page.reload()
+  await page.getByRole("checkbox").check()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await deploy.click()
+  await page.getByText("你的 MyLink 已就緒").waitFor()
+  assert.equal(
+    await page.getByRole("link", { name: "開啟我的 MyLink" }).getAttribute("href"),
+    "https://mylink-personal.teacher-demo.workers.dev",
+  )
+  assert.equal(calls.filter((c) => c.method === "PUT").length, 1)
+  assert.equal(calls.find((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run")).account, id)
+  assert.equal(
+    await page
+      .locator("body")
+      .innerText()
+      .then((s) => s.includes("not-a-real-token")),
+    false,
+  )
+  assert.deepEqual(errors, [])
+})

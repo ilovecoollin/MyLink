@@ -1,0 +1,257 @@
+import { execFile } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+
+export const root = fileURLToPath(new URL("../", import.meta.url))
+const run = promisify(execFile)
+const accountId = /^[a-f0-9]{32}$/
+const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const cloudOrigin = "https://api.cloudflare.com/client/v4"
+const assetDir = ".wrangler/personal-app"
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export class SetupError extends Error {}
+export function validateLabel(value) {
+  if (typeof value !== "string" || !dnsLabel.test(value)) {
+    throw new SetupError("名稱限 1 至 63 個小寫英文字母、數字或連字號，開頭與結尾不可用連字號。")
+  }
+  return value
+}
+
+async function cli(args, account, timeout = 90_000) {
+  // Spawn the locally pinned Wrangler directly. Never relay its output or
+  // exception object to a browser, as credentials can appear in either.
+  const env = {
+    ...process.env,
+    npm_config_prefix: root,
+    WRANGLER_HIDE_BANNER: "true",
+    WRANGLER_SEND_METRICS: "false",
+    WRANGLER_SEND_ERROR_REPORTS: "false",
+    NO_COLOR: "1",
+  }
+  // Never replace the user's normal CLI profile or inherit a different project's token.
+  for (const key of Object.keys(env)) if (/^(CLOUDFLARE_|CF_|WRANGLER_AUTH_)/i.test(key)) delete env[key]
+  const ownDir = join(process.env.LOCALAPPDATA || join(homedir(), ".config"), "MyLink", "Personal")
+  Object.assign(env, {
+    HOME: ownDir,
+    USERPROFILE: ownDir,
+    XDG_CONFIG_HOME: ownDir,
+    CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
+  })
+  if (account) env.CLOUDFLARE_ACCOUNT_ID = account
+  const { stdout } = await run(
+    process.execPath,
+    ["node_modules/wrangler/bin/wrangler.js", ...args, "--env-file", "setup/isolated.env"],
+    { cwd: root, env, windowsHide: true, timeout, maxBuffer: 4_000_000 },
+  )
+  return stdout
+}
+
+export function planFor(account, name, subdomain, createDomain) {
+  if (typeof account !== "string" || !accountId.test(account))
+    throw new SetupError("請重新選擇 Cloudflare 帳號。")
+  validateLabel(name)
+  validateLabel(subdomain)
+  return {
+    account,
+    name,
+    subdomain,
+    createDomain,
+    url: `https://${name}.${subdomain}.workers.dev`,
+    instance: randomUUID(),
+    activation: "mlp_" + randomBytes(32).toString("base64url"),
+  }
+}
+
+export function deployArgs(plan, dry) {
+  // Deploy only the verifier. The owner later supplies the code over HTTPS.
+  const verifier = createHash("sha256").update(plan.activation).digest("hex")
+  return [
+    "deploy",
+    "--config",
+    "wrangler.jsonc",
+    "--name",
+    plan.name,
+    "--no-autoconfig",
+    "--strict",
+    "--assets",
+    assetDir,
+    "--var",
+    `PERSONAL_INSTANCE:${plan.instance}`,
+    "--var",
+    `ACTIVATION_HASH:${verifier}`,
+    ...(dry ? ["--dry-run"] : []),
+  ]
+}
+
+export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) {
+  async function accounts() {
+    let info
+    try {
+      info = JSON.parse(await invoke(["whoami", "--json"]))
+    } catch (e) {
+      if (
+        /not logged in|not authenticated|no credentials|not currently logged|"loggedIn":\s*false/i.test(
+          String(e.stdout ?? "") + String(e.stderr ?? ""),
+        )
+      )
+        return []
+      throw new SetupError("無法讀取 Cloudflare 帳號。請檢查網路，或重新登入 Wrangler。")
+    }
+    if (!info.loggedIn) return []
+    if (info.authType === "API Key") throw new SetupError("請使用瀏覽器登入，勿使用全域 API 金鑰。")
+    if (
+      info.authType === "OAuth Token" &&
+      Array.isArray(info.tokenPermissions) &&
+      !info.tokenPermissions.some((value) => ["workers_scripts:write", "workers:write"].includes(value))
+    )
+      throw new SetupError("這個登入沒有管理 Workers 的權限，請重新登入 Cloudflare 並確認授權。")
+    const valid = info.accounts?.filter((a) => accountId.test(a.id)) ?? []
+    if (!valid.length) throw new SetupError("找不到可使用的帳號，請先在 Cloudflare 建立帳號或確認權限。")
+    return valid.map(({ id, name }) => ({ id, name }))
+  }
+  async function login() {
+    try {
+      await invoke(
+        [
+          "login",
+          "--browser",
+          "--use-keyring",
+          "--scopes",
+          "account:read",
+          "user:read",
+          "workers_scripts:write",
+        ],
+        undefined,
+        240_000,
+      )
+    } catch {
+      throw new SetupError("Cloudflare 授權未完成。請在預設瀏覽器同意登入，逾時後可重試。")
+    }
+    return accounts()
+  }
+
+  // The bearer is used only in this local process against the official API.
+  // Do not follow redirects, accept an API base URL from the UI, or log responses.
+  async function cloud(account, path, body) {
+    if (!accountId.test(account)) throw new SetupError("帳號格式錯誤。")
+    let auth
+    try {
+      auth = JSON.parse(await invoke(["auth", "token", "--json"], account))
+    } catch {
+      throw new SetupError("Cloudflare 授權失效，請重新登入。")
+    }
+    if (!["oauth", "api_token"].includes(auth.type) || !auth.token)
+      throw new SetupError("請使用 Wrangler 的瀏覽器登入。")
+    let res, data
+    try {
+      res = await request(`${cloudOrigin}/accounts/${account}/workers/${path}`, {
+        method: body ? "PUT" : "GET",
+        headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+        redirect: "error",
+        signal: AbortSignal.timeout(18_000),
+      })
+      data = await res.json()
+    } catch {
+      throw new SetupError("無法連線至 Cloudflare API，請確認網路後再試。")
+    }
+    if (res.ok && data.success === true && data.result) return data.result
+    const code = data.errors?.[0]?.code
+    if (!body && res.status === 404 && (code === 10007 || (path !== "subdomain" && code === 10090)))
+      return null
+    if (code === 10031) throw new SetupError("此 workers.dev 子網域已有人使用，請換一個名稱。")
+    if ([401, 403].includes(res.status))
+      throw new SetupError("Cloudflare 權限不足，請確認已登入正確的帳號且能管理 Workers。")
+    throw new SetupError(
+      `Cloudflare 未能完成檢查或設定（${Number(code) || res.status}）。請到控制台確認後重試。`,
+    )
+  }
+
+  async function domain(account) {
+    const result = await cloud(account, "subdomain")
+    return result === null ? null : validateLabel(result.subdomain)
+  }
+  async function vacant(account, name) {
+    const found = await cloud(account, `scripts/${validateLabel(name)}/settings`)
+    if (found !== null) throw new SetupError("此帳號已有同名 Worker。為保留既有資料，請換一個名稱。")
+  }
+  async function preflight(plan) {
+    const actual = await domain(plan.account)
+    if (actual !== plan.subdomain && !(plan.createDomain && actual === null))
+      throw new SetupError("帳號的子網域已改變，請重新選取帳號以核對網址。")
+    await vacant(plan.account, plan.name)
+    return actual
+  }
+  async function build() {
+    try {
+      await run(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", assetDir], {
+        cwd: root,
+        windowsHide: true,
+        timeout: 90_000,
+      })
+    } catch {
+      throw new SetupError("網頁建置失敗。請確認已安裝 Node.js 24、已執行 npm ci，並檢查專案檔案。")
+    }
+  }
+  async function check(plan) {
+    await build()
+    try {
+      await invoke(deployArgs(plan, true))
+    } catch {
+      throw new SetupError("Wrangler 無法完成本機演練。請檢查 wrangler.jsonc、相依套件及建置結果。")
+    }
+  }
+  async function verify(plan) {
+    for (let attempt = 0; attempt < 7; attempt++) {
+      if (attempt) await wait(Math.min(1500 * attempt, 5000))
+      try {
+        const res = await request(plan.url + "/api/config", {
+          redirect: "error",
+          cache: "no-store",
+          signal: AbortSignal.timeout(5500),
+        })
+        if (!res.ok) continue
+        const config = await res.json()
+        if (
+          config.product === "mylink-personal" &&
+          config.protocol === 1 &&
+          config.instance === plan.instance
+        ) {
+          const page = await request(plan.url + "/", { redirect: "error", signal: AbortSignal.timeout(5500) })
+          if (page.ok && (await page.text()).includes('id="app"'))
+            return { verified: true, registration: config.registration }
+        }
+      } catch {
+        /* workers.dev and TLS provisioning can lag the upload */
+      }
+    }
+    return { verified: false }
+  }
+  async function publish(plan, progress) {
+    progress("建置個人版，檢查部署設定")
+    await check(plan)
+    progress("重新核對子網域及 Worker 名稱")
+    const current = await preflight(plan)
+    if (current === null) {
+      progress("建立您確認的 workers.dev 子網域")
+      const data = await cloud(plan.account, "subdomain", { subdomain: plan.subdomain })
+      if (data.subdomain !== plan.subdomain) throw new SetupError("子網域與確認的名稱不同，已停止部署。")
+      await vacant(plan.account, plan.name)
+    }
+    progress("上傳網站與 Worker，建立裝置資料庫")
+    let completed = true
+    try {
+      await invoke(deployArgs(plan, false), plan.account, 180_000)
+    } catch {
+      completed = false
+    }
+    progress("驗證服務網址、識別碼及網站")
+    const result = await verify(plan)
+    return { ...result, completed }
+  }
+  return { accounts, login, domain, preflight, check, publish, verify }
+}

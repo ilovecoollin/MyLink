@@ -1,0 +1,404 @@
+import { DurableObject } from "cloudflare:workers"
+import type { Session, Device } from "../shared/model"
+
+interface Env {
+  REGISTRY: DurableObjectNamespace<Registry>
+  AUTH_LIMIT: RateLimit
+  LOCAL_DEMO?: string
+  REGISTRATION_KEY?: string
+  PERSONAL_INSTANCE?: string
+  ACTIVATION_HASH?: string
+}
+type Input = Record<string, unknown>
+type User = { id: string; space: string; owner: number; expires: number }
+type Link = User & { connected: number }
+const DAY = 86_400_000
+const PAIR_MS = 5 * 60_000
+const IDLE_MS = 100_000
+const AUTH_PATHS = new Set(["create", "login", "join"])
+const enc = new TextEncoder()
+
+class Invalid extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message)
+  }
+}
+function json(body: unknown, status = 200) {
+  return Response.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+  })
+}
+function fail(message: string, status: number) {
+  return json({ error: message }, status)
+}
+const token = () =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=/g, "")
+async function digest(text: string) {
+  return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)))))
+}
+function label(raw: unknown) {
+  if (typeof raw !== "string" || !raw.trim() || raw.trim().length > 32 || /[\p{Cc}\p{Cf}]/u.test(raw))
+    throw new Invalid("請輸入 1 到 32 個字的名稱。")
+  return raw.trim()
+}
+function local(env: Env, url: URL) {
+  return env.LOCAL_DEMO === "yes" && ["127.0.0.1", "localhost"].includes(url.hostname)
+}
+function cookie(request: Request, key: string) {
+  const prefix = new URL(request.url).protocol === "https:" ? "__Host-ml_" : "ml_"
+  const name = prefix + key + "="
+  return (
+    request.headers
+      .get("Cookie")
+      ?.split(/;\s*/)
+      .find((v) => v.startsWith(name))
+      ?.slice(name.length) ?? ""
+  )
+}
+function setCookie(res: Response, req: Request, key: string, value: string, days: number) {
+  const secure = new URL(req.url).protocol === "https:"
+  const name = (secure ? "__Host-ml_" : "ml_") + key
+  res.headers.append(
+    "Set-Cookie",
+    `${name}=${value}; Path=/; Max-Age=${days * 86400}; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`,
+  )
+}
+async function input(request: Request): Promise<Input> {
+  if (request.headers.get("content-type")?.split(";")[0] !== "application/json")
+    throw new Invalid("請使用 JSON 格式。", 415)
+  const reader = request.body?.getReader()
+  if (!reader) throw new Invalid("缺少資料。")
+  const decoder = new TextDecoder()
+  let size = 0,
+    body = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > 2048) {
+      await reader.cancel()
+      throw new Invalid("輸入資料過長。", 413)
+    }
+    body += decoder.decode(value, { stream: true })
+  }
+  const result = JSON.parse(body + decoder.decode())
+  if (!result || typeof result !== "object" || Array.isArray(result)) throw new Invalid("資料格式錯誤。")
+  return result
+}
+
+export default {
+  async fetch(request, env): Promise<Response> {
+    const url = new URL(request.url)
+    const route = url.pathname.slice(5)
+    if (!url.pathname.startsWith("/api/")) return fail("找不到頁面。", 404)
+    const isLocal = local(env, url)
+    if (url.protocol !== "https:" && !isLocal && url.hostname !== "127.0.0.1")
+      return fail("請改用 HTTPS。", 403)
+    const read = ["config", "me", "live"].includes(route)
+    if (request.method !== (read ? "GET" : "POST")) return fail("方法不符。", 405)
+    if ((!read || route === "live") && request.headers.get("Origin") !== url.origin)
+      return fail("請從 MyLink 網站發出請求。", 403)
+    if (route === "config" && !env.PERSONAL_INSTANCE)
+      return json({
+        local: isLocal,
+        signedIn: Boolean(cookie(request, "session")),
+        registration: isLocal || (env.REGISTRATION_KEY?.length ?? 0) >= 24,
+      })
+    if (route === "live" && request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+      return fail("需要 WebSocket 連線。", 426)
+    if (AUTH_PATHS.has(route)) {
+      const key = request.headers.get("CF-Connecting-IP") ?? "local"
+      if (!(await env.AUTH_LIMIT.limit({ key })).success) return fail("嘗試次數過多，請稍後再試。", 429)
+    }
+    // One serialized directory for a single-school pilot. Scope every query by workspace.
+    return env.REGISTRY.getByName("pilot").fetch(request)
+  },
+} satisfies ExportedHandler<Env>
+
+export class Registry extends DurableObject<Env> {
+  private sql = this.ctx.storage.sql
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS spaces (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, login TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id), name TEXT NOT NULL,
+        kind TEXT NOT NULL, browser TEXT NOT NULL, owner INTEGER NOT NULL, lastSeen INTEGER NOT NULL,
+        session TEXT UNIQUE, expires INTEGER NOT NULL, UNIQUE(space, browser)
+      );
+      CREATE TABLE IF NOT EXISTS pairs (
+        space TEXT PRIMARY KEY REFERENCES spaces(id), code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
+      );
+    `)
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const url = new URL(request.url)
+      const action = url.pathname.slice(5)
+      const body = request.method === "POST" ? await input(request) : {}
+      if (action === "config" && this.env.PERSONAL_INSTANCE) {
+        return json({
+          product: "mylink-personal",
+          protocol: 1,
+          instance: this.env.PERSONAL_INSTANCE,
+          local: false,
+          signedIn: Boolean(cookie(request, "session")),
+          registration: Boolean(this.env.ACTIVATION_HASH) && !this.hasOwner(),
+        })
+      }
+      if (AUTH_PATHS.has(action)) return await this.signIn(action, body, request)
+
+      const hash = await digest(cookie(request, "session"))
+      const me = this.sql
+        .exec<User>(
+          "SELECT id,space,owner,expires FROM devices WHERE session=? AND expires>?",
+          hash,
+          Date.now(),
+        )
+        .toArray()[0]
+      if (!me) return fail("登入已失效，請重新登入。", 401)
+      switch (action) {
+        case "me":
+          return json(this.snapshot(me))
+        case "live":
+          return this.open(me)
+        case "logout": {
+          this.sql.exec("UPDATE devices SET session=NULL, expires=0,lastSeen=? WHERE id=?", Date.now(), me.id)
+          if (me.owner) this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
+          this.disconnect(me.id)
+          this.publish(me.space)
+          const res = json({ ok: true })
+          setCookie(res, request, "session", "", 0)
+          return res
+        }
+        case "rename": {
+          this.sql.exec("UPDATE devices SET name=? WHERE id=?", label(body.name), me.id)
+          this.publish(me.space)
+          return json(this.snapshot(me))
+        }
+        case "pair": {
+          if (!me.owner) return fail("僅限管理者新增裝置。", 403)
+          const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+          const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => alphabet[b & 31]).join(
+            "",
+          )
+          const expires = Date.now() + PAIR_MS
+          const hashed = await digest(code)
+          // Recheck authorization after the async operation, before writing.
+          if (
+            !this.sql
+              .exec("SELECT 1 FROM devices WHERE owner=1 AND session=? AND expires>?", hash, Date.now())
+              .toArray().length
+          )
+            return fail("請重新登入。", 401)
+          this.sql.exec(
+            "INSERT OR REPLACE INTO pairs(space,code,expires) VALUES(?,?,?)",
+            me.space,
+            hashed,
+            expires,
+          )
+          return json({ code, expires })
+        }
+        case "cancel-pair": {
+          if (!me.owner) return fail("僅限管理者取消配對。", 403)
+          this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
+          return json({ ok: true })
+        }
+        case "remove": {
+          if (!me.owner || body.id === me.id || typeof body.id !== "string")
+            return fail("無法移除此裝置。", 403)
+          if (!this.sql.exec("DELETE FROM devices WHERE id=? AND space=?", body.id, me.space).rowsWritten)
+            return fail("找不到裝置。", 404)
+          this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
+          this.disconnect(body.id)
+          this.publish(me.space)
+          return json(this.snapshot(me))
+        }
+        default:
+          return fail("找不到操作。", 404)
+      }
+    } catch (e) {
+      if (e instanceof Invalid) return fail(e.message, e.status)
+      if (e instanceof SyntaxError) return fail("資料格式錯誤。", 400)
+      throw e
+    }
+  }
+
+  private hasOwner() {
+    return this.sql.exec("SELECT 1 FROM spaces LIMIT 1").toArray().length > 0
+  }
+
+  private async signIn(action: string, body: Input, request: Request) {
+    const deviceName = label(body.name)
+    const workspace = action === "create" ? label(body.workspace) : ""
+    const kind = body.kind === "laptop" ? "laptop" : "desktop"
+    const browser = cookie(request, "browser") || token()
+    const session = token()
+    const key = action === "create" ? "ml1_" + token() : String(body.key ?? "").trim()
+    const code = String(body.code ?? "")
+      .toUpperCase()
+      .replace(/[\s-]/g, "")
+    if (action === "create" && this.env.PERSONAL_INSTANCE) {
+      const expected = this.env.ACTIVATION_HASH
+      if (!expected || !/^[a-f0-9]{64}$/.test(expected)) return fail("尚未設定個人版啟用碼。", 403)
+      const hash = await crypto.subtle.digest("SHA-256", enc.encode(String(body.invite ?? "").trim()))
+      const actual = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("")
+      if (!crypto.subtle.timingSafeEqual(enc.encode(actual), enc.encode(expected)))
+        return fail("啟用碼不正確，請核對部署精靈顯示的啟用碼。", 403)
+    } else if (action === "create" && !local(this.env, new URL(request.url))) {
+      const secret = this.env.REGISTRATION_KEY
+      if (!secret || secret.length < 24) return fail("尚未開放建立帳號。", 403)
+      const actual = await crypto.subtle.digest("SHA-256", enc.encode(String(body.invite ?? "").trim()))
+      const expected = await crypto.subtle.digest("SHA-256", enc.encode(secret))
+      if (!crypto.subtle.timingSafeEqual(actual, expected)) return fail("註冊密鑰不正確。", 403)
+    }
+    const [browserHash, sessionHash, loginHash, codeHash] = await Promise.all(
+      [browser, session, key, code].map(digest),
+    )
+    const now = Date.now()
+    // All lookups, one-time code consumption and session issuance are synchronous and atomic.
+    const me = this.ctx.storage.transactionSync(() => {
+      let space: string
+      if (action === "create") {
+        // A valid bootstrap code must never create two owners, even with concurrent requests.
+        if (this.env.PERSONAL_INSTANCE && this.hasOwner())
+          throw new Invalid("這台服務已啟用。請使用管理者金鑰登入或配對裝置。", 409)
+        space = crypto.randomUUID()
+        this.sql.exec("INSERT INTO spaces VALUES (?,?,?)", space, workspace, loginHash)
+      } else if (action === "login") {
+        const row = this.sql
+          .exec<{ id: string }>("SELECT id FROM spaces WHERE login=?", loginHash)
+          .toArray()[0]
+        if (!row) throw new Invalid("登入金鑰不正確。", 401)
+        space = row.id
+      } else {
+        const row = this.sql
+          .exec<{ space: string }>("SELECT space FROM pairs WHERE code=? AND expires>?", codeHash, now)
+          .toArray()[0]
+        if (!row) throw new Invalid("配對碼錯誤、已使用或已過期。", 401)
+        space = row.space
+        this.sql.exec("DELETE FROM pairs WHERE space=?", space)
+      }
+      const existing = this.sql
+        .exec<{ id: string }>("SELECT id FROM devices WHERE space=? AND browser=?", space, browserHash)
+        .toArray()[0]
+      const id = existing?.id ?? crypto.randomUUID()
+      const owner = Number(action !== "join")
+      const expires = now + 7 * DAY
+      this.sql.exec(
+        `INSERT INTO devices (id,space,name,kind,browser,owner,lastSeen,session,expires)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        name=excluded.name,kind=excluded.kind,owner=excluded.owner,lastSeen=excluded.lastSeen,
+        session=excluded.session,expires=excluded.expires`,
+        id,
+        space,
+        deviceName,
+        kind,
+        browserHash,
+        owner,
+        now,
+        sessionHash,
+        expires,
+      )
+      return { id, space, owner, expires }
+    })
+    this.disconnect(me.id)
+    this.publish(me.space)
+    const res = json({ ...this.snapshot(me), loginKey: action === "create" ? key : undefined })
+    setCookie(res, request, "session", session, 7)
+    setCookie(res, request, "browser", browser, 365)
+    return res
+  }
+
+  private disconnect(id: string) {
+    for (const ws of this.ctx.getWebSockets("d:" + id)) ws.close(4001, "signed out")
+  }
+
+  private snapshot(me: User): Session {
+    const space = this.sql.exec<{ name: string }>("SELECT name FROM spaces WHERE id=?", me.space).one()
+    const peers = this.ctx.getWebSockets("s:" + me.space).filter((w) => w.readyState === WebSocket.OPEN)
+    const online = new Set(peers.map((w) => (w.deserializeAttachment() as Link).id))
+    const rows = this.sql
+      .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number }>(
+        "SELECT id,name,kind,owner,lastSeen FROM devices WHERE space=? ORDER BY rowid",
+        me.space,
+      )
+      .toArray()
+    return {
+      workspace: space.name,
+      current: me.id,
+      owner: Boolean(me.owner),
+      devices: rows.map((row) => ({ ...row, owner: Boolean(row.owner), online: online.has(row.id) })),
+    }
+  }
+
+  private publish(space: string) {
+    const sockets = this.ctx.getWebSockets("s:" + space).filter((w) => w.readyState === WebSocket.OPEN)
+    if (!sockets.length) return
+    const { devices } = this.snapshot(sockets[0].deserializeAttachment() as Link)
+    const update = JSON.stringify(devices)
+    for (const ws of sockets) {
+      try {
+        ws.send(update)
+      } catch {
+        ws.close(1011, "send failed")
+      }
+    }
+  }
+  private open(me: User) {
+    const { 0: client, 1: server } = new WebSocketPair()
+    this.ctx.acceptWebSocket(server, ["s:" + me.space, "d:" + me.id])
+    server.serializeAttachment({ ...me, connected: Date.now() })
+    if (this.ctx.getWebSockets().length === 1)
+      this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 60_000))
+    this.publish(me.space)
+    return new Response(null, { status: 101, webSocket: client })
+  }
+  webSocketMessage(ws: WebSocket) {
+    // Native auto-response handles ping. Other client messages are outside M1.
+    ws.close(1008, "unsupported message")
+  }
+  webSocketClose(ws: WebSocket, code: number) {
+    if (ws.readyState === WebSocket.CLOSING && code !== 1006) ws.close(1000)
+    this.offline(ws)
+  }
+  webSocketError(ws: WebSocket) {
+    ws.close(1011, "connection error")
+    this.offline(ws)
+  }
+  private offline(ws: WebSocket) {
+    const me = ws.deserializeAttachment() as Link
+    if (
+      this.ctx
+        .getWebSockets("d:" + me.id)
+        .some((other) => other !== ws && other.readyState === WebSocket.OPEN)
+    )
+      return
+    this.sql.exec("UPDATE devices SET lastSeen=? WHERE id=?", Date.now(), me.id)
+    this.publish(me.space)
+  }
+  alarm() {
+    const now = Date.now()
+    for (const ws of this.ctx.getWebSockets()) {
+      const me = ws.deserializeAttachment() as Link
+      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? me.connected
+      if (me.expires <= now || now - last > IDLE_MS) {
+        ws.close(me.expires <= now ? 4001 : 4000, "expired")
+        this.offline(ws)
+      }
+    }
+    if (this.ctx.getWebSockets().length) return this.ctx.storage.setAlarm(now + 60_000)
+  }
+}

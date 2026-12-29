@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars*
+.env*
+!.dev.vars.example
+*.log
+test-results/
+playwright-report/
+*.tsbuildinfo
+/MyLink-*.zip

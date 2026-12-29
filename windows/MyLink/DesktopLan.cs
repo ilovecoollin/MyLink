@@ -257,14 +257,15 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, ct);
         limit.CancelAfter(3000);
-        await writing.WaitAsync(limit.Token);
+        await writing.WaitAsync(limit.Token).ConfigureAwait(false);
         try
         {
-            var packet = cipher.Seal(payload);
+            byte[] packet;
+            lock (cipher) packet = cipher.Seal(payload);
             var length = new byte[4];
             BinaryPrimitives.WriteInt32BigEndian(length, packet.Length);
-            await stream!.WriteAsync(length, limit.Token);
-            await stream.WriteAsync(packet, limit.Token);
+            await stream!.WriteAsync(length, limit.Token).ConfigureAwait(false);
+            await stream.WriteAsync(packet, limit.Token).ConfigureAwait(false);
         }
         finally { writing.Release(); }
     }
@@ -274,12 +275,12 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, ct);
         limit.CancelAfter(4000);
         var length = new byte[4];
-        await stream!.ReadExactlyAsync(length, limit.Token);
+        await stream!.ReadExactlyAsync(length, limit.Token).ConfigureAwait(false);
         int size = BinaryPrimitives.ReadInt32BigEndian(length);
         if (size <= 60 || size > maximum + 60) throw new InvalidDataException();
         var packet = new byte[size];
-        await stream.ReadExactlyAsync(packet, limit.Token);
-        return cipher.Open(packet);
+        await stream.ReadExactlyAsync(packet, limit.Token).ConfigureAwait(false);
+        lock (cipher) return cipher.Open(packet);
     }
 
     public void Dispose()
@@ -288,7 +289,8 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
         disposed = true;
         stopped.Cancel();
         socket.Dispose();
-        cipher.Dispose();
+        // Network continuations can finish on a worker during a route switch.
+        lock (cipher) cipher.Dispose();
         stopped.Dispose();
     }
 }

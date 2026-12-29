@@ -83,6 +83,7 @@ internal sealed partial class DesktopWindow
             Padding = new Thickness(7,0,7,0), Cursor = Cursors.Hand, ToolTip = "連線品質與鍵鼠狀態", Focusable = false };
         var details = new StackPanel();
         details.Children.Add(status);
+        details.Children.Add(timings);
         routeState.Margin = new Thickness(0, 4, 0, 3);
         details.Children.Add(routeState);
         details.Children.Add(inputState);

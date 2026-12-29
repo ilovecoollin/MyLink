@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -164,9 +165,9 @@ internal sealed partial class DesktopWindow : Window
         }
         else status.ToolTip = FrameTip;
     }
-    private const string FrameTip = "FPS 只計算有變化的畫面。Mbps 是實際收到的影像資料量。畫面回應從要求畫面算到解碼完成，包含網路和擷取。";
+    private const string FrameTip = "FPS 計算影像更新次數。Mbps 是實際收到的影像資料量。畫面回應從要求畫面算到解碼完成，包含網路和擷取。";
     private readonly Image screen = new() { Stretch = Stretch.Uniform, Focusable = true, ClipToBounds = true };
-    private readonly DispatcherTimer moves = new() { Interval = TimeSpan.FromMilliseconds(24) };
+    private readonly DispatcherTimer moves = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(24) };
     private readonly TextBox ime = new()
     {
         FontSize = 15, Padding = new Thickness(10, 4, 10, 4), IsUndoEnabled = false,
@@ -463,7 +464,7 @@ internal sealed partial class DesktopWindow : Window
         // Send the first movement immediately. Coalesce only subsequent mouse
         // samples in a burst, never button transitions, wheel events or keys.
         long now = Environment.TickCount64;
-        long remaining = (Direct ? 6 : 24) - (now - lastMove);
+        long remaining = (Direct ? 4 : 24) - (now - lastMove);
         if (action == DesktopAction.Move && remaining > 0)
         {
             move = input;
@@ -491,10 +492,55 @@ internal sealed partial class DesktopWindow : Window
         return result;
     }
 
+    private WriteableBitmap? videoBitmap;
+    private readonly TextBlock timings = new() { Foreground = Brushes.LightSteelBlue,
+        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
+    private int samples, targetFps, targetRate;
+    private double captureTime, encodeTime, writeTime, decodeTime, copyTime;
+    private bool hardware;
+    internal event Action<byte[], byte[], double, double>? VideoPresented;
+    private double lastDecode, lastCopy;
+
+    internal BitmapSource PresentVideo(byte[] pixels)
+    {
+        videoBitmap ??= new WriteableBitmap(DesktopVideo.Width, DesktopVideo.Height, 96, 96, PixelFormats.Bgr32, null);
+        videoBitmap.WritePixels(new Int32Rect(0, 0, DesktopVideo.Width, DesktopVideo.Height),
+            pixels, DesktopVideo.Width * 4, 0);
+        return videoBitmap;
+    }
+
+    private void ClearTimings()
+    {
+        samples = 0;
+        captureTime = encodeTime = writeTime = decodeTime = copyTime = 0;
+    }
+
+    internal void MeasureVideo(byte[]? data, double decode, long start)
+    {
+        if (hardware != (data != null)) ClearTimings();
+        hardware = data != null;
+        samples++;
+        decodeTime += decode;
+        if (data == null) return;
+        lastDecode = decode;
+        lastCopy = Stopwatch.GetElapsedTime(start).TotalMilliseconds - decode;
+        copyTime += lastCopy;
+        captureTime += DesktopVideo.ReadMs(data, 8);
+        encodeTime += DesktopVideo.ReadMs(data, 10);
+        writeTime += DesktopVideo.ReadMs(data, 12);
+        targetFps = data[5];
+        targetRate = data[6];
+    }
+
+    internal void NotifyVideo(byte[] packet, byte[] pixels) => VideoPresented?.Invoke(packet, pixels, lastDecode, lastCopy);
+
     private string path = "";
     internal void SetPath(bool direct, DesktopLan.Route route = default, bool checking = false)
     {
         Direct = direct;
+        ClearTimings();
+        timings.Text = "";
+        hardware = false;
         path = !direct ? "雲端中繼" : route.Routed ? "跨子網直連" : "區網直連";
         summary.Text = checking ? "連線中" : path;
         ReportRoute(direct ? RouteStatus.Connected : RouteStatus.Checking);
@@ -538,6 +584,15 @@ internal sealed partial class DesktopWindow : Window
             _ => ""
         };
         summary.Text = $"{path} · {fps:0.#} FPS";
+        if (samples > 0)
+        {
+            timings.Text = hardware ?
+                $"H.264 硬體加速 · 1080p · 目標 {targetFps} FPS / {targetRate} Mbps\n" +
+                $"平均耗時 (ms)  擷取 {captureTime/samples:0.0} · 編碼 {encodeTime/samples:0.0} · 寫出 {writeTime/samples:0.0} · 解碼 {decodeTime/samples:0.0} · 更新 {copyTime/samples:0.0}" :
+                $"JPEG · 平均解碼 {decodeTime/samples:0.0} ms";
+            timings.ToolTip = "擷取含等待新畫面，寫出含加密和傳送佇列，更新是寫入顯示緩衝區的時間。";
+            ClearTimings();
+        }
         double rate = receivedBytes * .008 / (now - sampledAt);
         status.Text = $"{path}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {rate:0.#} Mbps  ·  {peer}";
         sampledAt = now;

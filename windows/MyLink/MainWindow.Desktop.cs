@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -46,6 +47,13 @@ public partial class MainWindow
         public long LastCapture, LastChange, LastRelay = Environment.TickCount64, LastLease;
         public TaskCompletionSource? Wake;
         public Task<byte[]>? Capture;
+        public readonly DesktopVideo Codec = new();
+        public Task<byte[]?>? Decode;
+        public int DecodeMs;
+        public double WriteMs;
+        public bool VideoRequested, DisableVideo, Streaming;
+        public int RouteEpoch;
+        public long NextFrame;
     }
 
     private Call? call;
@@ -192,6 +200,10 @@ public partial class MainWindow
                 _ = capture.ContinueWith(_ => resources.Dispose(), TaskScheduler.Default);
             else resources.Dispose();
         }
+        Task? pending = current.Viewer ? (Task?)current.Decode : current.Capture;
+        if (pending is { IsCompleted: false })
+            _ = pending.ContinueWith(_ => current.Codec.Dispose(), TaskScheduler.Default);
+        else _ = Task.Run(current.Codec.Dispose);
         current.Cipher.Dispose();
         current.PendingRelay = null;
         current.Previous = null;
@@ -494,6 +506,12 @@ public partial class MainWindow
     private void ActivateLan(Call current)
     {
         current.Direct = true;
+        current.RouteEpoch++;
+        current.Streaming = current.VideoRequested = false;
+        current.DecodeMs = 0;
+        current.NextFrame = 0;
+        current.WriteMs = 0;
+        current.Codec.Rate.Start(current.Lan!.Selected.Mbps);
         current.CongestedUntil = 0;
         current.LastRoute = null;
         current.LastCapture = 0;
@@ -523,6 +541,8 @@ public partial class MainWindow
     {
         if (call != current || !(current.Direct || current.SwitchRequested)) return;
         current.Direct = current.SwitchRequested = current.Connected = false;
+        current.RouteEpoch++;
+        current.Streaming = current.VideoRequested = false;
         current.RetryAt = current.Lan?.SupportsRetry == true ?
             Environment.TickCount64 + (current.LanAttempt < 4 ? 3000 : 30000) : long.MaxValue;
         current.Lan?.Dispose();
@@ -547,13 +567,15 @@ public partial class MainWindow
         var route = current.Lan!;
         try
         {
-            long start = Environment.TickCount64;
+            long start = Stopwatch.GetTimestamp();
             await route.Write(payload);
             // Drop the extra JPEG quality if transmission stalls. Keep the
             // two-frame window bounded to avoid queuing old pixels behind TCP.
-            long now = Environment.TickCount64;
-            if (route == current.Lan && !current.Viewer && payload.Length > 1 && now - start > 40)
-                current.CongestedUntil = now + 2000;
+            if (route == current.Lan && !current.Viewer && payload.Length > 1)
+            {
+                current.WriteMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (current.WriteMs > 40) current.CongestedUntil = Environment.TickCount64 + 2000;
+            }
         }
         catch { if (route == current.Lan) ReturnToRelay(current); }
         finally { current.Writes--; }
@@ -594,6 +616,14 @@ public partial class MainWindow
             current.KeyboardOptions = true;
             _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
         }
+        else if (current.Modern && current.Direct)
+        {
+            // Only an explicit, authenticated direct request enables H.264.
+            current.VideoRequested = true;
+            var feedback = new DesktopInput(DesktopAction.Frame, 0x4D56,
+                (ushort)(current.DisableVideo ? 256 : current.DecodeMs));
+            _ = SendInputPacket(current, feedback.Encode());
+        }
         else _ = SendInputPacket(current, DesktopInput.Next);
     }
 
@@ -603,12 +633,39 @@ public partial class MainWindow
         {
             if (current.Requested.Count == 0) throw new InvalidDataException();
             var requested = current.Requested.Dequeue();
-            var frame = data is [0] && current.Window.HasFrame ? null :
-                await Task.Run(() => DesktopWindow.Decode(data, direct));
-            if (call != current || current.Direct != direct) return;
+            int epoch = current.RouteEpoch;
+            var begin = Stopwatch.GetTimestamp();
+            bool video = direct && current.VideoRequested && DesktopVideo.IsVideo(data);
+            byte[]? pixels = null;
+            System.Windows.Media.Imaging.BitmapSource? frame = null;
+            if (video)
+            {
+                if (!current.DisableVideo)
+                {
+                    current.Decode = Task.Run(() => current.Codec.Decode(data));
+                    pixels = await current.Decode;
+                    current.Decode = null;
+                }
+            }
+            else if (!(data is [0] && current.Window.HasFrame))
+                frame = await Task.Run(() => DesktopWindow.Decode(data, direct));
+            if (call != current || epoch != current.RouteEpoch) return;
             current.Activity = Environment.TickCount64;
             long elapsed = current.Activity - requested;
-            current.Window.Display(frame, elapsed, data.Length);
+            double decodeMs = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+            if (video && pixels == null) current.DisableVideo = true;
+            else
+            {
+                current.DecodeMs = 0;
+                if (pixels != null) frame = current.Window.PresentVideo(pixels);
+                if (frame != null)
+                {
+                    current.DecodeMs = Math.Clamp((int)Math.Ceiling(Stopwatch.GetElapsedTime(begin).TotalMilliseconds), 0, 255);
+                    current.Window.MeasureVideo(video ? data : null, decodeMs, begin);
+                }
+                current.Window.Display(frame, elapsed, data.Length);
+                if (pixels != null) current.Window.NotifyVideo(data, pixels);
+            }
             // Drain any outstanding relay request before the LAN switch.
             if (!direct && current.Connected)
             {
@@ -665,9 +722,15 @@ public partial class MainWindow
                     _ = SendPacket(current, [DesktopLan.InputReport, (byte)result]);
                 }
             }
-            current.LastCapture = 0;
-            current.LastChange = Environment.TickCount64;
-            current.Wake?.TrySetResult();
+            // Wake an idle source immediately. During playback an extra grab
+            // before the next present would just delay the following frame.
+            long stamp = Environment.TickCount64;
+            if (!current.Streaming || stamp - current.LastChange >= 300)
+            {
+                current.LastCapture = 0;
+                current.Wake?.TrySetResult();
+            }
+            current.LastChange = stamp;
             return;
         }
         if (input == DesktopInput.Negotiate && !current.Presented && !current.Modern)
@@ -697,6 +760,11 @@ public partial class MainWindow
             _ = SendPacket(current, [DesktopLan.InputReport, (byte)InputStatus.Ready]);
             if (!current.Direct && current.LastRoute is { } reason)
                 _ = SendPacket(current, [DesktopLan.RouteReport, (byte)reason]);
+        }
+        if (current.Modern && current.Direct && input.X == 0x4D56 && input.Y <= 256)
+        {
+            current.VideoRequested = input.Y < 256;
+            current.DecodeMs = input.Y;
         }
         current.Activity = Environment.TickCount64;
         if (++current.Credits > (current.Direct || current.Pipeline ? 2 : 1)) throw new InvalidDataException();
@@ -743,6 +811,7 @@ public partial class MainWindow
             {
                 current.Credits--;
                 bool direct = current.Direct;
+                int epoch = current.RouteEpoch;
                 // Pace from the start of capture, not after each round trip.
                 // Wake immediately on input, even if the desktop had been idle.
                 // A 24/30 fps player routinely produces no new frame between
@@ -750,33 +819,59 @@ public partial class MainWindow
                 var now = Environment.TickCount64;
                 int gap = CaptureGap(direct, current.Unchanged, now - current.LastChange);
                 var delay = gap - (now - current.LastCapture);
+                bool paced = current.Streaming && now - current.LastChange < 300;
+                if (paced)
+                {
+                    // Use a rolling deadline. Do not add decoder/network jitter
+                    // to every frame period or accumulate a backlog when idle.
+                    // WGC waits for the next present on its own. Let that wait
+                    // start a little early instead of racing the desktop clock.
+                    long lead = Stopwatch.Frequency / 120;
+                    delay = current.LastCapture == 0 ? 0 :
+                        (current.NextFrame - lead - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+                }
                 if (delay > 0)
                 {
                     current.Wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (direct && gap <= 16) await FrameDelay.Wait((int)delay, current.Wake.Task);
+                    if (direct) await FrameDelay.Wait((int)delay, current.Wake.Task);
                     else await Task.WhenAny(Task.Delay((int)delay), current.Wake.Task);
                     current.Wake = null;
                 }
                 if (call != current) return;
-                if (direct != current.Direct) continue;
+                if (epoch != current.RouteEpoch) continue;
                 if (!CanShare(current)) { EndDesktop(); return; }
                 if (!await WaitForDisplay(current)) return;
-                if (direct != current.Direct) continue;
+                if (epoch != current.RouteEpoch) continue;
                 current.LastCapture = Environment.TickCount64;
+                var stamp = Stopwatch.GetTimestamp();
+                long interval = Stopwatch.Frequency / current.Codec.Rate.Fps;
+                current.NextFrame = paced && current.LastChange != 0
+                    ? Math.Clamp(current.NextFrame + interval, stamp, stamp + 2 * interval)
+                    : stamp + interval;
                 var mode = current.Mode;
                 // Cover standby and hot-plug too: the helper flag can lag
                 // the actual output switch. Never consult the viewer's setting.
                 bool virtualDisplay = display != null;
                 bool highBandwidth = direct && current.Lan!.Selected.Mbps >= 1000 &&
                     current.LastCapture >= current.CongestedUntil;
-                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay, highBandwidth));
+                var codec = current.Codec;
+                codec.Enabled = direct && current.VideoRequested && mode == CaptureMode.WGC;
+                codec.WriteMs = current.WriteMs;
+                // An unchanged frame carries no fresh decode or send timing.
+                if (current.Streaming && current.DecodeMs > 0)
+                {
+                    codec.Rate.Observe(current.DecodeMs, current.WriteMs);
+                    current.DecodeMs = 0;
+                }
+                codec.CaptureStart = Stopwatch.GetTimestamp();
+                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay, highBandwidth, codec));
                 var image = await current.Capture;
                 current.Capture = null;
                 // On LAN the second request can capture while TCP drains the
                 // first image. Never queue another write or cross a path switch.
                 await previousWrite;
                 if (call != current) return;
-                if (direct != current.Direct) continue;
+                if (epoch != current.RouteEpoch) continue;
                 if (!CanShare(current)) { EndDesktop(); return; }
                 // A null output means the screen changed during capture, not
                 // an unchanged frame. Keep the request for the new display.
@@ -811,9 +906,11 @@ public partial class MainWindow
                     current.Reported = current.Surface.ActiveMode;
                     _ = SendPacket(current, [DesktopLan.CaptureStatus, (byte)mode, (byte)current.Reported.Value]);
                 }
+                // Interdependent access units must always be delivered in order.
+                if (image.Length != 0) current.Streaming = direct && DesktopVideo.IsVideo(image);
                 bool unchanged = current.Presented &&
-                    (image.Length == 0 || image.AsSpan().SequenceEqual(current.Previous));
-                if (image.Length != 0) current.Previous = image;
+                    (image.Length == 0 || (!current.Streaming && image.AsSpan().SequenceEqual(current.Previous)));
+                if (image.Length != 0) current.Previous = current.Streaming ? null : image;
                 current.Presented = true;
                 current.Unchanged = unchanged;
                 if (!unchanged) current.LastChange = Environment.TickCount64;

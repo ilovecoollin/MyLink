@@ -102,7 +102,8 @@ internal interface IDesktopSurface
     bool ProtectedContent => false;
     VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
-    byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false);
+    byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false,
+        DesktopVideo? video = null);
     bool Apply(DesktopInput input);
     bool Release();
 }
@@ -180,15 +181,17 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return [];
     }
 
-    public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false)
+    public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false,
+        DesktopVideo? video = null)
     {
         if (!Available) throw new InvalidOperationException();
         var screen = output();
         if (screen is not { Disconnected: false }) return DropSource();
         bool changed = captured == null || screen != source || virtualDisplay != sourceVirtual;
         // Only the capture worker switches and disposes sources, never the UI thread.
-        if (mode != requested || changed)
+        if (mode != requested || changed || (video is { Running: true } && (!direct || !video.Enabled)))
         {
+            video?.Dispose();
             CloseSource();
             requested = mode;
             source = screen;
@@ -197,7 +200,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             retryAt = 0;
         }
         byte[] bytes;
-        try { bytes = CaptureOutput(screen, direct, mode, highBandwidth); }
+        try { bytes = CaptureOutput(screen, direct, mode, highBandwidth, video); }
         catch (System.ComponentModel.Win32Exception) when (output() != screen)
         {
             // CopyFromScreen lost its source while Windows changed displays.
@@ -208,7 +211,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return bytes;
     }
 
-    private byte[] CaptureOutput(DesktopOutput screen, bool direct, CaptureMode mode, bool highBandwidth)
+    private byte[] CaptureOutput(DesktopOutput screen, bool direct, CaptureMode mode, bool highBandwidth,
+        DesktopVideo? video)
     {
         var area = screen.Area;
         if (mode == CaptureMode.WGC && !graphicsFailed)
@@ -217,13 +221,14 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 graphics ??= GraphicsCapture.Open(area, monitor: screen.Monitor);
                 ActiveMode = CaptureMode.WGC;
-                return graphics.Read(area, direct, player ??= new PlayerCapture(), highBandwidth);
+                return graphics.Read(area, direct, player ??= new PlayerCapture(), highBandwidth, video);
             }
             catch (Exception ex) when (ex is not (OutOfMemoryException or UnauthorizedAccessException or OperationCanceledException))
             {
                 // Unsupported device, failed first frame or output mode change.
                 // Never restart a capture the OS has explicitly closed or denied.
                 CloseSource();
+                video?.Dispose();
                 graphicsFailed = true;
             }
         }

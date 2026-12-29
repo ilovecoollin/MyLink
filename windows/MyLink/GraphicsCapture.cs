@@ -22,6 +22,10 @@ internal sealed class GraphicsCapture : IDisposable
     private Direct3D11CaptureFramePool pool = null!;
     private GraphicsCaptureSession session = null!;
     private volatile bool closed;
+    private readonly AutoResetEvent arrival = new(false);
+    private bool hasFrame;
+    private int checkPlayer;
+    private bool fastCapture;
 
     public static GraphicsCapture Open(Rectangle area, nint window = 0, nint monitor = 0)
     {
@@ -52,16 +56,35 @@ internal sealed class GraphicsCapture : IDisposable
         try { projected = MarshalInterface<IDirect3DDevice>.FromAbi(ptr); }
         finally { Marshal.Release(ptr); }
         pool = Direct3D11CaptureFramePool.CreateFreeThreaded(projected,
-            DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, item.Size);
+            DirectXPixelFormat.B8G8R8A8UIntNormalized, window == 0 ? 3 : 2, item.Size);
+        pool.FrameArrived += FrameReady;
         session = pool.CreateCaptureSession(item);
         session.StartCapture();
     }
 
     private void OnClosed(GraphicsCaptureItem sender, object args) => closed = true;
 
-    public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null, bool highBandwidth = false)
+    private void FrameReady(Direct3D11CaptureFramePool sender, object args)
     {
-        bool updated = Update(area, true);
+        try { arrival.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null, bool highBandwidth = false,
+        DesktopVideo? video = null)
+    {
+        var encoder = direct && video?.CanEncode == true && DesktopVideo.Supported(area.Width, area.Height)
+            ? video : null;
+        if (fastCapture != (encoder != null))
+        {
+            fastCapture = encoder != null;
+            // Windows 11 24H2 defaults to 16 ms. At 60 Hz normal compositor
+            // jitter can put two presents inside that interval and lose one.
+            // Only adjust our own WGC session. Earlier Windows keeps its default.
+            try { session.As<ICaptureTiming>().SetInterval(TimeSpan.FromMilliseconds(fastCapture ? 2 : 16).Ticks); }
+            catch (Exception e) when (e is InvalidCastException or COMException or NotSupportedException) { }
+        }
+        bool updated = Update(area, true, encoder, player, out var result);
+        if (result != null) return result;
         if (!updated && player?.Pending != true) return [];
         return WithPixels(area, bitmap => player == null ? WindowsSurface.Encode(bitmap, direct, highBandwidth: highBandwidth) :
             player.Encode(bitmap, area, direct, updated, highBandwidth));
@@ -71,12 +94,24 @@ internal sealed class GraphicsCapture : IDisposable
         readback.WithPixels(context, area, encode);
 
     // A second, optional player window must never stall desktop capture.
-    internal bool Update(Rectangle area, bool waitForFirst)
+    internal bool Update(Rectangle area, bool waitForFirst) => Update(area, waitForFirst, null, null, out _);
+
+    private bool Update(Rectangle area, bool waitForFirst, DesktopVideo? encoder, PlayerCapture? player, out byte[]? result)
     {
-        // The producer is free-threaded. Drain at most two buffers so the
-        // displayed frame is fresh even on slower relay connections.
+        result = null;
+        arrival.Reset();
         var frame = pool.TryGetNextFrame();
-        if (waitForFirst && !readback.HasFrame)
+        if (frame == null && hasFrame && encoder != null)
+        {
+            // Discard stale notifications, but retain the same deadline.
+            var deadline = Environment.TickCount64 + 21;
+            while (frame == null && !closed && deadline - Environment.TickCount64 is > 0 and var left)
+            {
+                if (!arrival.WaitOne((int)left)) break;
+                frame = pool.TryGetNextFrame();
+            }
+        }
+        if (waitForFirst && !hasFrame)
         {
             long deadline = Environment.TickCount64 + 1200;
             while (frame == null && !closed && Environment.TickCount64 < deadline)
@@ -90,8 +125,15 @@ internal sealed class GraphicsCapture : IDisposable
         {
             if (closed) throw new OperationCanceledException();
             if (frame == null) return false;
-            if (pool.TryGetNextFrame() is { } latest)
+            // At 60 Hz both slots can be occupied after a single late callback.
+            // Keep the earlier present while it is fresh and never queue older
+            // content on a slow route or when the user resumes sharing.
+            var now = System.Diagnostics.Stopwatch.GetElapsedTime(0);
+            for (int drain = 0; drain < 2; ++drain)
             {
+                if (encoder?.Rate.Fps == 60 && now - frame.SystemRelativeTime < TimeSpan.FromMilliseconds(26)) break;
+                if (pool.TryGetNextFrame() is not { } latest) break;
+                if (encoder != null) encoder.Superseded++;
                 frame.Dispose();
                 frame = latest;
             }
@@ -101,7 +143,31 @@ internal sealed class GraphicsCapture : IDisposable
             var access = surface.As<IDirect3DDxgiInterfaceAccess>();
             var iid = typeof(ID3D11Texture2D).GUID;
             using var texture = new ID3D11Texture2D(access.GetInterface(ref iid));
-            readback.Copy(device, context, texture, area);
+            hasFrame = true;
+            // Keep the existing protected-window and black-video checks. A
+            // periodic probe avoids reading every 4K frame back to the CPU.
+            bool probe = player != null && (player.Pending ||
+                (encoder != null && checkPlayer++ % 30 == 0 && PlayerWindow.Find(area) != null));
+            if (encoder == null || probe) readback.Copy(device, context, texture, area);
+            if (encoder != null && probe && !player!.Pending)
+            {
+                bool dark = false;
+                readback.WithPixels(context, area, bitmap =>
+                {
+                    var window = PlayerWindow.Find(area);
+                    dark = window.HasValue && PlayerCapture.Black(bitmap, window.Value.RelativeTo(area));
+                    return [];
+                });
+                probe = dark;
+            }
+            if (encoder != null && !probe)
+            {
+                // Feed the leased surface directly to the GPU. Keep the lease
+                // until the encoder has consumed it; the pool has two free slots.
+                result = encoder.Encode(area.Width, area.Height, device.NativePointer, texture.NativePointer);
+                if (result == null) readback.Copy(device, context, texture, area);
+            }
+            else encoder?.Dispose();
         }
         finally { frame?.Dispose(); }
         return true;
@@ -111,11 +177,24 @@ internal sealed class GraphicsCapture : IDisposable
     {
         if (item != null) item.Closed -= OnClosed;
         session?.Dispose();
+        if (pool != null) pool.FrameArrived -= FrameReady;
         pool?.Dispose();
+        arrival.Dispose();
         projected?.Dispose();
         readback.Dispose();
         context?.Dispose();
         device?.Dispose();
+    }
+
+    // IGraphicsCaptureSession5 inherits IInspectable (three additional slots).
+    [ComImport, Guid("67C0EA62-1F85-5061-925A-239BE0AC09CB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ICaptureTiming
+    {
+        void GetIids(out uint count, out nint iids);
+        void GetRuntimeClassName(out nint name);
+        void GetTrustLevel(out int level);
+        long GetInterval();
+        void SetInterval(long ticks);
     }
 
     [ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

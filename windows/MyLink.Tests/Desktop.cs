@@ -387,20 +387,23 @@ internal static partial class Program
         public int CloudFrames;
         public volatile int CloudDelay;
         public volatile Func<byte[]>? Pattern;
+        public volatile Func<DesktopVideo, byte[]>? Stream;
         public bool Release() { Releases++; return true; }
         public bool BlockInput;
-        public long LastMove;
+        public long LastMove, LastKey;
         public bool Apply(DesktopInput input)
         {
             if (BlockInput) return false;
             if (input.Action == DesktopAction.Move) LastMove = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (input.Action == DesktopAction.KeyDown) LastKey = System.Diagnostics.Stopwatch.GetTimestamp();
             Inputs.Add(input);
             return true;
         }
         public CaptureMode ActiveMode { get; private set; }
         public bool VirtualDisplay;
         public volatile bool HighBandwidth;
-        public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false)
+        public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false,
+            DesktopVideo? video = null)
         {
             HighBandwidth = highBandwidth;
             VirtualDisplay = virtualDisplay;
@@ -413,7 +416,8 @@ internal static partial class Program
                 return [];
             }
             CapturedOutput = primary;
-            if (direct && Pattern is { } video) return video();
+            if (direct && Stream is { } stream && video != null) return stream(video);
+            if (direct && Pattern is { } pattern) return pattern();
             if (!direct && CloudDelay > 0) Thread.Sleep(CloudDelay);
             using var sample = new System.Drawing.Bitmap(1920, 1080);
             using (var canvas = System.Drawing.Graphics.FromImage(sample))
@@ -551,6 +555,7 @@ internal static partial class Program
             ["192.168.5.45", "10.8.1.10", "192.168.5.255", "8.8.8.8", "10.8.1.3"]).ToArray();
         Expect(routes.Length == 2 && routes[0].Local.Equals(lan.Address) && routes[1].Peer.Equals(IPAddress.Parse("10.8.1.10")),
             "Invalid LAN route priority or scope");
+        VideoPolicy();
         Expect(MainWindow.CaptureGap(true, true, 50) <= 16 && MainWindow.CaptureGap(true, true, 500) >= 40,
             "Video gaps confused with idle desktop");
         Expect(MainWindow.RelayDepth(true, 120, 50000) == 2 &&
@@ -877,6 +882,8 @@ internal static partial class Program
             Console.WriteLine($"PASS authenticated loopback, 1080p synthetic frames in 2 s: {right.DirectFrames-start}");
             if (Environment.GetEnvironmentVariable("MYLINK_VIDEO_CHECK") == "1")
                 await MeasureVideo(remote, right);
+            if (Environment.GetEnvironmentVariable("MYLINK_H264_CHECK") == "1")
+                await MeasureStream(remote, right);
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;
             a.DropLocalRoute();

@@ -26,10 +26,13 @@ export function watchDevices(
   lost: () => void,
   expired: () => void,
   measure = false,
+  eventInstance?: string,
 ) {
   let socket: WebSocket | undefined
   let heartbeat: number | undefined
   let retry: number | undefined
+  let events: AbortController | undefined
+  let revision = -1
   let stopped = false,
     delay = 1000,
     lastReply = 0
@@ -37,6 +40,44 @@ export function watchDevices(
     if (stopped) return
     const ws = new WebSocket(new URL("/api/live", location.href).href.replace(/^http/, "ws"))
     socket = ws
+    let hasPeers = false
+    const active = () => !stopped && socket === ws && ws.readyState === WebSocket.OPEN
+    function apply(devices: Device[], viaHttp = false) {
+      if (!active() || !devices.length) return
+      const next = devices[0].nameRevision ?? 0
+      if (next < revision || (viaHttp && next === revision)) return
+      revision = next
+      update(devices)
+      hasPeers = devices.filter((d) => d.online).length > 1
+      if (eventInstance && hasPeers && !events) {
+        events = new AbortController()
+        void follow(events)
+      }
+    }
+    async function follow(controller: AbortController) {
+      while (active() && hasPeers && !controller.signal.aborted) {
+        try {
+          const response = await fetch("/api/name-events", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ instance: eventInstance, after: revision }),
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35000)]),
+          })
+          if (!active()) break
+          if (response.status === 401) return expired()
+          if (!response.ok) throw new ApiError("同步連線中斷", response.status)
+          apply(await response.json(), true)
+        } catch (e) {
+          if (!active()) break
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, e instanceof ApiError && e.status === 429 ? 5000 : 800),
+          )
+        }
+      }
+      if (events === controller) events = undefined
+    }
     let ticks = 0
     async function sample() {
       const start = performance.now()
@@ -65,9 +106,11 @@ export function watchDevices(
       lastReply = Date.now()
       if (e.data === "pong") return
       delay = 1000
-      update(JSON.parse(e.data))
+      apply(JSON.parse(e.data))
     }
     ws.onclose = async (e) => {
+      events?.abort()
+      events = undefined
       window.clearInterval(heartbeat)
       if (stopped) return
       lost()
@@ -84,6 +127,7 @@ export function watchDevices(
   listen()
   return () => {
     stopped = true
+    events?.abort()
     window.clearInterval(heartbeat)
     window.clearTimeout(retry)
     socket?.close(1000)

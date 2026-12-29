@@ -133,6 +133,7 @@ export default {
 
 export class Registry extends DurableObject<Env> {
   private sql = this.ctx.storage.sql
+  private nameListeners = new Map<string, Set<() => void>>()
   private mail = new MailLogin(this.sql, this.env)
   private invites = new Invitations(this.ctx.storage, (id) =>
     this.ctx.getWebSockets("d:" + id).some((ws) => ws.readyState === WebSocket.OPEN),
@@ -152,6 +153,9 @@ export class Registry extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS pairs (
         space TEXT PRIMARY KEY REFERENCES spaces(id), code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS name_revisions (
+        space TEXT PRIMARY KEY REFERENCES spaces(id), revision INTEGER NOT NULL
+      );
     `)
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))
   }
@@ -169,6 +173,7 @@ export class Registry extends DurableObject<Env> {
           emailLogin: mailEnabled(this.env),
           quality: 1,
           liveRename: true,
+          nameEvents: true,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -234,6 +239,8 @@ export class Registry extends DurableObject<Env> {
           })
         case "me":
           return json(this.snapshot(me))
+        case "name-events":
+          return await this.nameEvents(me, hash, body, request.signal)
         case "live":
           return this.open(me, hash)
         case "logout": {
@@ -247,7 +254,7 @@ export class Registry extends DurableObject<Env> {
         }
         case "rename": {
           this.sql.exec("UPDATE devices SET name=? WHERE id=?", label(body.name), me.id)
-          this.publish(me.space)
+          this.namesChanged(me.space)
           return json(this.snapshot(me))
         }
         case "pair": {
@@ -286,7 +293,7 @@ export class Registry extends DurableObject<Env> {
           this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
           this.mail.clear()
           this.disconnect(body.id)
-          this.publish(me.space)
+          this.namesChanged(me.space)
           return json(this.snapshot(me))
         }
         default:
@@ -390,7 +397,7 @@ export class Registry extends DurableObject<Env> {
       return { id, space, owner, expires }
     })
     this.disconnect(me.id)
-    this.publish(me.space)
+    this.namesChanged(me.space)
     const res = json({ ...this.snapshot(me), loginKey: action === "create" ? key : undefined })
     setCookie(res, request, "session", session, 7)
     setCookie(res, request, "browser", browser, 365)
@@ -402,8 +409,76 @@ export class Registry extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("d:" + id)) ws.close(4001, "signed out")
   }
 
+  private revision(space: string) {
+    return (
+      this.sql
+        .exec<{ revision: number }>("SELECT revision FROM name_revisions WHERE space=?", space)
+        .toArray()[0]?.revision ?? 0
+    )
+  }
+
+  private namesChanged(space: string) {
+    this.sql.exec(
+      "INSERT INTO name_revisions VALUES(?,1) ON CONFLICT(space) DO UPDATE SET revision=revision+1",
+      space,
+    )
+    // Wake each subscribed HTTP request independently of the WebSocket broadcast.
+    for (const wake of this.nameListeners.get(space) ?? []) wake()
+    this.publish(space)
+  }
+
+  private async nameEvents(me: User, hash: string, body: Input, signal: AbortSignal) {
+    if (
+      !this.env.PERSONAL_INSTANCE ||
+      body.instance !== this.env.PERSONAL_INSTANCE ||
+      typeof body.after !== "number" ||
+      !Number.isSafeInteger(body.after) ||
+      body.after < 0
+    )
+      return fail("無法核對裝置清單版本。", 400)
+    // The revision check and subscription are synchronous, so even a change
+    // between two subscriptions (or a Worker restart) is delivered immediately.
+    if (this.revision(me.space) === body.after) {
+      const listeners = this.nameListeners.get(me.space) ?? new Set<() => void>()
+      if (listeners.size >= 64) return fail("同步連線過多。", 429)
+      this.nameListeners.set(me.space, listeners)
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer)
+          signal.removeEventListener("abort", wake)
+          listeners.delete(wake)
+          if (!listeners.size) this.nameListeners.delete(me.space)
+          resolve()
+        }
+        const timer = setTimeout(wake, 25000)
+        listeners.add(wake)
+        signal.addEventListener("abort", wake, { once: true })
+        if (signal.aborted) wake()
+      })
+    }
+    // A member may have been removed, signed out or replaced while waiting.
+    if (
+      !this.sql
+        .exec(
+          "SELECT 1 FROM devices WHERE id=? AND space=? AND session=? AND expires>?",
+          me.id,
+          me.space,
+          hash,
+          Date.now(),
+        )
+        .toArray().length
+    )
+      return fail("登入已失效，請重新登入。", 401)
+    return json(this.revision(me.space) === body.after ? [] : this.snapshot(me).devices)
+  }
+
   private snapshot(me: User): Session {
-    const space = this.sql.exec<{ name: string }>("SELECT name FROM spaces WHERE id=?", me.space).one()
+    const space = this.sql
+      .exec<{ name: string; revision: number }>(
+        "SELECT name,COALESCE(revision,0) AS revision FROM spaces LEFT JOIN name_revisions ON space=id WHERE id=?",
+        me.space,
+      )
+      .one()
     const peers = this.ctx.getWebSockets("s:" + me.space).filter((w) => w.readyState === WebSocket.OPEN)
     const online = new Map(
       peers.map((w) => {
@@ -425,6 +500,7 @@ export class Registry extends DurableObject<Env> {
         const link = online.get(row.id)
         return {
           ...row,
+          nameRevision: space.revision,
           owner: Boolean(row.owner),
           online: !!link,
           kbps: link?.measured && Date.now() - link.measured < 420_000 ? link.kbps : undefined,
@@ -484,7 +560,7 @@ export class Registry extends DurableObject<Env> {
         Date.now(),
       )
       if (!result.rowsWritten) return ws.close(4001, "signed out")
-      this.publish(link.space)
+      this.namesChanged(link.space)
       return
     }
     if (typeof message === "string" && /^speed:[0-9]{1,6}$/.test(message)) {

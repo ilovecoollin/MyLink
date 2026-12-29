@@ -4,7 +4,8 @@ import { promisify } from "node:util"
 
 test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重用", async ({ page, browser, request, baseURL }) => {
   const headers = { Origin: baseURL! }
-  const { instance, emailLogin, quality } = await (await request.get("/api/config")).json()
+  const { instance, emailLogin, quality, nameEvents } = await (await request.get("/api/config")).json()
+  expect(nameEvents).toBe(true)
   expect(emailLogin).toBe(true)
   expect(quality).toBe(1)
   const post = (op: string, data: object) =>
@@ -82,6 +83,28 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
       expect(await desktop).toContain("PASS Windows email login and sync")
       await expect(page.locator("article")).toHaveCount(3)
     }
+    const member = await (await page.request.get("/api/me")).json()
+    const events = (after: number) =>
+      page.request.post("/api/name-events", { headers, data: { instance, after }, timeout: 3000 })
+    const after = member.devices[0].nameRevision
+    expect(
+      (await inbox.request.post("/api/name-events", { headers, data: { instance, after } })).status(),
+    ).toBe(401)
+    expect(
+      (await page.request.post("/api/name-events", { headers, data: { instance: "wrong", after } })).status(),
+    ).toBe(400)
+    const watching = events(after)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect((await request.post("/api/rename", { headers, data: { name: "新辦公室" } })).ok()).toBeTruthy()
+    const changed = await (await watching).json()
+    expect(changed[0].nameRevision).toBeGreaterThan(after)
+    expect(changed[0].name).toBe("新辦公室")
+    await expect(page.locator("article").filter({ hasText: "新辦公室" })).toBeVisible({ timeout: 3000 })
+    expect(await (await events(after)).json()).toEqual(changed)
+    const pending = events(changed[0].nameRevision)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect((await request.post("/api/remove", { headers, data: { id: member.current } })).ok()).toBeTruthy()
+    expect((await pending).status()).toBe(401)
   } finally {
     await inbox.close()
   }

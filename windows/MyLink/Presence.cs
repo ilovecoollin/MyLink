@@ -13,16 +13,19 @@ internal sealed partial class PersonalService
 {
     private static readonly HttpMessageInvoker WebSocketTransport = new(NewHandler());
 
-    private bool supportsSpeed, supportsLiveRename;
+    private bool supportsSpeed, supportsLiveRename, supportsNameEvents;
     private readonly ConcurrentDictionary<Profile, LiveConnection> connections = new();
 
-    private sealed class LiveConnection(ClientWebSocket socket, Guid instance, Guid current)
+    private sealed class LiveConnection(ClientWebSocket socket, Guid instance, Guid current, Action<Device[]> update)
     {
         // ClientWebSocket permits only one send at a time. Never hold this lock
         // during a speed download or while waiting for a directory broadcast.
         private readonly SemaphoreSlim writes = new(1);
         private TaskCompletionSource<bool>? confirmation;
         private string? requested;
+        private readonly SemaphoreSlim onlinePeers = new(0, 1);
+        private bool hasPeer;
+        private long revision = -1;
 
         public async Task Send(string text, CancellationToken ct)
         {
@@ -36,7 +39,7 @@ internal sealed partial class PersonalService
             if (socket.State != WebSocketState.Open || confirmation != null) return false;
             requested = name;
             confirmation = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1400));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(700));
             try
             {
                 await Send($"rename:{instance:D}:{name}", timeout.Token);
@@ -49,10 +52,59 @@ internal sealed partial class PersonalService
             finally { confirmation = null; requested = null; }
         }
 
-        public void Received(Device[] devices)
+        public void Received(Device[] devices, bool fromHttp = false)
         {
+            if (devices.Length == 0 && fromHttp) return;
+            var next = devices.FirstOrDefault()?.NameRevision ?? throw new JsonException();
+            if (next < revision || (fromHttp && next == revision)) return;
+            if (!devices.Any(d => d.Id == current)) throw new JsonException();
+            foreach (var device in devices)
+            {
+                Label(device.Name);
+                if (device.NameRevision != next) throw new JsonException();
+            }
+            revision = next;
+            hasPeer = devices.Any(d => d.Id != current && d.Online);
+            if (hasPeer && onlinePeers.CurrentCount == 0) onlinePeers.Release();
+            update(devices);
             if (confirmation != null && devices.Any(d => d.Id == current && d.Name == requested))
                 confirmation.TrySetResult(true);
+        }
+
+        // Keep one independent HTTPS subscription while another computer is
+        // online. Re-subscribe with the last applied revision, including after
+        // timeouts. A stalled WebSocket or a delayed old frame cannot lose a rename.
+        public async Task FollowNames(PersonalService service, Profile profile, CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    if (!hasPeer)
+                    {
+                        await onlinePeers.WaitAsync(ct);
+                        continue;
+                    }
+                    try
+                    {
+                        var list = await service.Authorized<Device[]>(profile, "name-events",
+                            new { instance, after = revision }, ct);
+                        if (!ct.IsCancellationRequested) Received(list, true);
+                    }
+                    catch (ClientError ex) when (ex.Status == 401)
+                    {
+                        socket.Abort();
+                        return;
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException
+                        or ClientError or JsonException)
+                    {
+                        // The WebSocket remains active even if a proxy rejects long requests.
+                        await Task.Delay(ex is ClientError { Status: 429 } ? 5000 : 800, ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
 
         public void Disconnected() => confirmation?.TrySetResult(false);
@@ -139,10 +191,11 @@ internal sealed partial class PersonalService
                     await socket.ConnectAsync(uri.Uri, WebSocketTransport, timeout.Token);
                 }
                 using var stream = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var connection = new LiveConnection(socket, profile.Instance, state.Current);
+                var connection = new LiveConnection(socket, profile.Instance, state.Current, update);
                 if (supportsLiveRename) connections[profile] = connection;
                 var heartbeat = KeepAlive(socket, connection, profile, false, stream.Token);
                 var speed = supportsSpeed ? KeepAlive(socket, connection, profile, true, stream.Token) : Task.CompletedTask;
+                var names = supportsNameEvents ? connection.FollowNames(this, profile, stream.Token) : Task.CompletedTask;
                 try
                 {
                     while (!ct.IsCancellationRequested)
@@ -150,9 +203,7 @@ internal sealed partial class PersonalService
                         var data = await Receive(socket, ct);
                         if (data.AsSpan().SequenceEqual("pong"u8)) continue;
                         var devices = JsonSerializer.Deserialize<Device[]>(data, JsonSerializerOptions.Web) ?? throw new JsonException();
-                        foreach (var device in devices) Label(device.Name);
-                        connection.Received(devices);
-                        if (!ct.IsCancellationRequested) update(devices);
+                        if (!ct.IsCancellationRequested) connection.Received(devices);
                         seconds = 1;
                     }
                 }
@@ -161,7 +212,7 @@ internal sealed partial class PersonalService
                     connections.TryRemove(new KeyValuePair<Profile, LiveConnection>(profile, connection));
                     connection.Disconnected();
                     stream.Cancel();
-                    await Task.WhenAll(heartbeat, speed);
+                    await Task.WhenAll(heartbeat, speed, names);
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or WebSocketException or IOException

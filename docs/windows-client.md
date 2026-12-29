@@ -1,4 +1,4 @@
-# MyLink Personal v0.1.6 Windows 使用指南
+# MyLink Personal v0.1.7 Windows 使用指南
 
 ## 同事協作
 
@@ -8,7 +8,7 @@ Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電
 
 ## 安裝 MyLink Personal
 
-1. 開啟 `MyLink-Setup-0.1.6-win-x64.exe`，安裝位置為目前使用者的 `%LOCALAPPDATA%\Programs\MyLink Personal`。測試版尚未加上發行者數位簽章，請依機構規定核對來源。
+1. 開啟 `MyLink-Setup-0.1.7-win-x64.exe`，安裝位置為目前使用者的 `%LOCALAPPDATA%\Programs\MyLink Personal`。測試版尚未加上發行者數位簽章，請依機構規定核對來源。
 2. **第一台或管理服務的電腦**保留「Cloudflare 部署精靈」。完成時可直接啟動 MyLink 與精靈。請先在瀏覽器選「只做本機演練」，再按照[部署指南](personal-setup.md)操作。完整安裝已包含執行環境。
 3. **已有服務網址的電腦**取消勾選「Cloudflare 部署精靈」。啟動後填入個人網址，或按「我收到同事邀請」。
 
@@ -52,7 +52,7 @@ v0.1.4 及更早版本請先手動安裝新版。從 v0.1.5 起，啟動和每 1
 
 - 按最小化（－）後，MyLink 會離開工作列並留在通知區，繼續同步。點一下通知區的 MyLink 圖示或雙擊桌面捷徑可還原視窗。若沒看到圖示，請展開時鐘旁的隱藏圖示。
 - 按右上角 × 或在通知區圖示按右鍵選「結束 MyLink」會離線。MyLink 不會隨 Windows 開機啟動。網路暫時中斷會自動重試，電腦異常斷線時，對端可能要等一段時間才會看到離線。
-- 改名時，在標有「本機」的卡片按「重新命名」，輸入名稱後按「儲存」。這只修改 MyLink 內的顯示名稱。兩端都在「即時同步」且雲端已更新時，目標是在 3 秒內看到新名稱。若正在重連或雲端仍是舊版，可能較久。
+- 改名時，在標有「本機」的卡片按「重新命名」，輸入名稱後按「儲存」。這只修改 MyLink 內的顯示名稱。兩端都在「即時同步」且雲端已更新時，目標是在 3 秒內看到新名稱。請將各台電腦和個人雲端都更新至 v0.1.7。若正在重連或網路壅塞，可能較久。
 - 管理者另可重新產生或取消配對碼，也可移除其他裝置。移除會結束該裝置的登入。已知的管理者金鑰仍能再次登入。
 - 登入最長七天。重新開啟程式時會先檢查已記住的服務。登出會撤銷登入並保留本機裝置識別，下次可以重新透過信箱確認。使用共用電腦時請先登出。若複製金鑰，請注意剪貼簿歷程與同步。
 - 「更換個人網址」會中斷原本的即時連線。登入新服務前可按「返回設定」再按「返回原服務」。登入新服務且設定儲存成功後，程式才嘗試登出原服務。若原服務無法連線，請從原管理者清單移除舊裝置。
@@ -61,6 +61,8 @@ v0.1.4 及更早版本請先手動安裝新版。從 v0.1.5 起，啟動和每 1
 ## 本機資料與通訊
 
 設定存放在 `%LOCALAPPDATA%\MyLink\Client\personal.dat`。內容為網址、服務識別碼、裝置識別與有效的登入工作階段，使用 [Windows DPAPI 的 CurrentUser 範圍](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dataprotectionscope?view=windowsdesktop-10.0)保護。請勿將此檔案複製給別人。Windows 版不在此檔案記錄管理者登入金鑰、啟用碼或配對碼。同一 Windows 帳戶內執行的其他程式仍有機會讀取這份設定。
+
+兩台以上裝置在線時，除了 WebSocket 廣播，程式也會透過 HTTPS 等待改名通知。伺服器收到改名便立即回覆，閒置 25 秒才會結束等待並由程式續接。程式會核對清單版本，忽略遲到的舊名稱。
 
 裝置資料透過核對過的個人服務傳送。軟體更新另會連線至 GitHub，無須提供 MyLink 帳號或裝置資料，未開放入站連接埠。第一次檢查使用不含登入資料的公開查詢。原生版不載入服務提供的網頁程式。HTTP 與 WebSocket 皆禁用自動重新導向，避免自訂 Cookie 隨請求被帶往其他目的地。實作參考 [.NET HTTP 重新導向設定](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.socketshttphandler.allowautoredirect?view=net-10.0)及 [ClientWebSocket.ConnectAsync](https://learn.microsoft.com/en-us/dotnet/api/system.net.websockets.clientwebsocket.connectasync?view=net-10.0)。
 

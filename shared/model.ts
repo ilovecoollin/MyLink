@@ -1,6 +1,7 @@
 export interface Device {
   id: string
   name: string
+  nameRevision?: number
   kind: "desktop" | "laptop"
   lastSeen: number
   online: boolean

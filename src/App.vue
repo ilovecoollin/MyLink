@@ -45,6 +45,7 @@ const config = ref<{
   instance?: string
   emailLogin?: boolean
   quality?: number
+  nameEvents?: boolean
   collaboration?: number
 }>()
 const personal = computed(() => config.value?.product === "mylink-personal")
@@ -132,6 +133,7 @@ function enter(data: Login) {
     },
     () => reset("登入已結束，請重新登入或配對。"),
     config.value?.quality === 1,
+    config.value?.nameEvents ? config.value.instance : undefined,
   )
   if (loginKey) {
     ownerKey.value = loginKey
@@ -222,8 +224,17 @@ function confirmAction() {
       return
     }
     if (action.value === "pair") await api("cancel-pair", {})
-    if (action.value === "rename") session.value = await api<Session>("rename", { name: editName.value })
-    if (action.value === "remove") session.value = await api<Session>("remove", { id: selection.value?.id })
+    if (action.value === "rename" || action.value === "remove") {
+      const result =
+        action.value === "rename"
+          ? await api<Session>("rename", { name: editName.value })
+          : await api<Session>("remove", { id: selection.value?.id })
+      if (
+        session.value &&
+        (result.devices[0]?.nameRevision ?? 0) >= (session.value.devices[0]?.nameRevision ?? 0)
+      )
+        session.value = result
+    }
     closeModal()
   })
 }

@@ -6,6 +6,79 @@ import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { WebSocketServer } from "ws"
 
+test("接收端漏收 WebSocket 改名廣播時能立即補上，舊封包不會覆蓋新名稱", async () => {
+  const instance = randomUUID()
+  const current = randomUUID()
+  const other = randomUUID()
+  const list = (nameRevision: number) => [
+    { id: current, name: "Home", online: true, owner: true, kind: "desktop", lastSeen: 0, nameRevision },
+    {
+      id: other,
+      name: nameRevision === 1 ? "Office" : "New Office",
+      online: true,
+      owner: false,
+      kind: "desktop",
+      lastSeen: 0,
+      nameRevision,
+    },
+  ]
+  const requests: number[] = []
+  let replay: (() => void) | undefined
+  const ws = new WebSocketServer({ noServer: true })
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/api/config")
+      return res.end(
+        JSON.stringify({
+          product: "mylink-personal",
+          protocol: 1,
+          instance,
+          registration: false,
+          nameEvents: true,
+        }),
+      )
+    if (req.url === "/api/name-events") {
+      const parts = []
+      for await (const part of req) parts.push(part)
+      const body = JSON.parse(Buffer.concat(parts).toString())
+      if (!req.headers.cookie || body.instance !== instance) return res.writeHead(403).end()
+      requests.push(body.after)
+      if (requests.length === 1) setTimeout(() => res.end(JSON.stringify(list(2))), 250)
+      else if (requests.length === 2) replay?.()
+      return
+    }
+    res.end(JSON.stringify({ workspace: "test", current, owner: true, devices: list(1) }))
+  })
+  server.on("upgrade", (req, socket, head) => {
+    ws.handleUpgrade(req, socket, head, (client) => {
+      replay = () => client.send(JSON.stringify(list(1)))
+      replay()
+      client.on("message", () => client.send("pong"))
+    })
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  try {
+    const address = server.address()
+    if (!address || typeof address === "string") throw Error("Missing mock address")
+    const { stdout } = await promisify(execFile)(
+      "dotnet",
+      [
+        "windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll",
+        "--receiver",
+        String(address.port),
+      ],
+      { timeout: 15000, windowsHide: true },
+    )
+    console.log(stdout)
+    expect(requests).toEqual([1, 2])
+  } finally {
+    for (const client of ws.clients) client.terminate()
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("Windows 改名使用即時連線，漏收確認時改走 HTTP，拒絕時還原", async () => {
   const instance = randomUUID()
   const current = randomUUID()

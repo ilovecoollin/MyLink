@@ -26,7 +26,7 @@
 1. 從 Windows 版開啟「Cloudflare 部署精靈」，登入原 Cloudflare 帳號並讀取子網域。輸入原 Worker 名稱，選「檢查既有服務更新」。
 2. 對照原服務網址及部署者信箱。精靈會從帳號的 [Worker 設定](https://developers.cloudflare.com/api/workers/legacy/scripts/script-and-version-settings/methods/get/)核對變數、Registry 資料庫綁定及原網站回報。未啟用、缺少可核對的資料庫識別碼、有其他自訂綁定或識別碼不符時會停止。請勿為了解除錯誤刪除舊服務。
 3. 確認後才勾選並按「確認更新」。這會替換既有網站和 Worker 程式。精靈會在上傳前再次核對服務與資料庫，使用 Wrangler 的 [`--keep-vars`](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deploy) 沿用原變數，不發新啟用碼。更新期間不要在其他地方同時部署。
-4. 驗證成功後重新開啟網站，確認原裝置清單和「同事協作」入口。若 Windows 版仍為舊版，請更新為 v0.1.6 或以後的版本，讓電腦改名時能使用即時連線。更新軟體和更新個人雲端是分開的操作。
+4. 驗證成功後重新開啟網站，確認原裝置清單和「同事協作」入口。若 Windows 版仍為舊版，請更新為 v0.1.7 或以後的版本，讓所有在線電腦都能接收兩種改名通知。更新軟體和更新個人雲端是分開的操作。
 
 ## 3. 確認部署及啟用
 

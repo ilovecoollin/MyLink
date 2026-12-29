@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false);
-internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false, bool NameEvents = false);
+internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null, long NameRevision = 0);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
 internal enum Entry { Join, Login, Create, Email }
@@ -18,6 +18,11 @@ internal sealed partial class PersonalService(Uri origin)
     private static readonly HttpClient Http = new(NewHandler())
     {
         Timeout = TimeSpan.FromSeconds(12),
+        MaxResponseContentBufferSize = 256 * 1024
+    };
+    private static readonly HttpClient EventsHttp = new(NewHandler())
+    {
+        Timeout = TimeSpan.FromSeconds(35),
         MaxResponseContentBufferSize = 256 * 1024
     };
 
@@ -41,7 +46,7 @@ internal sealed partial class PersonalService(Uri origin)
         request.Headers.CacheControl = new() { NoStore = true, NoCache = true };
         if (cookie != null) request.Headers.Add("Cookie", cookie);
         if (data != null) request.Content = JsonContent.Create(data);
-        var response = await Http.SendAsync(request, ct);
+        var response = await (action == "name-events" ? EventsHttp : Http).SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.OK &&
             response.Content.Headers.ContentType?.MediaType == "application/json") return response;
         int status = (int)response.StatusCode;
@@ -88,6 +93,7 @@ internal sealed partial class PersonalService(Uri origin)
             throw new ClientError("這個網址的服務已更換，未傳送登入資料。請向部署者確認後重新設定。");
         supportsSpeed = info.Quality == 1;
         supportsLiveRename = info.LiveRename;
+        supportsNameEvents = info.NameEvents;
         return info;
     }
 

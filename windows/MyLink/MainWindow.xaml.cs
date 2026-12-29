@@ -379,6 +379,7 @@ public partial class MainWindow : Window
     private void RenderRows(Device[] devices)
     {
         if (directory == null) return;
+        if (devices.FirstOrDefault()?.NameRevision < directory.Devices.FirstOrDefault()?.NameRevision) return;
         if ((pairing != null || Message.Text == PairExpired) &&
             devices.Any(d => directory.Devices.All(old => old.Id != d.Id)))
         {

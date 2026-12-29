@@ -23,20 +23,20 @@ internal sealed class GraphicsCapture : IDisposable
     private GraphicsCaptureSession session = null!;
     private volatile bool closed;
 
-    public static GraphicsCapture Open(Rectangle area, nint window = 0)
+    public static GraphicsCapture Open(Rectangle area, nint window = 0, nint monitor = 0)
     {
         if (!GraphicsCaptureSession.IsSupported()) throw new NotSupportedException();
         var capture = new GraphicsCapture();
-        try { capture.Start(area, window); return capture; }
+        try { capture.Start(area, window, monitor); return capture; }
         catch { capture.Dispose(); throw; }
     }
 
-    private void Start(Rectangle area, nint window)
+    private void Start(Rectangle area, nint window, nint monitor)
     {
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
         var iid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
         var handle = window != 0 ? factory.CreateForWindow(window, ref iid) :
-            factory.CreateForMonitor(MonitorFromPoint(area.Location, 0), ref iid);
+            factory.CreateForMonitor(monitor != 0 ? monitor : MonitorFromPoint(area.Location, 0), ref iid);
         try { item = GraphicsCaptureItem.FromAbi(handle); }
         finally { Marshal.Release(handle); }
         if (item.Size.Width != area.Width || item.Size.Height != area.Height) throw new NotSupportedException();

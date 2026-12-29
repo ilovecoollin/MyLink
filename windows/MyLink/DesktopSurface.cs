@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
-using System.Windows.Forms;
 
 namespace MyLink;
 
@@ -88,10 +87,13 @@ internal enum CaptureMode : byte { WGC, DXGI, GDI }
 internal interface IDesktopSurface
 {
     bool Available { get; }
+    bool OutputReady { get; }
+    DesktopOutput? CapturedOutput { get; }
+    void DisplayLost() => Release();
     bool ProtectedContent => false;
     VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
-    byte[] Capture(bool direct, CaptureMode mode);
+    byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false);
     bool Apply(DesktopInput input);
     bool Release();
 }
@@ -105,8 +107,11 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     private PlayerCapture? player;
     private CaptureMode requested;
     private bool graphicsFailed;
-    private string? sourceName;
-    private Rectangle sourceBounds;
+    private DesktopOutput? source;
+    private volatile DesktopOutput? captured;
+    public DesktopOutput? CapturedOutput => captured;
+    public bool OutputReady => output() is { Disconnected: false };
+    private bool sourceVirtual;
     public CaptureMode ActiveMode { get; private set; }
     public bool ProtectedContent => duplication?.ProtectedContent ?? false;
     public VideoStatus Video => player?.Status ?? VideoStatus.Normal;
@@ -114,8 +119,14 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     private readonly HashSet<short> keys = [], buttons = [];
     internal delegate uint Insert(uint count, ref Input first, int size);
     private readonly Insert insert;
-    public WindowsSurface() : this(SendInput) { }
-    internal WindowsSurface(Insert insert) => this.insert = insert;
+    private readonly Func<DesktopOutput?> output;
+    public WindowsSurface() : this(SendInput, DesktopOutput.Read) { }
+    internal WindowsSurface(Insert insert, Func<DesktopOutput?> output, DesktopOutput? initialFrame = null)
+    {
+        this.insert = insert;
+        this.output = output;
+        captured = initialFrame;
+    }
     private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
     public bool Available
     {
@@ -145,27 +156,57 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 
     public void Dispose() => CloseSource();
 
-    public byte[] Capture(bool direct, CaptureMode mode)
+    public void DisplayLost()
+    {
+        Release();
+        // Reopen on the capture thread even if Windows recycled the handle.
+        captured = null;
+    }
+
+    private byte[] DropSource()
+    {
+        captured = null;
+        CloseSource();
+        source = null;
+        return [];
+    }
+
+    public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false)
     {
         if (!Available) throw new InvalidOperationException();
-        var screen = Screen.PrimaryScreen ?? throw new InvalidOperationException();
-        var area = screen.Bounds;
-        bool changed = screen.DeviceName != sourceName || area != sourceBounds;
+        var screen = output();
+        if (screen is not { Disconnected: false }) return DropSource();
+        bool changed = captured == null || screen != source || virtualDisplay != sourceVirtual;
         // Only the capture worker switches and disposes sources, never the UI thread.
         if (mode != requested || changed)
         {
             CloseSource();
             requested = mode;
-            sourceName = screen.DeviceName;
-            sourceBounds = area;
+            source = screen;
+            sourceVirtual = virtualDisplay;
             graphicsFailed = false;
             retryAt = 0;
         }
+        byte[] bytes;
+        try { bytes = CaptureOutput(screen, direct, mode); }
+        catch (System.ComponentModel.Win32Exception) when (output() != screen)
+        {
+            // CopyFromScreen lost its source while Windows changed displays.
+            return DropSource();
+        }
+        if (output() != screen) return DropSource();
+        if (bytes.Length > 0) captured = screen;
+        return bytes;
+    }
+
+    private byte[] CaptureOutput(DesktopOutput screen, bool direct, CaptureMode mode)
+    {
+        var area = screen.Area;
         if (mode == CaptureMode.WGC && !graphicsFailed)
         {
             try
             {
-                graphics ??= GraphicsCapture.Open(area);
+                graphics ??= GraphicsCapture.Open(area, monitor: screen.Monitor);
                 ActiveMode = CaptureMode.WGC;
                 return graphics.Read(area, direct, player ??= new PlayerCapture());
             }
@@ -177,11 +218,11 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
                 graphicsFailed = true;
             }
         }
-        if (mode != CaptureMode.GDI && Environment.TickCount64 >= retryAt)
+        if (TryDuplication(mode, sourceVirtual) && Environment.TickCount64 >= retryAt)
         {
             try
             {
-                duplication ??= DesktopDuplication.Open(area);
+                duplication ??= DesktopDuplication.Open(area, screen.Monitor);
                 ActiveMode = CaptureMode.DXGI;
                 return duplication.Read(area, direct);
             }
@@ -198,6 +239,11 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
         return Encode(full, direct, true);
     }
+
+    // A headless indirect display may expose a DXGI output that never
+    // presents subsequent frames. Keep WGC first and manual DXGI available.
+    internal static bool TryDuplication(CaptureMode mode, bool virtualDisplay) =>
+        mode == CaptureMode.DXGI || (mode == CaptureMode.WGC && !virtualDisplay);
 
     internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false,
         PlayerPatch? patch = null)
@@ -271,13 +317,20 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     {
         if (!Available) throw new InvalidOperationException();
         var (action, x, y, value, _) = input;
+        if (action == DesktopAction.Release) return Release();
+        var screen = output();
+        if (screen is not { Disconnected: false } || captured != screen)
+        {
+            // Never replay input on a different screen after hot-plug.
+            Release();
+            return false;
+        }
         if (action == DesktopAction.Text)
         {
             // Send only committed UTF-16 units. No clipboard changes or IME replay.
             var batch = UnicodeKeys(input.Text!);
             return insert((uint)batch.Length, ref batch[0], Marshal.SizeOf<Input>()) == batch.Length;
         }
-        if (action == DesktopAction.Release) return Release();
         if (action is DesktopAction.KeyDown or DesktopAction.KeyUp)
         {
             bool up = action == DesktopAction.KeyUp;
@@ -297,7 +350,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         };
         // A movement sample may have been coalesced. Position first, then
         // deliver the button or wheel transition in the same ordered batch.
-        var position = new Input { Mouse = new MouseInput { X = x, Y = y, Flags = 0x8001u } };
+        var point = screen.Map(x, y);
+        var position = new Input { Mouse = new MouseInput { X = point.X, Y = point.Y, Flags = 0xC001u } };
         if (action == DesktopAction.Move) return Send(position);
         Span<Input> batchMouse = stackalloc Input[2];
         batchMouse[0] = position;

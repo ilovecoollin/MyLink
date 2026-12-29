@@ -74,7 +74,7 @@ internal sealed class DesktopWindow : Window
             InputStatus.Mouse => "被控端已接收滑鼠操作",
             InputStatus.Keyboard => "被控端已接收鍵盤操作",
             InputStatus.Reset => "已重設，請再點選遠端畫面",
-            InputStatus.Failed => "被控端無法套用輸入，請在對方電腦切回一般視窗",
+            InputStatus.Failed => "被控端無法套用輸入，請確認螢幕已就緒並切回一般視窗",
             _ => "鍵鼠已就緒"
         };
         inputState.ToolTip = inputState.Text;

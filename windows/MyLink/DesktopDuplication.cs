@@ -17,7 +17,7 @@ internal sealed class DesktopDuplication : IDisposable
     private bool cursor = true;
     internal bool ProtectedContent { get; private set; }
 
-    public static DesktopDuplication Open(Rectangle area)
+    public static DesktopDuplication Open(Rectangle area, nint handle = 0)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         for (uint i = 0; factory.EnumAdapters1(i, out var adapter).Success; i++)
@@ -28,7 +28,8 @@ internal sealed class DesktopDuplication : IDisposable
             {
                 var desc = output.Description;
                 var bounds = desc.DesktopCoordinates;
-                if (!desc.AttachedToDesktop || bounds.Left != area.Left || bounds.Top != area.Top ||
+                if (!desc.AttachedToDesktop || (handle != 0 && desc.Monitor != handle) ||
+                    bounds.Left != area.Left || bounds.Top != area.Top ||
                     bounds.Right != area.Right || bounds.Bottom != area.Bottom ||
                     desc.Rotation != ModeRotation.Identity) continue;
                 using var monitor = output.QueryInterface<IDXGIOutput1>();

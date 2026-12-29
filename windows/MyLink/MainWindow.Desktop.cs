@@ -22,6 +22,8 @@ public partial class MainWindow
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
         public long Activity = Environment.TickCount64;
         public bool Ready, Processing, Presented;
+        public bool WaitingForDisplay;
+        public DesktopOutput? PresentedOutput;
         public int Writes;
         public byte[]? Previous;
         public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Unchanged, Protected;
@@ -569,7 +571,9 @@ public partial class MainWindow
         if (input.Action != DesktopAction.Frame)
         {
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
-            bool accepted = current.Surface!.Apply(input);
+            var surface = current.Surface!;
+            bool accepted = input.Action == DesktopAction.Release ? surface.Apply(input) :
+                !current.WaitingForDisplay && current.PresentedOutput == surface.CapturedOutput && surface.Apply(input);
             if (current.Diagnostics)
             {
                 // Send only the result and device class, never a key or position.
@@ -618,22 +622,41 @@ public partial class MainWindow
         if (!current.Processing) _ = RenderFrames(current);
     }
 
+    private static void PauseDisplay(Call current)
+    {
+        if (current.WaitingForDisplay) return;
+        current.WaitingForDisplay = true;
+        current.Surface!.DisplayLost();
+        current.Previous = null;
+    }
+
+    private async Task<bool> WaitForDisplay(Call current)
+    {
+        var surface = current.Surface!;
+        // A virtual output can take longer than four seconds to replace WinDisc.
+        // Don't acknowledge input, capture the disconnected screen or reuse
+        // a previous image while Windows is switching displays.
+        bool Ready() => surface.OutputReady && (current.Presented || display == null ||
+            display.Active || display.Failed || MonitorState.Read() is { Physical: true } or { PrimaryVirtual: true });
+        if (Ready()) return true;
+        PauseDisplay(current);
+        long until = Environment.TickCount64 + 8500;
+        do
+        {
+            await Task.Delay(100);
+            if (call != current) return false;
+            if (!CanShare(current)) { EndDesktop(); return false; }
+            if (Ready()) return true;
+        } while (Environment.TickCount64 < until);
+        EndDesktop(message: "尚未偵測到可用的主螢幕，請確認虛擬顯示器狀態後再連線。");
+        return false;
+    }
+
     private async Task RenderFrames(Call current)
     {
         current.Processing = true;
         try
         {
-            if (!current.Presented && display is { } link && MonitorState.Read() is { Physical: false, Virtual: false })
-            {
-                // Allow the first real output to appear before opening WGC on a phantom desktop.
-                for (int i = 0; i < 40 && call == current && !link.Active && !link.Failed; ++i)
-                {
-                    await Task.Delay(100);
-                    if (call != current) return;
-                    if (!CanShare(current)) { EndDesktop(); return; }
-                    if (MonitorState.Read().Physical) break;
-                }
-            }
             Task previousWrite = Task.CompletedTask;
             while (call == current && current.Credits > 0)
             {
@@ -656,9 +679,14 @@ public partial class MainWindow
                 if (call != current) return;
                 if (direct != current.Direct) continue;
                 if (!CanShare(current)) { EndDesktop(); return; }
+                if (!await WaitForDisplay(current)) return;
+                if (direct != current.Direct) continue;
                 current.LastCapture = Environment.TickCount64;
                 var mode = current.Mode;
-                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode));
+                // Cover standby and hot-plug too: the helper flag can lag
+                // the actual output switch. Never consult the viewer's setting.
+                bool virtualDisplay = display != null;
+                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay));
                 var image = await current.Capture;
                 current.Capture = null;
                 // On LAN the second request can capture while TCP drains the
@@ -667,6 +695,23 @@ public partial class MainWindow
                 if (call != current) return;
                 if (direct != current.Direct) continue;
                 if (!CanShare(current)) { EndDesktop(); return; }
+                // A null output means the screen changed during capture, not
+                // an unchanged frame. Keep the request for the new display.
+                var output = current.Surface!.CapturedOutput;
+                if (output == null || (image.Length == 0 &&
+                    (current.WaitingForDisplay || output != current.PresentedOutput)))
+                {
+                    PauseDisplay(current);
+                    current.Credits++;
+                    continue;
+                }
+                if (current.PresentedOutput != output)
+                {
+                    if (current.Presented && !current.WaitingForDisplay) current.Surface.Release();
+                    current.PresentedOutput = output;
+                    current.Previous = null;
+                }
+                current.WaitingForDisplay = false;
                 if (current.Modern && current.Protected != current.Surface!.ProtectedContent)
                 {
                     current.Protected = current.Surface.ProtectedContent;

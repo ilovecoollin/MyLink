@@ -150,13 +150,22 @@ internal static partial class Program
             events.AddRange(batch.ToArray());
             return Math.Min(count, accepted);
         }
-        using var surface = new WindowsSurface(Record);
+        var box = new System.Drawing.Rectangle(0, 0, 1920, 1080);
+        var live = new DesktopOutput(1, box, box, "WinDisc");
+        using var surface = new WindowsSurface(Record, () => live, live with { Device = "DISPLAY1" });
         var down = new DesktopInput(DesktopAction.Down, 50000, 11000);
         var up = down with { Action = DesktopAction.Up };
+        Expect(!surface.OutputReady && !surface.Apply(down) &&
+            !surface.Apply(new(DesktopAction.KeyDown, Value: 65)) && events.Count == 0,
+            "Input was sent to a disconnected desktop");
+        live = live with { Device = "DISPLAY1" };
+        Expect(surface.OutputReady, "Input did not resume with an active primary");
         accepted = 1;
         Expect(!surface.Apply(down) && surface.Apply(up) && surface.Release() && events.Count == 2,
             "Partial click counted as a pressed button");
-        Expect(events[0].Mouse is { X: 50000, Y: 11000, Flags: 0x8001 } && events[1].Mouse.Flags == 2,
+        var expected = live.Map(down.X, down.Y);
+        Expect(events[0].Mouse.Flags == 0xC001 && events[0].Mouse.X == expected.X &&
+            events[0].Mouse.Y == expected.Y && events[1].Mouse.Flags == 2,
             "Absolute motion must precede the click");
         accepted = 2;
         Expect(surface.Apply(down) && surface.Apply(new(DesktopAction.KeyDown, Value: 160)), "Press rejected");
@@ -167,12 +176,37 @@ internal static partial class Program
         Expect(surface.Apply(DesktopInput.Reset) && surface.Release() && events.Count == 2 &&
             events[0].Keyboard is { VirtualKey: 160, Flags: 2 } && events[1].Mouse.Flags == 4,
             "Reset must release each held key or button exactly once");
+        events.Clear();
+        live = live with { Monitor = 2 };
+        Expect(!surface.Apply(down) && events.Count == 0, "Input on unseen replacement monitor");
+        live = live with { Monitor = 1 };
+        surface.DisplayLost();
+        Expect(!surface.Apply(down) && events.Count == 0, "Reused monitor before new frame");
         Console.WriteLine("PASS Windows click positioning, partial input, failed release and reset");
     }
 
     private static async Task Transport()
     {
         CheckInputBatches();
+        foreach (var full in new[] { new System.Drawing.Rectangle(0, 0, 1920, 1080),
+            new System.Drawing.Rectangle(-3840, -720, 5760, 2160), new System.Drawing.Rectangle(0, 0, 4480, 1440) })
+        {
+            var target = new DesktopOutput(1, new System.Drawing.Rectangle(0, 0, 1920, 1080), full);
+            foreach (ushort x in new ushort[] { 0, 32768, 65535 })
+            foreach (ushort y in new ushort[] { 0, 32768, 65535 })
+            {
+                var mapped = target.Map(x, y);
+                Expect((mapped.X * full.Width >> 16) + full.Left == (int)Math.Round(x * 1919d / 65535) &&
+                    (mapped.Y * full.Height >> 16) + full.Top == (int)Math.Round(y * 1079d / 65535),
+                    "Input outside captured primary");
+            }
+            Expect(target != (target with { Monitor = 2 }), "Same-resolution hot-plug lost");
+        }
+        Expect(!WindowsSurface.TryDuplication(CaptureMode.WGC, true) &&
+            WindowsSurface.TryDuplication(CaptureMode.WGC, false) &&
+            WindowsSurface.TryDuplication(CaptureMode.DXGI, true) &&
+            !WindowsSurface.TryDuplication(CaptureMode.GDI, true), "Unexpected virtual capture fallback");
+        Console.WriteLine("PASS primary pixel mapping, negative desktop origins, same-size hot-plug, VDD fallback");
         var phrase = new string('中', 319) + "𠀀。\t" + new string('文', 500);
         var committed = DesktopInput.Commit(phrase).Select(i => DesktopInput.Decode(i.Encode()).Text);
         Expect(string.Concat(committed) == phrase.Replace("\t", ""), "Long text split or invalid control");
@@ -264,6 +298,11 @@ internal static partial class Program
 
     private sealed class FakeSurface : IDesktopSurface
     {
+        private static readonly System.Drawing.Rectangle Bounds = new(0, 0, 1920, 1080);
+        private DesktopOutput primary = new(1, Bounds, Bounds);
+        public DesktopOutput? CapturedOutput { get; private set; }
+        public volatile bool SwapDuringCapture;
+        public bool OutputReady { get; set; } = true;
         public List<DesktopInput> Inputs { get; } = [];
         public bool Available { get; set; } = true;
         public bool ProtectedContent { get; set; }
@@ -284,9 +323,19 @@ internal static partial class Program
             return true;
         }
         public CaptureMode ActiveMode { get; private set; }
-        public byte[] Capture(bool direct, CaptureMode mode)
+        public bool VirtualDisplay;
+        public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false)
         {
+            VirtualDisplay = virtualDisplay;
             ActiveMode = mode;
+            if (SwapDuringCapture)
+            {
+                SwapDuringCapture = false;
+                primary = primary with { Monitor = 2 };
+                CapturedOutput = null;
+                return [];
+            }
+            CapturedOutput = primary;
             if (direct && Pattern is { } video) return video();
             if (!direct && CloudDelay > 0) Thread.Sleep(CloudDelay);
             using var sample = new System.Drawing.Bitmap(1920, 1080);
@@ -356,6 +405,17 @@ internal static partial class Program
     {
         public int Releases;
         public void Dispose() => Releases++;
+    }
+
+    private sealed class TestDisplayLink : IDisplayLink
+    {
+        public bool Active { get; private set; }
+        public bool Failed => false;
+        public bool Headless { get; set; }
+        public int Renewals { get; private set; }
+        public void Renew() { Renewals++; Active = Headless; }
+        public void Release() => Active = false;
+        public void Dispose() => Release();
     }
 
     private static void TestDisplay()
@@ -588,6 +648,8 @@ internal static partial class Program
             var third = new FakeSurface();
             var c = Open(third, false);
             await c.ResumeProfile(paired);
+            await Until(() => c.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d => d.Title == "新辦公室" && d.CanConnect),
+                "Third client did not receive the owner's presence");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d => d.Title == "Code only" && d.Device.Online),
                 "No backup client");
             Expect(!a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Title == "Code only").Device.DeviceControl,
@@ -596,12 +658,15 @@ internal static partial class Program
             await Until(() => c.RemoteWindow == null, "Unverified connection accepted");
             Expect(a.RemoteWindow == null, "Unauthorized offer");
             Preview(a, "windows-desktop");
-            // Exercise the same preference change made after the local helper is ready.
-            // Never install a driver or switch the test computer's actual monitor.
-            a.SaveDisplay(true);
-            b.SaveDisplay(true);
+            // Exercise both ready helpers, not just a change to the stored profile.
+            var displayA = new TestDisplayLink { Headless = true };
+            var displayB = new TestDisplayLink { Headless = true };
+            a.DisplayReady(displayA, true);
+            b.DisplayReady(displayB, true);
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
+            Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0 && a.UseVirtualDisplay.IsChecked == true &&
+                b.UseVirtualDisplay.IsChecked == true, "Virtual screen must be active on the host only");
             var remote = a.RemoteWindow!;
             await Until(() => remote.LastInput != null, "No diagnostics negotiation");
             var control = FindVisual<Image>(remote, i => i.Source != null)!;
@@ -614,11 +679,31 @@ internal static partial class Program
             await VerifyButtons(remote, right);
             await Until(() => remote.LastInput == InputStatus.Mouse, "Missing click confirmation");
             Console.WriteLine("PASS failed input reported, reset, mouse recovered in same session");
+            int releases = right.Releases;
+            control.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+            control.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(control)!, 0, Key.LeftShift)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            await Until(() => right.Inputs.Any(i => i.Action == DesktopAction.KeyDown && i.Value == 160),
+                "No held modifier before display change");
+            right.OutputReady = false;
+            await Until(() => right.Releases > releases, "Did not release on disconnect");
+            int wheels = right.Inputs.Count(i => i.Action == DesktopAction.Wheel);
+            control.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent });
+            await Until(() => remote.LastInput == InputStatus.Failed, "Invisible input not blocked");
+            int lastFrame = right.DirectFrames;
+            right.OutputReady = true;
+            await Until(() => right.DirectFrames > lastFrame + 2, "Did not resume after display change");
+            Expect(right.Inputs.Count(i => i.Action == DesktopAction.Wheel) == wheels &&
+                right.Releases == releases + 1 && a.RemoteWindow == remote, "Replayed input or reconnected");
+            await VerifyButtons(remote, right);
+            Console.WriteLine("PASS disconnected display releases held input, rejects blind input and resumes on same connection");
             await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
                 "Capture mode not advertised");
             await Until(() => remote.OpenPlayer.IsVisible, "No video capabilities reply");
             right.Video = VideoStatus.Restored;
-            await Until(() => remote.Video == VideoStatus.Restored, "Missing restored indicator");
+            await Until(() => remote.Video == VideoStatus.Restored || a.RemoteWindow == null || b.RemoteWindow == null,
+                "Missing restored indicator");
+            Expect(remote.Video == VideoStatus.Restored, $"Video interrupted: {a.Message.Text} / {b.Message.Text}");
             right.Video = VideoStatus.Normal;
             await Until(() => remote.Video == VideoStatus.Normal, "Stale video indicator");
             foreach (var next in new[] { CaptureMode.DXGI, CaptureMode.GDI, CaptureMode.WGC })
@@ -688,10 +773,12 @@ internal static partial class Program
             Expect(player == b.RemoteWindow?.Player, "Duplicate player");
             await Click(b, b.RemoteWindow!.Disconnect);
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Stop did not disconnect both");
+            Expect(!displayB.Active, "Virtual display retained after stop");
             Expect(!player.IsVisible, "Player left open");
             Console.WriteLine("PASS live video reporting, empty player on demand and stop");
-            Expect(right.Releases == 2, "Inputs not released on fallback and stop");
+            Expect(right.Releases == 3, "Inputs not released on screen change, fallback and stop");
             await Connect(b, a, "新辦公室", left, true);
+            Expect(displayA.Active && left.VirtualDisplay && !displayB.Active, "Reversed virtual display roles");
             Console.WriteLine("PASS immediate two-way desktop after enabling virtual display on both live profiles");
             Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");
             left.Available = false;
@@ -702,7 +789,7 @@ internal static partial class Program
             await Task.Delay(3100);
             DoubleClick(a, "測試電腦 B");
             await Until(() => a.RemoteWindow == null, "Pause ignored");
-            Expect(b.RemoteWindow == null && right.Releases == 2, "Unexpected share while paused");
+            Expect(b.RemoteWindow == null && right.Releases == 3, "Unexpected share while paused");
             // Once the third computer verifies the mailbox, the two non-owner
             // computers can take turns in either direction without the owner.
             await c.ResumeProfile(paired with { Session = null });
@@ -714,6 +801,15 @@ internal static partial class Program
             await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.DeviceControl) == 3,
                 "Missing third verified device");
             await Connect(c, b, "測試電腦 B", right);
+            var relayedWindow = c.RemoteWindow!;
+            int beforeSwap = right.CloudFrames, beforeRelease = right.Releases;
+            right.SwapDuringCapture = true;
+            await Until(() => right.Releases > beforeRelease && right.CloudFrames > beforeSwap + 2,
+                "Relay failed to refresh after mid-capture swap");
+            Expect(c.RemoteWindow == relayedWindow && right.CapturedOutput?.Monitor == 2 &&
+                right.Releases == beforeRelease + 1, "Relay reconnected or retained old output");
+            await VerifyButtons(relayedWindow, right);
+            Console.WriteLine("PASS relay input after same-size monitor replacement during capture");
             DoubleClick(a, "Code only");
             await Until(() => a.RemoteWindow == null, "Busy client accepted second call");
             Expect(c.RemoteWindow?.HasFrame == true, "Busy rejection interrupted original call");

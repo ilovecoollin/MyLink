@@ -4,10 +4,18 @@ using System.Security.Principal;
 
 namespace MyLink;
 
+internal interface IDisplayLink : IDisposable
+{
+    bool Active { get; }
+    bool Failed { get; }
+    void Renew();
+    void Release();
+}
+
 // An elevated, short-lived copy of the client manages only a software display.
 // Its input consists of local signals. It never receives paths, network packets,
 // user input, profile data or pixels. There is no service or scheduled task.
-internal sealed class DisplayLink : IDisposable
+internal sealed class DisplayLink : IDisplayLink
 {
     private readonly EventWaitHandle stop, ready, share, pulse, active, failed;
     private Process? helper;
@@ -32,10 +40,10 @@ internal sealed class DisplayLink : IDisposable
         failed = Signal("Failed");
     }
 
-    internal bool Active => active.WaitOne(0);
-    internal bool Failed => failed.WaitOne(0) || helper?.HasExited == true;
-    internal void Renew() { pulse.Set(); share.Set(); }
-    internal void Release() => share.Reset();
+    public bool Active => active.WaitOne(0);
+    public bool Failed => failed.WaitOne(0) || helper?.HasExited == true;
+    public void Renew() { pulse.Set(); share.Set(); }
+    public void Release() => share.Reset();
 
     internal static bool Elevated
     {

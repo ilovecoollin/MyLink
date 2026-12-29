@@ -4,7 +4,7 @@ namespace MyLink;
 
 public partial class MainWindow
 {
-    private DisplayLink? display;
+    private IDisplayLink? display;
     private bool configuringDisplay;
 
     private void ConfigureDisplay()
@@ -71,12 +71,17 @@ public partial class MainWindow
                 link.Dispose();
                 return;
             }
-            display = link;
-            if (setup) SaveDisplay(true);
+            DisplayReady(link, setup);
         }
         catch (ClientError error) { Notice(error.Message, true); }
         catch { Notice("未啟用虛擬顯示器，請確認管理員權限。", true); }
         finally { configuringDisplay = false; RefreshDisplay(); }
+    }
+
+    internal void DisplayReady(IDisplayLink link, bool setup)
+    {
+        display = link;
+        if (setup) SaveDisplay(true);
     }
 
     internal void SaveDisplay(bool enable)

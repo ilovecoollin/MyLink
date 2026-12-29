@@ -16,6 +16,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     private static readonly UTF8Encoding Utf8 = new(false, true);
     // Old hosts ignore frame coordinates and will simply send a JPEG.
     internal static readonly DesktopInput Negotiate = new(DesktopAction.Frame, 0x4D4C, 2);
+    internal static readonly DesktopInput CaptureOptions = new(DesktopAction.Frame, 0x4D4C, 3);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -76,11 +77,14 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
         };
 }
 
+internal enum CaptureMode : byte { WGC, DXGI, GDI }
+
 internal interface IDesktopSurface
 {
     bool Available { get; }
     bool ProtectedContent => false;
-    byte[] Capture(bool direct);
+    CaptureMode ActiveMode { get; }
+    byte[] Capture(bool direct, CaptureMode mode);
     void Apply(DesktopInput input);
     void Release();
 }
@@ -90,6 +94,10 @@ internal interface IDesktopSurface
 internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 {
     private DesktopDuplication? duplication;
+    private GraphicsCapture? graphics;
+    private CaptureMode requested;
+    private bool graphicsFailed;
+    public CaptureMode ActiveMode { get; private set; }
     public bool ProtectedContent => duplication?.ProtectedContent ?? false;
     private long retryAt;
     private readonly HashSet<short> keys = [], buttons = [];
@@ -110,17 +118,50 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         }
     }
 
-    public void Dispose() => duplication?.Dispose();
+    private void CloseSource()
+    {
+        graphics?.Dispose();
+        graphics = null;
+        duplication?.Dispose();
+        duplication = null;
+    }
 
-    public byte[] Capture(bool direct)
+    public void Dispose() => CloseSource();
+
+    public byte[] Capture(bool direct, CaptureMode mode)
     {
         if (!Available) throw new InvalidOperationException();
         var area = Screen.PrimaryScreen!.Bounds;
-        if (Environment.TickCount64 >= retryAt)
+        // Only the capture worker switches and disposes sources, never the UI thread.
+        if (mode != requested)
+        {
+            CloseSource();
+            requested = mode;
+            graphicsFailed = false;
+            retryAt = 0;
+        }
+        if (mode == CaptureMode.WGC && !graphicsFailed)
+        {
+            try
+            {
+                graphics ??= GraphicsCapture.Open(area);
+                ActiveMode = CaptureMode.WGC;
+                return graphics.Read(area, direct);
+            }
+            catch (Exception ex) when (ex is not (OutOfMemoryException or UnauthorizedAccessException or OperationCanceledException))
+            {
+                // Unsupported device, failed first frame or output mode change.
+                // Never restart a capture the OS has explicitly closed or denied.
+                CloseSource();
+                graphicsFailed = true;
+            }
+        }
+        if (mode != CaptureMode.GDI && Environment.TickCount64 >= retryAt)
         {
             try
             {
                 duplication ??= DesktopDuplication.Open(area);
+                ActiveMode = CaptureMode.DXGI;
                 return duplication.Read(area, direct);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -131,6 +172,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
                 retryAt = Environment.TickCount64 + 15_000;
             }
         }
+        ActiveMode = CaptureMode.GDI;
         using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
         return Encode(full, direct, true);

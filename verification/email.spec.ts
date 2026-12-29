@@ -71,7 +71,7 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
       await reset()
       const desktop = promisify(execFile)(
         "dotnet",
-        ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--email"],
+        ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--email"],
         { timeout: 20000 },
       ).then(
         (x) => x.stdout,
@@ -111,7 +111,7 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
       const { cookies } = await request.storageState()
       const { stdout } = await promisify(execFile)(
         "dotnet",
-        ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--desktop"],
+        ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--desktop"],
         {
           timeout: 45000,
           env: {

@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using MyLink;
+using CaptureMode = MyLink.CaptureMode;
 
 internal static partial class Program
 {
@@ -16,13 +17,13 @@ internal static partial class Program
     private static async Task TestVideo(int x, int y)
     {
         var area = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
-        using var dx = DesktopDuplication.Open(area);
+        using var capture = GraphicsCapture.Open(area);
         var colors = new[] { Colors.SteelBlue, Colors.Goldenrod, Colors.SeaGreen };
         int previous = -1, changes = 0;
         for (int i = 0; i < 60; i++)
         {
             await Task.Delay(35);
-            var image = await Task.Run(() => dx.Read(area, true));
+            var image = await Task.Run(() => capture.Read(area, true));
             if (image.Length == 0) continue;
             var frame = DesktopWindow.Decode(image, true);
             var pixel = new byte[4];
@@ -34,7 +35,7 @@ internal static partial class Program
             previous = next;
             if (++changes == 5)
             {
-                Console.WriteLine("PASS five color changes from playing video through DXGI and remote JPEG decoder");
+                Console.WriteLine("PASS five color changes from playing video through WGC and remote JPEG decoder");
                 return;
             }
         }
@@ -95,7 +96,7 @@ internal static partial class Program
             return Task.CompletedTask;
         });
         Expect(ok && client != null && await client, "Handshake failed");
-        var frame = new FakeSurface().Capture(true);
+        var frame = new FakeSurface().Capture(true, CaptureMode.WGC);
         var pending = viewer.Read(2 * 1024 * 1024);
         await host.Write(frame);
         var decoded = DesktopWindow.Decode(await pending, true);
@@ -134,8 +135,10 @@ internal static partial class Program
         public int CloudFrames;
         public void Release() => Releases++;
         public void Apply(DesktopInput input) => Inputs.Add(input);
-        public byte[] Capture(bool direct)
+        public CaptureMode ActiveMode { get; private set; }
+        public byte[] Capture(bool direct, CaptureMode mode)
         {
+            ActiveMode = mode;
             using var sample = new System.Drawing.Bitmap(1920, 1080);
             using (var canvas = System.Drawing.Graphics.FromImage(sample))
             {
@@ -296,9 +299,20 @@ internal static partial class Program
             Expect(a.RemoteWindow == null, "Unauthorized offer");
             Preview(a, "windows-desktop");
             await Connect(a, b, "測試電腦 B", right, true);
+            var remote = a.RemoteWindow!;
+            await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
+                "Capture mode not advertised");
+            foreach (var next in new[] { CaptureMode.DXGI, CaptureMode.GDI, CaptureMode.WGC })
+            {
+                remote.SourcePicker.SelectedIndex = (int)next;
+                await Until(() => remote.ActiveMode == next && remote.SourcePicker.IsEnabled &&
+                    right.ActiveMode == next && remote.Direct, "Source change failed");
+            }
+            Console.WriteLine("PASS in-call WGC/DXGI/GDI switching and host confirmation");
             right.ProtectedContent = true;
             await Until(() => a.RemoteWindow != null &&
                 FindVisual<TextBlock>(a.RemoteWindow, t => t.IsVisible && t.Text.Contains("遮蔽")) != null, "Masked video warning missing");
+            Expect(!remote.SourcePicker.IsEnabled, "Protected video should disable source changes");
             right.ProtectedContent = false;
             var start = right.DirectFrames;
             await Task.Delay(2000);
@@ -309,6 +323,9 @@ internal static partial class Program
             var relayed = right.CloudFrames;
             a.DropLocalRoute();
             await Until(() => a.RemoteWindow is { Direct: false } && right.CloudFrames >= relayed + 3, "Relay failover stalled");
+            remote.SourcePicker.SelectedIndex = (int)CaptureMode.DXGI;
+            await Until(() => remote.ActiveMode == CaptureMode.DXGI && remote.SourcePicker.IsEnabled &&
+                !remote.Direct && right.ActiveMode == CaptureMode.DXGI, "Relay source change failed");
             Console.WriteLine("PASS live LAN to relay fallback, IME composition and Unicode");
             await Click(b, b.RemoteWindow!.Disconnect);
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Stop did not disconnect both");

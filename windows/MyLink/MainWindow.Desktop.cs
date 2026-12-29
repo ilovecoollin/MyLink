@@ -25,6 +25,9 @@ public partial class MainWindow
         public int Writes;
         public byte[]? Previous;
         public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Idle, Protected;
+        public bool CaptureOptions;
+        public CaptureMode Mode;
+        public CaptureMode? Reported;
         public DesktopLan? Lan;
         public readonly Queue<long> Requested = new();
         public int Credits;
@@ -99,6 +102,11 @@ public partial class MainWindow
         {
             if (call == current && current.Viewer && current.Ready && window.HasFrame)
                 _ = SendInputPacket(current, input.Encode());
+        };
+        window.SelectSource += mode =>
+        {
+            if (call == current && viewer && current.Ready && current.CaptureOptions && CanUseDesktop)
+                _ = SendPacket(current, [DesktopLan.CaptureChoice, (byte)mode]);
         };
         OpeningDesktop?.Invoke(window);
         window.Show();
@@ -238,6 +246,24 @@ public partial class MainWindow
             current.Window.ShowProtection(masked == 1);
             return;
         }
+        if (current.Modern && current.CaptureOptions)
+        {
+            if (current.Viewer && data is [DesktopLan.CaptureStatus, var requested, var actual] &&
+                requested <= (byte)CaptureMode.GDI && actual <= (byte)CaptureMode.GDI)
+            {
+                current.Window.ReportSource((CaptureMode)requested, (CaptureMode)actual);
+                return;
+            }
+            if (!current.Viewer && data is [DesktopLan.CaptureChoice, var choice] &&
+                choice <= (byte)CaptureMode.GDI)
+            {
+                if (!CanShare(current)) { EndDesktop(); return; }
+                if (!current.Protected) current.Mode = (CaptureMode)choice;
+                current.Reported = null;
+                current.Wake?.TrySetResult();
+                return;
+            }
+        }
         if (current.Viewer && data is [DesktopLan.Hello] && !current.Modern && !current.Window.HasFrame)
         {
             current.Modern = true;
@@ -357,7 +383,14 @@ public partial class MainWindow
     private void RequestFrame(Call current)
     {
         current.Requested.Enqueue(Environment.TickCount64);
-        _ = SendInputPacket(current, DesktopInput.Next);
+        // A 0.2.2 host accepts this as a normal frame request and never
+        // receives new control messages it would mistake for input.
+        if (current.Modern && !current.CaptureOptions)
+        {
+            current.CaptureOptions = true;
+            _ = SendInputPacket(current, DesktopInput.CaptureOptions.Encode());
+        }
+        else _ = SendInputPacket(current, DesktopInput.Next);
     }
 
     private async Task DisplayFrame(Call current, byte[] data, bool direct)
@@ -407,6 +440,7 @@ public partial class MainWindow
             current.Modern = true;
             _ = SendPacket(current, [DesktopLan.Hello]);
         }
+        if (current.Modern && input == DesktopInput.CaptureOptions) current.CaptureOptions = true;
         current.Activity = Environment.TickCount64;
         if (++current.Credits > (current.Direct ? 2 : 1)) throw new InvalidDataException();
         if (!current.Processing) _ = RenderFrames(current);
@@ -435,7 +469,8 @@ public partial class MainWindow
                 if (direct != current.Direct) continue;
                 if (!CanShare(current)) { EndDesktop(); return; }
                 current.LastCapture = Environment.TickCount64;
-                current.Capture = Task.Run(() => current.Surface!.Capture(direct));
+                var mode = current.Mode;
+                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode));
                 var image = await current.Capture;
                 current.Capture = null;
                 if (call != current) return;
@@ -445,6 +480,12 @@ public partial class MainWindow
                 {
                     current.Protected = current.Surface.ProtectedContent;
                     _ = SendPacket(current, [DesktopLan.Protection, (byte)(current.Protected ? 1 : 0)]);
+                }
+                if (current.Protected) current.Mode = mode;
+                if (current.CaptureOptions && mode == current.Mode && current.Reported != current.Surface!.ActiveMode)
+                {
+                    current.Reported = current.Surface.ActiveMode;
+                    _ = SendPacket(current, [DesktopLan.CaptureStatus, (byte)mode, (byte)current.Reported.Value]);
                 }
                 bool unchanged = current.Presented &&
                     (image.Length == 0 || image.AsSpan().SequenceEqual(current.Previous));

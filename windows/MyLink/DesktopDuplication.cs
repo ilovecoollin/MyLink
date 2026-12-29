@@ -13,7 +13,7 @@ internal sealed class DesktopDuplication : IDisposable
     private ID3D11Device device = null!;
     private ID3D11DeviceContext context = null!;
     private IDXGIOutputDuplication source = null!;
-    private ID3D11Texture2D? staging;
+    private readonly DesktopReadback readback = new();
     private bool cursor = true;
     internal bool ProtectedContent { get; private set; }
 
@@ -49,31 +49,58 @@ internal sealed class DesktopDuplication : IDisposable
 
     public byte[] Read(Rectangle area, bool direct)
     {
-        var result = source.AcquireNextFrame(staging == null ? 100u : 0u, out var info, out var resource);
-        if (result == Vortice.DXGI.ResultCode.WaitTimeout && staging != null) return [];
+        var result = source.AcquireNextFrame(readback.HasFrame ? 0u : 100u, out var info, out var resource);
+        if (result == Vortice.DXGI.ResultCode.WaitTimeout && readback.HasFrame) return [];
         result.CheckError();
         try
         {
             using (resource)
             using (var texture = resource.QueryInterface<ID3D11Texture2D>())
             {
-                var desc = texture.Description;
-                if (desc.Width != area.Width || desc.Height != area.Height || desc.Format != Format.B8G8R8A8_UNorm)
-                    throw new NotSupportedException();
-                if (staging == null)
-                {
-                    desc.BindFlags = BindFlags.None;
-                    desc.Usage = ResourceUsage.Staging;
-                    desc.CPUAccessFlags = CpuAccessFlags.Read;
-                    desc.MiscFlags = ResourceOptionFlags.None;
-                    staging = device.CreateTexture2D(desc);
-                }
-                context.CopyResource(staging, texture);
+                readback.Copy(device, context, texture, area);
                 ProtectedContent = info.ProtectedContentMaskedOut;
                 if (info.LastMouseUpdateTime != 0) cursor = info.PointerPosition.Visible;
             }
         }
         finally { source.ReleaseFrame(); }
+        return readback.Encode(context, area, direct, cursor);
+    }
+
+    public void Dispose()
+    {
+        readback.Dispose();
+        source?.Dispose();
+        context?.Dispose();
+        device?.Dispose();
+    }
+}
+
+internal sealed class DesktopReadback : IDisposable
+{
+    private ID3D11Texture2D? staging;
+    internal bool HasFrame => staging != null;
+
+    internal void Copy(ID3D11Device device, ID3D11DeviceContext context, ID3D11Texture2D texture, Rectangle area)
+    {
+        var desc = texture.Description;
+        if (desc.Width != area.Width || desc.Height != area.Height || desc.Format != Format.B8G8R8A8_UNorm)
+            throw new NotSupportedException();
+        if (staging == null)
+        {
+            desc.BindFlags = BindFlags.None;
+            desc.Usage = ResourceUsage.Staging;
+            desc.CPUAccessFlags = CpuAccessFlags.Read;
+            desc.MiscFlags = ResourceOptionFlags.None;
+            staging = device.CreateTexture2D(desc);
+        }
+        else if (staging.Description.Width != desc.Width || staging.Description.Height != desc.Height)
+            throw new InvalidOperationException("Display changed");
+        context.CopyResource(staging, texture);
+    }
+
+    internal byte[] Encode(ID3D11DeviceContext context, Rectangle area, bool direct, bool cursor)
+    {
+        if (staging == null) throw new InvalidOperationException();
         var mapped = context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
         try
         {
@@ -84,11 +111,5 @@ internal sealed class DesktopDuplication : IDisposable
         finally { context.Unmap(staging, 0); }
     }
 
-    public void Dispose()
-    {
-        staging?.Dispose();
-        source?.Dispose();
-        context?.Dispose();
-        device?.Dispose();
-    }
+    public void Dispose() => staging?.Dispose();
 }

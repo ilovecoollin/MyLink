@@ -64,7 +64,7 @@ test("接收端漏收 WebSocket 改名廣播時能立即補上，舊封包不會
     const { stdout } = await promisify(execFile)(
       "dotnet",
       [
-        "windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll",
+        "windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll",
         "--receiver",
         String(address.port),
       ],
@@ -132,7 +132,7 @@ test("Windows 改名使用即時連線，漏收確認時改走 HTTP，拒絕時�
     if (!address || typeof address === "string") throw Error("Missing mock address")
     const { stdout } = await promisify(execFile)(
       "dotnet",
-      ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--rename", String(address.port)],
+      ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--rename", String(address.port)],
       { timeout: 20000, windowsHide: true },
     )
     console.log(stdout)
@@ -201,7 +201,7 @@ test("Windows 個人版、雙服務隔離及網頁相容性", async ({ page }) =
     const { stdout } = await promisify(execFile)(
       "dotnet",
       [
-        "windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll",
+        "windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll",
         String(address.port),
         String(live.port),
       ],

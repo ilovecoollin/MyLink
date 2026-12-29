@@ -35,7 +35,7 @@ try {
       String(Math.round(n * devicePixelRatio)),
     )
   })
-  execFileSync("dotnet", ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--test-video", ...center],
+  execFileSync("dotnet", ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--test-video", ...center],
     { stdio: "inherit", windowsHide: true, timeout: 15000 })
 } finally {
   await browser.close()

@@ -23,7 +23,7 @@ const folder = join(root, "MyLink Personal")
 const client = join(folder, "MyLink.exe")
 const shortcut = join(root, "Desktop", "MyLink Personal.lnk")
 const deploy = join(folder, "Deploy")
-const test = resolve("windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.exe")
+const test = resolve("windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.exe")
 const env = { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: root, APPDATA: root }
 for (const key of Object.keys(env))
   if (/^(path$|node_|npm_|cf_|cloudflare_|wrangler_)/i.test(key)) delete env[key]

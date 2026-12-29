@@ -16,7 +16,38 @@ internal sealed class DesktopWindow : Window
         Text = "Windows 已遮蔽部分受保護的畫面。", Foreground = Brushes.Gold,
         Padding = new Thickness(14, 4, 10, 6), Visibility = Visibility.Collapsed
     };
-    internal void ShowProtection(bool masked) => protectedVideo.Visibility = masked ? Visibility.Visible : Visibility.Collapsed;
+    internal void ShowProtection(bool masked)
+    {
+        protectedVideo.Visibility = masked ? Visibility.Visible : Visibility.Collapsed;
+        SourcePicker.IsEnabled = !masked && !changingSource;
+    }
+    internal ComboBox SourcePicker { get; } = new()
+    {
+        Visibility = Visibility.Collapsed, MinWidth = 120, FontSize = 13,
+        Margin = new Thickness(0, 0, 10, 0), Padding = new Thickness(8, 5, 6, 5),
+        VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "只有影片區域是黑色時，可切換這次連線的擷取方式。"
+    };
+    private bool changingSource;
+    internal CaptureMode? ActiveMode { get; private set; }
+    internal event Action<CaptureMode>? SelectSource;
+
+    internal void ReportSource(CaptureMode requested, CaptureMode actual)
+    {
+        changingSource = true;
+        ActiveMode = actual;
+        SourcePicker.SelectedIndex = (int)requested;
+        SourcePicker.Visibility = Visibility.Visible;
+        SourcePicker.IsEnabled = protectedVideo.Visibility != Visibility.Visible;
+        changingSource = false;
+        if (requested != actual)
+        {
+            status.Text = $"目前使用 {actual}（{requested} 無法使用）";
+            status.ToolTip = $"被控端無法使用 {requested}，已改用 {actual}。";
+        }
+        else status.ToolTip = FrameTip;
+    }
+    private const string FrameTip = "FPS 只計算有變化的畫面。回應時間從要求畫面算到解碼完成，包含網路和擷取。";
     private readonly Image screen = new() { Stretch = Stretch.Uniform, Focusable = true, ClipToBounds = true };
     private readonly DispatcherTimer moves = new() { Interval = TimeSpan.FromMilliseconds(24) };
     private readonly TextBox ime = new()
@@ -53,6 +84,20 @@ internal sealed class DesktopWindow : Window
         var bar = new DockPanel { Margin = new Thickness(14, 8, 12, 8) };
         DockPanel.SetDock(Disconnect, Dock.Right);
         bar.Children.Add(Disconnect);
+        if (viewer)
+        {
+            SourcePicker.ItemsSource = new[] { "擷取　WGC", "擷取　DXGI", "擷取　GDI" };
+            SourcePicker.SelectionChanged += (_, _) =>
+            {
+                if (changingSource || !SourcePicker.IsEnabled || SourcePicker.SelectedIndex is < 0 or > 2) return;
+                changingSource = true;
+                SourcePicker.IsEnabled = false;
+                SelectSource?.Invoke((CaptureMode)SourcePicker.SelectedIndex);
+            };
+            SourcePicker.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
+            DockPanel.SetDock(SourcePicker, Dock.Right);
+            bar.Children.Add(SourcePicker);
+        }
         status.Text = viewer ? "正在連接  " + name + "…" : "MyLink  ·  正在控制本機    " + name;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.ToolTip = name;
@@ -240,7 +285,7 @@ internal sealed class DesktopWindow : Window
         sampledAt = Environment.TickCount64;
         frames = response = 0;
         status.Text = peer + (direct ? "    ·    區網直連" : "    ·    雲端中繼");
-        status.ToolTip = "FPS 只計算有變化的畫面。回應時間從要求畫面算到解碼完成，包含網路和擷取。";
+        status.ToolTip = FrameTip;
     }
 
     internal void Display(BitmapSource? frame, long elapsed)
@@ -256,7 +301,8 @@ internal sealed class DesktopWindow : Window
         var now = Environment.TickCount64;
         if (now - sampledAt < 1000) return;
         var fps = frames * 1000.0 / (now - sampledAt);
-        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}    ·    {fps:0.#} FPS    ·    畫面回應 {response} ms    ·    {peer}";
+        var capture = ActiveMode == null ? "" : $"  ·  實際 {ActiveMode}";
+        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {peer}";
         sampledAt = now;
         frames = 0;
     }

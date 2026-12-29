@@ -17,6 +17,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     // Old hosts ignore frame coordinates and will simply send a JPEG.
     internal static readonly DesktopInput Negotiate = new(DesktopAction.Frame, 0x4D4C, 2);
     internal static readonly DesktopInput CaptureOptions = new(DesktopAction.Frame, 0x4D4C, 3);
+    internal static readonly DesktopInput VideoOptions = new(DesktopAction.Frame, 0x4D4C, 4);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -83,6 +84,7 @@ internal interface IDesktopSurface
 {
     bool Available { get; }
     bool ProtectedContent => false;
+    VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
     byte[] Capture(bool direct, CaptureMode mode);
     void Apply(DesktopInput input);
@@ -95,10 +97,12 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 {
     private DesktopDuplication? duplication;
     private GraphicsCapture? graphics;
+    private PlayerCapture? player;
     private CaptureMode requested;
     private bool graphicsFailed;
     public CaptureMode ActiveMode { get; private set; }
     public bool ProtectedContent => duplication?.ProtectedContent ?? false;
+    public VideoStatus Video => player?.Status ?? VideoStatus.Normal;
     private long retryAt;
     private readonly HashSet<short> keys = [], buttons = [];
     private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
@@ -120,6 +124,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 
     private void CloseSource()
     {
+        player?.Dispose();
+        player = null;
         graphics?.Dispose();
         graphics = null;
         duplication?.Dispose();
@@ -146,7 +152,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 graphics ??= GraphicsCapture.Open(area);
                 ActiveMode = CaptureMode.WGC;
-                return graphics.Read(area, direct);
+                return graphics.Read(area, direct, player ??= new PlayerCapture());
             }
             catch (Exception ex) when (ex is not (OutOfMemoryException or UnauthorizedAccessException or OperationCanceledException))
             {
@@ -178,7 +184,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return Encode(full, direct, true);
     }
 
-    internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false)
+    internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false,
+        PlayerPatch? patch = null)
     {
         double ratio = Math.Min(1, Math.Min((direct ? 1920d : 1440d) / full.Width, (direct ? 1080d : 900d) / full.Height));
         foreach (long quality in direct ? new long[] { 85, 68, 52 } : new long[] { 60, 42, 30 })
@@ -190,6 +197,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 if (ratio == 1) g.DrawImageUnscaled(full, 0, 0);
                 else g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+                patch?.Draw(g, full.Size, scaled.Size);
                 var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
                 if (cursorVisible && GetCursorInfo(ref cursor) && cursor.Flags == 1)
                 {

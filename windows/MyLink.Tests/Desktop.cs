@@ -13,6 +13,65 @@ using CaptureMode = MyLink.CaptureMode;
 
 internal static partial class Program
 {
+    // Interactive only. Test a local, moving MP4 without saving or sending a screen capture.
+    private static async Task TestPlayback(string path)
+    {
+        var host = new DesktopWindow("測試", false);
+        host.Show();
+        try
+        {
+            host.ShowPlayer();
+            var player = host.Player!;
+            player.Open("https://example.invalid/sample.mp4");
+            Expect(!player.Ready, "URL allowed");
+            player.Open(Path.GetFullPath(path));
+            await Until(() => player.Ready, "Player failed to open");
+            player.UpdateLayout();
+            var video = FindVisual<MediaElement>(player, _ => true)!;
+            Expect(video.IsMuted, "Unexpected playback audio");
+            if (video.NaturalDuration.TimeSpan.TotalSeconds > 30) video.Position = TimeSpan.FromSeconds(17);
+            await Task.Delay(500);
+            var point = video.PointToScreen(new Point(video.ActualWidth / 2, video.ActualHeight / 2));
+            var area = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+            using var surface = new WindowsSurface();
+            foreach (var (mode, direct) in new[] { (CaptureMode.WGC, false), (CaptureMode.WGC, true),
+                (CaptureMode.DXGI, false), (CaptureMode.GDI, false) })
+            {
+                int bright = 0, changes = 0;
+                byte[]? before = null;
+                for (int i = 0; i < 16; ++i)
+                {
+                    await Task.Delay(70);
+                    var jpeg = await Task.Run(() => surface.Capture(direct, mode));
+                    Expect(surface.ActiveMode == mode, "Unexpected capture fallback");
+                    if (jpeg.Length == 0) continue;
+                    var frame = DesktopWindow.Decode(jpeg, direct);
+                    var rect = new Int32Rect((int)(point.X * frame.PixelWidth / area.Width) - 40,
+                        (int)(point.Y * frame.PixelHeight / area.Height) - 40, 80, 80);
+                    var pixels = new byte[80 * 80 * 4];
+                    frame.CopyPixels(rect, pixels, 80 * 4, 0);
+                    int light = 0, moved = 0;
+                    for (int y = 0; y < 80; y++)
+                        for (int x = 0; x < 80 * frame.Format.BitsPerPixel / 8; x++)
+                        {
+                            if (frame.Format.BitsPerPixel == 32 && x % 4 == 3) continue;
+                            int j = y * 320 + x;
+                            if (pixels[j] > 24) light++;
+                            if (before != null && Math.Abs(pixels[j] - before[j]) > 10) moved++;
+                        }
+                    if (light > 500) bright++;
+                    if (moved > 40) changes++;
+                    before = pixels;
+                }
+                Console.WriteLine($"{mode} direct={direct} visible={bright} moving={changes}");
+                Expect(bright >= 4 && changes >= 3, "No visible motion from software player");
+            }
+        }
+        finally { host.Close(); }
+        Expect(host.Player == null, "Playback survived disconnect");
+        Console.WriteLine("PASS local compatible playback and disconnect");
+    }
+
     // Explicit interactive smoke test only. Never save or transmit screen data.
     private static async Task TestVideo(int x, int y)
     {
@@ -130,6 +189,7 @@ internal static partial class Program
         public List<DesktopInput> Inputs { get; } = [];
         public bool Available { get; set; } = true;
         public bool ProtectedContent { get; set; }
+        public VideoStatus Video { get; set; }
         public int Releases;
         public int DirectFrames;
         public int CloudFrames;
@@ -169,8 +229,42 @@ internal static partial class Program
         Expect(args.Handled, "Double click not handled");
     }
 
+    private static void TestPatch()
+    {
+        var desktop = new System.Drawing.Rectangle(0, 0, 2560, 1440);
+        var window = new PlayerWindow(1, new(420, 180, 1500, 1020), new(460, 260, 1400, 840));
+        var source = window.RelativeTo(window.Bounds);
+        var dest = window.RelativeTo(desktop);
+        using var screen = new System.Drawing.Bitmap(desktop.Width, desktop.Height);
+        using var player = new System.Drawing.Bitmap(window.Bounds.Width, window.Bounds.Height);
+        using (var g = System.Drawing.Graphics.FromImage(screen))
+        {
+            g.Clear(System.Drawing.Color.RoyalBlue);
+            g.FillRectangle(System.Drawing.Brushes.Black, dest);
+        }
+        using (var g = System.Drawing.Graphics.FromImage(player))
+        {
+            g.Clear(System.Drawing.Color.Red);
+            g.FillRectangle(System.Drawing.Brushes.Lime, source);
+        }
+        Expect(PlayerCapture.Black(screen, dest) && !PlayerCapture.Black(player, source), "Black detection");
+        foreach (bool direct in new[] { false, true })
+        {
+            var bytes = WindowsSurface.Encode(screen, direct, patch: new(player, source, dest));
+            using var buffer = new MemoryStream(bytes);
+            using var image = new System.Drawing.Bitmap(buffer);
+            System.Drawing.Color Pixel(int x, int y) =>
+                image.GetPixel(x * image.Width / screen.Width, y * image.Height / screen.Height);
+            Expect(Pixel(600, 300).G > 205 && Pixel(1820, 1040).G > 205 &&
+                Pixel(440, 600).B > 180 && Pixel(1200, 1140).B > 180, "Bad playback crop or scaling");
+            Expect(PlayerCapture.Black(screen, dest), "Monitor source modified");
+        }
+        Console.WriteLine("PASS black plane detection and region-only composite");
+    }
+
     private static async Task Desktop()
     {
+        TestPatch();
         var lan = new LanAddress(IPAddress.Parse("192.168.5.8"), 24);
         Expect(lan.Contains(IPAddress.Parse("192.168.5.45")) &&
             !new[] { "192.168.5.0", "192.168.5.8", "192.168.5.255", "192.168.4.1", "127.0.0.1", "8.8.8.8", "169.254.1.2" }
@@ -302,6 +396,11 @@ internal static partial class Program
             var remote = a.RemoteWindow!;
             await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
                 "Capture mode not advertised");
+            await Until(() => remote.OpenPlayer.IsVisible, "No video capabilities reply");
+            right.Video = VideoStatus.Restored;
+            await Until(() => remote.Video == VideoStatus.Restored, "Missing restored indicator");
+            right.Video = VideoStatus.Normal;
+            await Until(() => remote.Video == VideoStatus.Normal, "Stale video indicator");
             foreach (var next in new[] { CaptureMode.DXGI, CaptureMode.GDI, CaptureMode.WGC })
             {
                 remote.SourcePicker.SelectedIndex = (int)next;
@@ -312,7 +411,8 @@ internal static partial class Program
             right.ProtectedContent = true;
             await Until(() => a.RemoteWindow != null &&
                 FindVisual<TextBlock>(a.RemoteWindow, t => t.IsVisible && t.Text.Contains("遮蔽")) != null, "Masked video warning missing");
-            Expect(!remote.SourcePicker.IsEnabled, "Protected video should disable source changes");
+            Expect(!remote.SourcePicker.IsEnabled && !remote.OpenPlayer.IsEnabled,
+                "Protected video should disable source changes and playback");
             right.ProtectedContent = false;
             var start = right.DirectFrames;
             await Task.Delay(2000);
@@ -327,8 +427,19 @@ internal static partial class Program
             await Until(() => remote.ActiveMode == CaptureMode.DXGI && remote.SourcePicker.IsEnabled &&
                 !remote.Direct && right.ActiveMode == CaptureMode.DXGI, "Relay source change failed");
             Console.WriteLine("PASS live LAN to relay fallback, IME composition and Unicode");
+            right.Video = VideoStatus.Black;
+            await Until(() => remote.Video == VideoStatus.Black, "Missing black frame warning");
+            await Click(a, remote.OpenPlayer);
+            await Until(() => b.RemoteWindow?.Player?.IsVisible == true, "Missing host player");
+            var player = b.RemoteWindow!.Player!;
+            Expect(!player.Ready, "A remote command opened a file");
+            await Click(a, remote.OpenPlayer);
+            await Task.Delay(150);
+            Expect(player == b.RemoteWindow?.Player, "Duplicate player");
             await Click(b, b.RemoteWindow!.Disconnect);
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Stop did not disconnect both");
+            Expect(!player.IsVisible, "Player left open");
+            Console.WriteLine("PASS live video reporting, empty player on demand and stop");
             Expect(right.Releases == 2, "Inputs not released on fallback and stop");
             await Connect(b, a, "新辦公室", left, true);
             Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");

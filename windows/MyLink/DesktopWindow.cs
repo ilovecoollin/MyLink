@@ -20,13 +20,40 @@ internal sealed class DesktopWindow : Window
     {
         protectedVideo.Visibility = masked ? Visibility.Visible : Visibility.Collapsed;
         SourcePicker.IsEnabled = !masked && !changingSource;
+        OpenPlayer.IsEnabled = !masked;
+    }
+    internal Button OpenPlayer { get; } = new()
+    {
+        Content = "相容播放", Visibility = Visibility.Collapsed, Foreground = Brushes.White,
+        Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 8, 0),
+        Background = new SolidColorBrush(Color.FromRgb(42, 83, 163)), BorderThickness = new Thickness(0),
+        ToolTip = "若 MPC-HC 仍全黑，請先暫停原播放器，再於被控端選擇 MP4。只分享畫面，不傳送原檔或聲音。"
+    };
+    internal VideoStatus Video { get; private set; }
+    internal void ReportVideo(VideoStatus video)
+    {
+        Video = video;
+        OpenPlayer.Visibility = Visibility.Visible;
+    }
+
+    internal LocalVideoWindow? Player { get; private set; }
+    internal void ShowPlayer()
+    {
+        if (Player == null)
+        {
+            Player = new LocalVideoWindow { Icon = Icon };
+            Player.Closed += (_, _) => Player = null;
+            Player.Show();
+        }
+        else if (Player.WindowState == WindowState.Minimized) Player.WindowState = WindowState.Normal;
+        Player.Activate();
     }
     internal ComboBox SourcePicker { get; } = new()
     {
         Visibility = Visibility.Collapsed, MinWidth = 120, FontSize = 13,
         Margin = new Thickness(0, 0, 10, 0), Padding = new Thickness(8, 5, 6, 5),
         VerticalContentAlignment = VerticalAlignment.Center,
-        ToolTip = "只有影片區域是黑色時，可切換這次連線的擷取方式。"
+        ToolTip = "使用 WGC 時會嘗試修復前景 MPC-HC 的全黑影片。"
     };
     private bool changingSource;
     internal CaptureMode? ActiveMode { get; private set; }
@@ -97,6 +124,8 @@ internal sealed class DesktopWindow : Window
             SourcePicker.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
             DockPanel.SetDock(SourcePicker, Dock.Right);
             bar.Children.Add(SourcePicker);
+            DockPanel.SetDock(OpenPlayer, Dock.Right);
+            bar.Children.Add(OpenPlayer);
         }
         status.Text = viewer ? "正在連接  " + name + "…" : "MyLink  ·  正在控制本機    " + name;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -106,6 +135,7 @@ internal sealed class DesktopWindow : Window
         bar.Children.Add(status);
         if (!viewer)
         {
+            Closed += (_, _) => Player?.Close();
             Topmost = true;
             ResizeMode = ResizeMode.NoResize;
             WindowStyle = WindowStyle.None;
@@ -302,6 +332,12 @@ internal sealed class DesktopWindow : Window
         if (now - sampledAt < 1000) return;
         var fps = frames * 1000.0 / (now - sampledAt);
         var capture = ActiveMode == null ? "" : $"  ·  實際 {ActiveMode}";
+        capture += Video switch
+        {
+            VideoStatus.Restored => "  ·  MPC-HC 已補圖",
+            VideoStatus.Black => "  ·  影片全黑，可試相容播放",
+            _ => ""
+        };
         status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {peer}";
         sampledAt = now;
         frames = 0;

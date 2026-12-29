@@ -63,7 +63,7 @@ internal sealed class DesktopDuplication : IDisposable
             }
         }
         finally { source.ReleaseFrame(); }
-        return readback.Encode(context, area, direct, cursor);
+        return readback.WithPixels(context, area, bitmap => WindowsSurface.Encode(bitmap, direct, cursor));
     }
 
     public void Dispose()
@@ -98,7 +98,7 @@ internal sealed class DesktopReadback : IDisposable
         context.CopyResource(staging, texture);
     }
 
-    internal byte[] Encode(ID3D11DeviceContext context, Rectangle area, bool direct, bool cursor)
+    internal byte[] WithPixels(ID3D11DeviceContext context, Rectangle area, Func<Bitmap, byte[]> encode)
     {
         if (staging == null) throw new InvalidOperationException();
         var mapped = context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
@@ -106,7 +106,7 @@ internal sealed class DesktopReadback : IDisposable
         {
             using var pixels = new Bitmap(area.Width, area.Height, checked((int)mapped.RowPitch),
                 PixelFormat.Format32bppRgb, mapped.DataPointer);
-            return WindowsSurface.Encode(pixels, direct, cursor);
+            return encode(pixels);
         }
         finally { context.Unmap(staging, 0); }
     }

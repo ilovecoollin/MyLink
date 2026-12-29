@@ -23,21 +23,20 @@ internal sealed class GraphicsCapture : IDisposable
     private GraphicsCaptureSession session = null!;
     private volatile bool closed;
 
-    public static GraphicsCapture Open(Rectangle area)
+    public static GraphicsCapture Open(Rectangle area, nint window = 0)
     {
         if (!GraphicsCaptureSession.IsSupported()) throw new NotSupportedException();
         var capture = new GraphicsCapture();
-        try { capture.Start(area); return capture; }
+        try { capture.Start(area, window); return capture; }
         catch { capture.Dispose(); throw; }
     }
 
-    private void Start(Rectangle area)
+    private void Start(Rectangle area, nint window)
     {
-        var monitor = MonitorFromPoint(new Point(area.Left, area.Top), 0);
-        if (monitor == 0) throw new InvalidOperationException();
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
         var iid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
-        var handle = factory.CreateForMonitor(monitor, ref iid);
+        var handle = window != 0 ? factory.CreateForWindow(window, ref iid) :
+            factory.CreateForMonitor(MonitorFromPoint(area.Location, 0), ref iid);
         try { item = GraphicsCaptureItem.FromAbi(handle); }
         finally { Marshal.Release(handle); }
         if (item.Size.Width != area.Width || item.Size.Height != area.Height) throw new NotSupportedException();
@@ -60,12 +59,24 @@ internal sealed class GraphicsCapture : IDisposable
 
     private void OnClosed(GraphicsCaptureItem sender, object args) => closed = true;
 
-    public byte[] Read(Rectangle area, bool direct)
+    public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null)
+    {
+        bool updated = Update(area, true);
+        if (!updated && player?.Pending != true) return [];
+        return WithPixels(area, bitmap => player == null ? WindowsSurface.Encode(bitmap, direct) :
+            player.Encode(bitmap, area, direct, updated));
+    }
+
+    internal byte[] WithPixels(Rectangle area, Func<Bitmap, byte[]> encode) =>
+        readback.WithPixels(context, area, encode);
+
+    // A second, optional player window must never stall desktop capture.
+    internal bool Update(Rectangle area, bool waitForFirst)
     {
         // The producer is free-threaded. Drain at most two buffers so the
         // displayed frame is fresh even on slower relay connections.
         var frame = pool.TryGetNextFrame();
-        if (!readback.HasFrame)
+        if (waitForFirst && !readback.HasFrame)
         {
             long deadline = Environment.TickCount64 + 1200;
             while (frame == null && !closed && Environment.TickCount64 < deadline)
@@ -78,7 +89,7 @@ internal sealed class GraphicsCapture : IDisposable
         try
         {
             if (closed) throw new OperationCanceledException();
-            if (frame == null) return [];
+            if (frame == null) return false;
             if (pool.TryGetNextFrame() is { } latest)
             {
                 frame.Dispose();
@@ -93,8 +104,7 @@ internal sealed class GraphicsCapture : IDisposable
             readback.Copy(device, context, texture, area);
         }
         finally { frame?.Dispose(); }
-        // Windows composites its own cursor for WGC.
-        return readback.Encode(context, area, direct, false);
+        return true;
     }
 
     public void Dispose()

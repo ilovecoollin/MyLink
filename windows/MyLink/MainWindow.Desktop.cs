@@ -25,7 +25,8 @@ public partial class MainWindow
         public int Writes;
         public byte[]? Previous;
         public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Idle, Protected;
-        public bool CaptureOptions;
+        public bool CaptureOptions, VideoOptions;
+        public VideoStatus? ReportedVideo;
         public CaptureMode Mode;
         public CaptureMode? Reported;
         public DesktopLan? Lan;
@@ -107,6 +108,11 @@ public partial class MainWindow
         {
             if (call == current && viewer && current.Ready && current.CaptureOptions && CanUseDesktop)
                 _ = SendPacket(current, [DesktopLan.CaptureChoice, (byte)mode]);
+        };
+        window.OpenPlayer.Click += (_, _) =>
+        {
+            if (call == current && viewer && current.Ready && current.VideoOptions && CanUseDesktop)
+                _ = SendPacket(current, [DesktopLan.ShowPlayer]);
         };
         OpeningDesktop?.Invoke(window);
         window.Show();
@@ -248,6 +254,19 @@ public partial class MainWindow
         }
         if (current.Modern && current.CaptureOptions)
         {
+            if (current.VideoOptions && current.Viewer &&
+                data is [DesktopLan.VideoReport, var state] && state <= (byte)VideoStatus.Black)
+            {
+                current.Window.ReportVideo((VideoStatus)state);
+                return;
+            }
+            if (current.VideoOptions && !current.Viewer && data is [DesktopLan.ShowPlayer])
+            {
+                if (!CanShare(current)) { EndDesktop(); return; }
+                // Only an empty local window. No path, URL or media is accepted from the peer.
+                if (current.Presented && !current.Protected) current.Window.ShowPlayer();
+                return;
+            }
             if (current.Viewer && data is [DesktopLan.CaptureStatus, var requested, var actual] &&
                 requested <= (byte)CaptureMode.GDI && actual <= (byte)CaptureMode.GDI)
             {
@@ -390,6 +409,12 @@ public partial class MainWindow
             current.CaptureOptions = true;
             _ = SendInputPacket(current, DesktopInput.CaptureOptions.Encode());
         }
+        else if (!current.VideoOptions && current.Window.ActiveMode != null)
+        {
+            // v0.2.3 treats this as a normal frame. Only show the button after a reply.
+            current.VideoOptions = true;
+            _ = SendInputPacket(current, DesktopInput.VideoOptions.Encode());
+        }
         else _ = SendInputPacket(current, DesktopInput.Next);
     }
 
@@ -441,6 +466,7 @@ public partial class MainWindow
             _ = SendPacket(current, [DesktopLan.Hello]);
         }
         if (current.Modern && input == DesktopInput.CaptureOptions) current.CaptureOptions = true;
+        if (current.CaptureOptions && input == DesktopInput.VideoOptions) current.VideoOptions = true;
         current.Activity = Environment.TickCount64;
         if (++current.Credits > (current.Direct ? 2 : 1)) throw new InvalidDataException();
         if (!current.Processing) _ = RenderFrames(current);
@@ -482,6 +508,11 @@ public partial class MainWindow
                     _ = SendPacket(current, [DesktopLan.Protection, (byte)(current.Protected ? 1 : 0)]);
                 }
                 if (current.Protected) current.Mode = mode;
+                if (current.VideoOptions && current.ReportedVideo != current.Surface!.Video)
+                {
+                    current.ReportedVideo = current.Surface.Video;
+                    _ = SendPacket(current, [DesktopLan.VideoReport, (byte)current.ReportedVideo.Value]);
+                }
                 if (current.CaptureOptions && mode == current.Mode && current.Reported != current.Surface!.ActiveMode)
                 {
                     current.Reported = current.Surface.ActiveMode;

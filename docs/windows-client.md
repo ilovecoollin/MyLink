@@ -1,4 +1,8 @@
-# MyLink Personal M1.2 Windows 使用指南
+# MyLink Personal M1.3 Windows 使用指南
+
+## 同事協作
+
+登入後按「同事協作」，可發出或接受邀請。若只想接受同事的邀請，從起始頁按「我收到同事邀請」即可，不需先替自己建立個人服務。請貼上包含 `#mli1=` 的完整連結，核對邀請來源和用途，詳見[協作步驟](teacher-collaboration.md)。
 
 Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電腦完成[個人 Cloudflare 部署](personal-setup.md)。本階段不開放任何桌面、鍵盤、滑鼠或檔案權限。
 

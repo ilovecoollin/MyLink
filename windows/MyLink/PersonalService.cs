@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0);
 internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
@@ -53,7 +53,9 @@ internal sealed partial class PersonalService(Uri origin)
             401 => "登入已到期或裝置已移除，請重新登入或配對。",
             403 when action == "create" => "啟用碼有誤，請核對部署精靈。",
             403 => "沒有權限執行此操作。",
+            409 when action.StartsWith("collab/") => "邀請不符，或此裝置已有邀請。請先結束原邀請，或等 30 秒再試。",
             409 => "服務已啟用，請重新檢查網址後改用登入或配對。",
+            410 => "邀請已被使用、結束、過期或對方已離線。",
             429 => "嘗試次數過多，請稍後再試。",
             _ => "未收到 MyLink 預期的回應，請檢查網址和服務狀態。"
         }, status);

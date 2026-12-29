@@ -22,6 +22,7 @@ import {
 import type { Device, Session, Login, Pairing } from "../shared/model"
 import { api, ApiError, watchDevices } from "./client"
 import Topology from "./Topology.vue"
+import Collaboration from "./Collaboration.vue"
 
 type Mode = "create" | "join" | "login"
 type Action = "key" | "pair" | "remove" | "rename" | "help" | "logout"
@@ -33,6 +34,7 @@ const config = ref<{
   signedIn: boolean
   product?: string
   instance?: string
+  collaboration?: number
 }>()
 const personal = computed(() => config.value?.product === "mylink-personal")
 const connecting = ref(true),
@@ -404,6 +406,10 @@ onBeforeUnmount(() => {
           : "已配對此帳號。登出後需向管理者取得新的配對碼。"
       }}
     </p>
+    <Collaboration
+      v-if="personal && config.collaboration === 1 && config.instance && live"
+      :instance="config.instance"
+    />
   </main>
   <footer>MyLink <span>·</span> M1 裝置註冊與狀態同步</footer>
 

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import type { Session, Device } from "../shared/model"
+import { Invitations, InviteError } from "./invites"
 
 interface Env {
   REGISTRY: DurableObjectNamespace<Registry>
@@ -113,7 +114,10 @@ export default {
       })
     if (route === "live" && request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return fail("需要 WebSocket 連線。", 426)
-    if (AUTH_PATHS.has(route)) {
+    if (
+      AUTH_PATHS.has(route) ||
+      ["collab/create", "collab/guest/preview", "collab/guest/accept", "collab/guest/decline"].includes(route)
+    ) {
       const key = request.headers.get("CF-Connecting-IP") ?? "local"
       if (!(await env.AUTH_LIMIT.limit({ key })).success) return fail("嘗試次數過多，請稍後再試。", 429)
     }
@@ -124,6 +128,9 @@ export default {
 
 export class Registry extends DurableObject<Env> {
   private sql = this.ctx.storage.sql
+  private invites = new Invitations(this.ctx.storage, (id) =>
+    this.ctx.getWebSockets("d:" + id).some((ws) => ws.readyState === WebSocket.OPEN),
+  )
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -152,6 +159,7 @@ export class Registry extends DurableObject<Env> {
         return json({
           product: "mylink-personal",
           protocol: 1,
+          collaboration: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -159,6 +167,16 @@ export class Registry extends DurableObject<Env> {
         })
       }
       if (AUTH_PATHS.has(action)) return await this.signIn(action, body, request)
+      if (action.startsWith("collab/")) {
+        if (!this.env.PERSONAL_INSTANCE || body.instance !== this.env.PERSONAL_INSTANCE)
+          return fail("服務識別碼不符或服務尚未更新。", 409)
+        const operation = action.slice("collab/".length)
+        const guest = operation.startsWith("guest/")
+        if (guest && (request.headers.has("Cookie") || request.headers.has("Authorization")))
+          return fail("訪客請求不能使用私人登入資料。", 403)
+        const auth = guest ? null : await digest(cookie(request, "session"))
+        return json(await this.invites.act(operation, body, auth))
+      }
 
       const hash = await digest(cookie(request, "session"))
       const me = this.sql
@@ -230,7 +248,7 @@ export class Registry extends DurableObject<Env> {
           return fail("找不到操作。", 404)
       }
     } catch (e) {
-      if (e instanceof Invalid) return fail(e.message, e.status)
+      if (e instanceof Invalid || e instanceof InviteError) return fail(e.message, e.status)
       if (e instanceof SyntaxError) return fail("資料格式錯誤。", 400)
       throw e
     }
@@ -323,6 +341,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   private disconnect(id: string) {
+    this.invites.disconnect(id)
     for (const ws of this.ctx.getWebSockets("d:" + id)) ws.close(4001, "signed out")
   }
 
@@ -386,11 +405,13 @@ export class Registry extends DurableObject<Env> {
         .some((other) => other !== ws && other.readyState === WebSocket.OPEN)
     )
       return
+    this.invites.disconnect(me.id)
     this.sql.exec("UPDATE devices SET lastSeen=? WHERE id=?", Date.now(), me.id)
     this.publish(me.space)
   }
   alarm() {
     const now = Date.now()
+    this.invites.prune(now)
     for (const ws of this.ctx.getWebSockets()) {
       const me = ws.deserializeAttachment() as Link
       const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? me.connected

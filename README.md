@@ -1,17 +1,29 @@
-# MyLink Personal ｜ M1.2 Windows 用戶端與個人網址
+# MyLink Personal ｜ M1.3 校內同事協作邀請
 
 在自己的電腦開啟 **MyLink.exe**，填入個人 Cloudflare 服務網址，核對服務識別碼，即可啟用、登入或配對。每位使用者只需部署一套雲端服務。Windows 版與網頁版共用同一份裝置清單。
+
+## 邀請一位同事
+
+1. 在 Windows 版選「同事協作」，或從個人網站的裝置清單下方選「建立協作邀請」。
+2. 選「只傳檔案」或「請求協助」，填本次稱呼與裝置別名，再私下傳送完整邀請連結。
+3. 同事用 Windows 版貼上連結，或直接以瀏覽器開啟。接受後，雙方用校內電話或當面核對用途、別名和六位數字，各自按「核對相符，我同意」。
+
+![Windows 用戶端核對同事協作邀請](docs/windows-collaboration.png)
+
+**本版只建立一次性邀請與雙方同意紀錄。** 兩種用途都不會開放檔案、畫面、鍵鼠或剪貼簿。邀請由發出者的服務負責，五分鐘內限一位訪客使用。任一方可隨時結束。請勿把私人配對碼或管理者金鑰傳給同事。詳見[同事協作使用指南](docs/teacher-collaboration.md)。
+
+## 準備個人服務
 
 ![Windows 用戶端設定個人網址](docs/windows-start.png)
 
 | 你目前的狀態 | 接下來的操作 |
 |---|---|
 | 還沒有個人服務 | 解壓縮原始碼，雙擊 [Setup-MyLink.cmd](Setup-MyLink.cmd)。需要 Node.js 24（最低 22.19）。見[部署與驗收指南](docs/personal-setup.md) |
-| 已有 M1.1 Personal 網址 | 直接在 Windows 版填入原網址，免重新部署。只支援部署精靈產生的 HTTPS workers.dev 網址 |
+| 已有 M1.1 或 M1.2 網址 | 原裝置管理仍可使用。發出邀請前先用 [部署精靈更新既有服務](docs/personal-setup.md)，沿用原帳號與網址 |
 | 從 GitHub 下載原始碼 | 在建置電腦安裝 .NET 10 SDK，雙擊 [Build-MyLink-Windows.cmd](Build-MyLink-Windows.cmd)。產出 `artifacts/MyLink-win-x64/MyLink.exe`。見 [Windows 使用指南](docs/windows-client.md) |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用五分鐘配對碼加入，無須安裝開發工具 |
 
-此版支援即時上線、重新命名、配對、移除裝置及中斷後重連。關閉程式即停止回報。Windows 用戶端和同一台電腦的瀏覽器各算一台裝置。尚無背景常駐、桌面擷取、鍵鼠控制或傳檔。請勿把私人配對碼交給同事。下一階段 M1.3 會處理[獨立的校內協作邀請](docs/teacher-collaboration.md)。
+Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -53,6 +65,7 @@ npm run dev
 | 個人版一次性啟用碼 | 建立此服務的第一個帳號，僅初次啟用使用 | 直到首次成功註冊，自動作廢 |
 | 管理者登入金鑰 | 恢復管理者身分，用於建立配對碼及移除裝置 | 長期有效，只在建立帳號時顯示 |
 | 配對碼 | 將另一台裝置加入相同清單，沒有管理權 | 5 分鐘內限用一次，重發會使舊碼失效 |
+| 同事協作連結 | 單次協作核對，僅傳給預期的同事 | 從建立起最多五分鐘，接受後原連結即作廢 |
 | 登入工作階段 | 網頁版使用 HttpOnly Cookie，Windows 版由目前使用者的 DPAPI 保護本機設定 | 最長 7 天，登出或移除後失效 |
 
 配對後可看見同一清單內全部裝置名稱和上線狀態。移除持有登入金鑰的管理者裝置只能終止其工作階段，無法作廢已知的管理者金鑰。
@@ -66,6 +79,8 @@ npm run dev
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。正式進入桌面控制階段前必須分開實作操作授權與配對，並確認服務商的資料保存、位置和資安規範。
 
 ## 驗證
+
+`npm run collab:check` 使用兩個本機 Personal Worker、兩個瀏覽器環境和 SQLite 測試邀請。涵蓋一次性搶用、同意流程、取消、斷線、固定期限及訪客不傳登入 Cookie。需使用 8799 和 8800 連接埠。
 
 在 Windows 上執行 `npm ci`，再分別執行 `npm run check`、`npm run windows:check` 和 `npx playwright test --config playwright.isolation.config.ts`。Windows 整合測試需要 .NET 10 SDK、Edge 與本機連接埠 8797、8798，涵蓋原生 UI、服務切換、識別碼變更、連線恢復與瀏覽器配對。執行 `npm run windows:publish` 可產生並離線檢查 Windows 單檔版。
 

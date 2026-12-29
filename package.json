@@ -1,6 +1,6 @@
 {
   "name": "mylink-personal",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -16,6 +16,7 @@
     "test": "npm run build && playwright test",
     "check": "npm run typecheck && npm test && npm run setup:check && node scripts/wrangler.mjs deploy --dry-run",
     "windows:check": "npm run build && dotnet build windows/MyLink.Tests -c Release && playwright test --config playwright.windows.config.ts",
+    "collab:check": "npm run build && playwright test --config playwright.collab.config.ts",
     "windows:publish": "Build-MyLink-Windows.cmd --ci",
     "deploy": "npm run setup",
     "deploy:legacy": "npm run typecheck && npm run build && node scripts/wrangler.mjs deploy",

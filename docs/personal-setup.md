@@ -15,7 +15,14 @@
 1. 選「登入 Cloudflare」並在官方頁面授權。沒有帳號時先由本人[免費註冊](https://dash.cloudflare.com/sign-up)。精靈不會替你開帳號或選購服務。
 2. 授權範圍包含查看使用者與帳號及管理 Workers 腳本。Wrangler 另使用離線授權維持登入。精靈使用獨立的 Wrangler 設定，Windows 位置在 `%LOCALAPPDATA%\MyLink\Personal`，不會沿用一般命令列的登入。下次可選「使用 MyLink 已儲存的登入」。
 3. 選擇帳號，按「讀取帳號子網域」。已建立的 workers.dev 子網域會沿用。若沒有，請填入想使用的新子網域，確認部署後才會向 Cloudflare 申請。這是帳號層級的設定，會影響同帳號之後建立的服務。
-4. 輸入 Worker 名稱，預設為 `mylink-personal`。精靈會顯示完整網址，如 `https://mylink-personal.teacher-example.workers.dev`。遇到同名 Worker 時停下，不執行更新。若已有可用服務，請直接使用原網址。
+4. 輸入 Worker 名稱，預設為 `mylink-personal`。精靈會顯示完整網址，如 `https://mylink-personal.teacher-example.workers.dev`。新建時遇到同名 Worker 會停止。原服務要升級請改用下方的更新流程。
+
+## 更新已啟用的 M1.1 或 M1.2 服務
+
+1. 使用 M1.3 的 `Setup-MyLink.cmd`，登入原 Cloudflare 帳號並讀取子網域。輸入原 Worker 名稱，選「檢查既有服務更新」。
+2. 對照原服務網址及識別碼。精靈會從帳號的 [Worker 設定](https://developers.cloudflare.com/api/workers/legacy/scripts/script-and-version-settings/methods/get/)核對變數、Registry 資料庫綁定及原網站回報。未啟用、缺少可核對的資料庫識別碼、有其他自訂綁定或識別碼不符時會停止。請勿為了解除錯誤刪除舊服務。
+3. 確認後才勾選並按「確認更新」。這會替換既有網站和 Worker 程式。精靈會在上傳前再次核對服務與資料庫，使用 Wrangler 的 [`--keep-vars`](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deploy) 沿用原變數，不發新啟用碼。更新期間不要在其他地方同時部署。
+4. 驗證成功後重新開啟網站，確認原裝置清單和「同事協作」入口。Windows 版也要換成 M1.3 的 `MyLink.exe`。此流程在本機用模擬帳號及實際建置演練驗證，尚待正式帳號實測。
 
 ## 3. 確認部署及啟用
 
@@ -23,7 +30,7 @@
 
 精靈會檢查 HTTPS 網站、服務識別碼、協定版本與資料庫查詢。確認成功後，記下服務網址及識別碼。在 Windows 版選「首次啟用」，或按精靈的「開啟我的 MyLink」進入網頁版。使用啟用碼建立唯一的管理者帳號。請立即保存畫面提供的另一組管理者登入金鑰。啟用碼在首次註冊後即失效，無法再拿來登入。遺失啟用碼或管理者金鑰時，這一版沒有自動復原機制。
 
-看到「即時同步」後，在第一台按「新增裝置」，再到自己的第二台電腦開啟相同服務網址，按「配對裝置」輸入五分鐘配對碼。切勿把配對碼交給同事，它會讓對方看見這個帳號下全部裝置。未來的教師互控和檔案傳送將走獨立的[同事協作邀請](teacher-collaboration.md)。
+看到「即時同步」後，在第一台按「新增裝置」，再到自己的第二台電腦開啟相同服務網址，按「配對裝置」輸入五分鐘配對碼。切勿把配對碼交給同事，它會讓對方看見這個帳號下全部裝置。校內同事請改用[同事協作邀請](teacher-collaboration.md)。
 
 ## 4. 故障排除
 

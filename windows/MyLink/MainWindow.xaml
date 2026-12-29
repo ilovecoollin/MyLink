@@ -96,7 +96,7 @@
     <Grid Margin="26,24,26,24" MaxWidth="1140" x:Name="Body">
       <Grid.ColumnDefinitions><ColumnDefinition Width="242"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <DockPanel Margin="4,12,24,0">
-        <TextBlock DockPanel.Dock="Bottom" Text="Windows   /   M1.2" Foreground="#627595" FontSize="13" Margin="0,12"/>
+        <TextBlock DockPanel.Dock="Bottom" Text="Windows   /   M1.3" Foreground="#627595" FontSize="13" Margin="0,12"/>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <TextBlock x:Name="Section" Foreground="#2855DF" FontWeight="SemiBold" Text="個人服務"/>
@@ -115,7 +115,8 @@
           </Viewbox>
           <TextBlock x:Name="SideNote" Style="{StaticResource Note}" Text="每台電腦都使用同一個個人網址。完成配對後，就能在這裡看見彼此的連線狀態。"/>
           <StackPanel x:Name="AccountActions" Visibility="Collapsed">
-            <Button x:Name="ChangeButton" Content="更換個人網址" Click="Change" Margin="0,16,0,8"/>
+            <Button x:Name="CollabButton" Content="同事協作" Click="StartCollaboration" Margin="0,16,0,8" Style="{StaticResource Primary}"/>
+            <Button x:Name="ChangeButton" Content="更換個人網址" Click="Change" Margin="0,0,0,8"/>
             <Button x:Name="LogoutButton" Content="登出本機" Click="Logout" Foreground="#A13948" Background="Transparent"/>
           </StackPanel>
         </StackPanel>
@@ -136,6 +137,7 @@
                 <TextBlock FontSize="13" Text="例如 https://mylink.name.workers.dev" Foreground="{StaticResource Quiet}" Margin="0,7,0,18"/>
                 <Button x:Name="InspectButton" Content="檢查網址   →" Style="{StaticResource Primary}" Click="CheckAddress"/>
                 <Button x:Name="ResumeButton" Content="返回原服務" Margin="0,10,0,0" Click="Resume" Visibility="Collapsed"/>
+                <Button x:Name="GuestButton" Content="我收到同事邀請" Margin="0,10,0,0" Click="StartCollaboration"/>
                 <Border Style="{StaticResource Card}" Margin="0,24,0,0">
                   <StackPanel>
                     <TextBlock Text="還沒有網址？" FontWeight="Bold" Margin="0,0,0,6"/>
@@ -143,6 +145,53 @@
                   </StackPanel>
                 </Border>
                 <Button x:Name="ForgetButton" Click="Forget" Content="清除此電腦的設定" Visibility="Collapsed" Background="Transparent" Margin="0,12,0,0"/>
+              </StackPanel>
+              <StackPanel x:Name="CollabPage" Visibility="Collapsed">
+                <DockPanel>
+                  <Button x:Name="ReturnButton" DockPanel.Dock="Right" Content="返回" Click="ReturnFromCollaboration"/>
+                  <TextBlock Text="同事協作" Style="{StaticResource Title}"/>
+                </DockPanel>
+                <TextBlock Text="一對一邀請，五分鐘內有效。雙方只核對協作意願，不會加入私人裝置、傳送檔案或開放畫面與鍵鼠。" Style="{StaticResource Note}" Margin="0,10,0,12"/>
+                <WrapPanel x:Name="CollabModes">
+                  <RadioButton x:Name="SendOption" GroupName="direction" Content="邀請同事" Checked="CollabModeChanged" Margin="0,0,22,0"/>
+                  <RadioButton x:Name="ReceiveOption" GroupName="direction" Content="我收到邀請" Checked="CollabModeChanged"/>
+                </WrapPanel>
+                <StackPanel x:Name="NewInvite">
+                  <TextBlock Text="這次想做什麼？" Style="{StaticResource Label}"/>
+                  <WrapPanel>
+                    <RadioButton x:Name="FilePurpose" Content="只傳檔案" IsChecked="True" Margin="0,0,22,0"/>
+                    <RadioButton x:Name="HelpPurpose" Content="請求協助"/>
+                  </WrapPanel>
+                </StackPanel>
+                <StackPanel x:Name="ReceivedInvite" Visibility="Collapsed">
+                  <TextBlock Text="完整邀請連結" Style="{StaticResource Label}"/>
+                  <TextBox x:Name="InviteBox" TextWrapping="Wrap" IsUndoEnabled="False" MaxLength="320" MinHeight="62" AutomationProperties.Name="完整邀請連結"/>
+                  <TextBlock Text="先確認連結來自本人。檢查時會聯絡邀請方的服務，不會傳送私人登入資料。" Style="{StaticResource Note}" Margin="0,8"/>
+                  <Button x:Name="PreviewButton" Content="檢查邀請" Click="PreviewInvitation" Style="{StaticResource Primary}"/>
+                </StackPanel>
+                <Border x:Name="CollabInfo" Style="{StaticResource Card}" Visibility="Collapsed">
+                  <StackPanel>
+                    <DockPanel>
+                      <TextBlock x:Name="InviteClock" DockPanel.Dock="Right" Foreground="{StaticResource Quiet}"/>
+                      <TextBlock x:Name="InvitePurpose" FontWeight="Bold" Foreground="#2148BB"/>
+                    </DockPanel>
+                    <TextBlock x:Name="InviteAddress" Style="{StaticResource Note}" FontSize="13" Margin="0,5"/>
+                    <TextBlock x:Name="InviteParties" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="CheckDigits" FontFamily="Consolas" FontWeight="Bold" FontSize="30" Foreground="#2148BB" Margin="0,8,0,0"/>
+                  </StackPanel>
+                </Border>
+                <TextBlock x:Name="InviteStatus" Style="{StaticResource Note}" Margin="0,10,0,6"/>
+                <StackPanel x:Name="AliasForm">
+                  <TextBlock Text="本次稱呼與裝置別名，例如「林老師・教室筆電」" Style="{StaticResource Label}"/>
+                  <TextBox x:Name="AliasBox" MaxLength="32" AutomationProperties.Name="本次稱呼與裝置別名"/>
+                  <Button x:Name="SendButton" Margin="0,12,0,0" Click="SubmitInvitation" Style="{StaticResource Primary}"/>
+                </StackPanel>
+                <StackPanel x:Name="ShareInvitation" Visibility="Collapsed">
+                  <TextBox x:Name="ShareLink" IsUndoEnabled="False" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="14"/>
+                  <Button Content="複製邀請" Click="CopyInvitation" Margin="0,10,0,0"/>
+                </StackPanel>
+                <Button x:Name="MatchButton" Content="核對相符，我同意" Click="Match" Style="{StaticResource Primary}" Visibility="Collapsed" Margin="0,8,0,0"/>
+                <Button x:Name="EndButton" Click="EndCollaboration" Foreground="#A13948" Background="Transparent" Margin="0,8,0,0" Visibility="Collapsed"/>
               </StackPanel>
               <StackPanel x:Name="AuthPage" Visibility="Collapsed">
                 <TextBlock Text="加入個人服務" Style="{StaticResource Title}"/>
@@ -174,6 +223,7 @@
                   <Button x:Name="BackButton" Content="返回設定" Margin="0,0,10,0" Click="Change"/>
                   <Button x:Name="EnterButton" Style="{StaticResource Primary}" Click="SignIn" IsEnabled="False"/>
                 </DockPanel>
+                <Button Content="我收到同事邀請" Click="StartCollaboration" Background="Transparent" Margin="0,8,0,0"/>
               </StackPanel>
               <StackPanel x:Name="KeyPage" Visibility="Collapsed">
                 <TextBlock Text="保存管理者登入金鑰" Style="{StaticResource Title}"/>

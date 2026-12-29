@@ -9,14 +9,17 @@ const profile = { id, name: "教學用帳號" }
 function fakeApi(options = {}) {
   const calls = []
   let domain = options.newDomain ? null : "test-teacher"
-  let instance = null
+  let instance = options.update ? "1a1a1a1a-1234-4bba-9111-1234567890ab" : null
+  let published = false
   const invoke = async (args, account) => {
     calls.push({ args, account })
     if (args[0] === "login") return ""
     if (args[0] === "whoami") return JSON.stringify({ loggedIn: true, accounts: [profile] })
     if (args[0] === "auth") return JSON.stringify({ type: "oauth", token: "not-a-real-token" })
     if (args[0] === "deploy" && !args.includes("--dry-run")) {
-      instance = args.find((x) => x.startsWith("PERSONAL_INSTANCE:")).split(":")[1]
+      if (!args.includes("--keep-vars"))
+        instance = args.find((x) => x.startsWith("PERSONAL_INSTANCE:")).split(":")[1]
+      published = true
       if (options.fail) throw new Error("private debug text")
     }
     return ""
@@ -30,7 +33,23 @@ function fakeApi(options = {}) {
       if (url.endsWith("/subdomain")) {
         if (init.method === "PUT") domain = JSON.parse(init.body).subdomain
         if (domain) return Response.json({ success: true, result: { subdomain: domain } })
-      } else if (options.exists) return Response.json({ success: true, result: { bindings: [] } })
+      } else if (options.update)
+        return Response.json({
+          success: true,
+          result: {
+            bindings: [
+              { name: "PERSONAL_INSTANCE", type: "plain_text", text: instance },
+              { name: "ACTIVATION_HASH", type: "plain_text", text: "f".repeat(64) },
+              {
+                name: "REGISTRY",
+                type: "durable_object_namespace",
+                class_name: "Registry",
+                namespace_id: options.namespace ?? "original",
+              },
+            ],
+          },
+        })
+      else if (options.exists) return Response.json({ success: true, result: { bindings: [] } })
       return Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 })
     }
     assert.equal(init.headers, undefined)
@@ -39,7 +58,8 @@ function fakeApi(options = {}) {
         product: "mylink-personal",
         protocol: 1,
         instance: options.unverified ? "mismatch" : instance,
-        registration: true,
+        registration: !options.update,
+        collaboration: published ? 1 : undefined,
       })
     }
     return new Response('<div id="app"></div>')
@@ -56,6 +76,60 @@ test("檢查名稱，啟用碼不出現在上傳參數與伺服器設定", () =>
   assert.ok(args.includes("--strict"))
   assert.ok(!args.join(" ").includes(plan.activation))
   assert.ok(args.some((v) => /^ACTIVATION_HASH:[a-f0-9]{64}$/.test(v)))
+})
+
+test("升級必須明確確認，保留原變數及識別碼，資料庫變動時停止", async () => {
+  const options = { update: true }
+  const { cloud, calls } = fakeApi(options)
+  const { command } = newSession(cloud)
+  await command("accounts")
+  await command("select", { account: id })
+  await assert.rejects(command("prepare", { name: "mylink" }), /同名/)
+  const { plan } = await command("upgrade", { name: "mylink" })
+  assert.equal(plan.update, true)
+  assert.equal(plan.activation, undefined)
+  assert.equal(plan.verifier, undefined)
+  const confirm = { instance: plan.instance, confirm: true }
+  await assert.rejects(command("publish", confirm))
+  options.namespace = "changed"
+  await assert.rejects(command("publish", { ...confirm, update: true }), /資料庫已變更/)
+  assert.equal(
+    calls.some((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run")),
+    false,
+  )
+  options.namespace = "original"
+  const final = await command("publish", { ...confirm, update: true })
+  assert.equal(final.result.verified, true)
+  assert.equal(final.plan.instance, plan.instance)
+  const publish = calls.find((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run"))
+  assert.ok(publish.args.includes("--keep-vars"))
+  assert.ok(!publish.args.includes("--var"))
+  assert.ok(!calls.some((c) => c.method === "PUT"))
+})
+
+test("精靈的更新頁顯示原服務且不提供新的啟用碼", async (t) => {
+  const { cloud, calls } = fakeApi({ update: true })
+  const { url, stop } = await startSetup({ cloud })
+  t.after(stop)
+  const browser = await chromium.launch({
+    channel: process.env.MYLINK_BROWSER || (process.platform === "win32" ? "msedge" : undefined),
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(12_000)
+  const button = (name) => page.getByRole("button", { name, exact: true })
+  await page.goto(url)
+  await button("登入 Cloudflare").click()
+  await button("讀取帳號子網域").click()
+  await button("檢查既有服務更新").click()
+  await page.getByText("確認更新至 M1.3").waitFor()
+  assert.equal(await page.getByText("一次性啟用碼", { exact: true }).count(), 0)
+  assert.equal(await button("確認更新").isEnabled(), false)
+  assert.ok(!calls.some((c) => c.args?.[0] === "deploy"))
+  await page.getByRole("checkbox").check()
+  await button("確認更新").click()
+  await page.getByText("你的 MyLink 已就緒").waitFor()
+  assert.equal(await page.getByTestId("instance").innerText(), "1a1a1a1a-1234-4bba-9111-1234567890ab")
 })
 
 test("缺少同意、帳號錯誤、同名服務及權限不明時都不寫入", async () => {

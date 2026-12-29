@@ -84,7 +84,7 @@ async function act(action, input = {}) {
       selected.value = result.account || result.accounts[0]?.id || ""
     }
     if (action === "accounts" || action === "login" || action === "select") base.value = ""
-    if (action === "prepare") agreement.value = false
+    if (action === "prepare" || action === "upgrade") agreement.value = false
   } catch (e) {
     error.value =
       e instanceof TypeError ? "無法連上本機精靈。請確認命令視窗仍開啟，或重開 Setup-MyLink.cmd。" : e.message
@@ -188,7 +188,7 @@ onMounted(() => act("state"))
         </template>
         <template v-if="step === 2">
           <h2>設定服務網址</h2>
-          <p>選擇自己管理的帳號。精靈只建立新服務，遇到同名 Worker 會停下來。</p>
+          <p>建立新服務遇到同名 Worker 會停止。已啟用的個人服務請輸入原名稱並選「檢查既有服務更新」。</p>
           <label
             >Cloudflare 帳號
             <select v-model="selected" :disabled="!!pending" @change="base = ''">
@@ -223,6 +223,15 @@ onMounted(() => act("state"))
             /></label>
             <div class="notice address">{{ target }}</div>
             <button class="primary" :disabled="!!pending">檢查名稱與設定<ArrowRight /></button>
+            <button
+              v-if="data.domain"
+              type="button"
+              class="quiet"
+              :disabled="!!pending"
+              @click="act('upgrade', { name: worker })"
+            >
+              檢查既有服務更新
+            </button>
           </form>
           <button
             v-else
@@ -235,13 +244,25 @@ onMounted(() => act("state"))
           <button class="quiet" :disabled="!!pending" @click="changeAccount"><ChevronLeft />返回登入</button>
         </template>
         <template v-if="step === 3 || step === 4">
-          <h2>{{ step === 3 ? "確認並保存啟用碼" : failed ? "尚未確認服務狀態" : "你的 MyLink 已就緒" }}</h2>
+          <h2>
+            {{
+              step === 3
+                ? data.plan.update
+                  ? "確認更新至 M1.3"
+                  : "確認並保存啟用碼"
+                : failed
+                  ? "尚未確認服務狀態"
+                  : "你的 MyLink 已就緒"
+            }}
+          </h2>
           <p>
             {{
               step === 3
-                ? "部署後，登入頁會公開在以下網址。請核對帳號與網址，只有持有啟用碼的人才能建立第一個帳號。"
+                ? data.plan.update
+                  ? "此次將替換現有網站和 Worker 程式，沿用服務識別碼與原資料庫。請先核對名稱、網址與識別碼。"
+                  : "部署後，登入頁會公開在以下網址。請核對帳號與網址，只有持有啟用碼的人才能建立第一個帳號。"
                 : failed
-                  ? "請保留啟用碼並稍後重試驗證。此操作不會重新上傳。"
+                  ? "請稍後重試驗證。此操作不會重新上傳。"
                   : "服務識別碼、資料庫與首頁已通過檢查。"
             }}
           </p>
@@ -261,7 +282,7 @@ onMounted(() => act("state"))
             </div>
             <small>服務識別碼（Windows 用戶端核對用）</small>
             <code data-testid="instance">{{ data.plan.instance }}</code>
-            <template v-if="data.result?.registration !== false">
+            <template v-if="!data.plan.update && data.result?.registration !== false">
               <small>一次性啟用碼</small>
               <div class="line">
                 <code>{{ data.plan.activation }}</code><button
@@ -280,18 +301,20 @@ onMounted(() => act("state"))
               將為此 Cloudflare 帳號建立 {{ data.plan.subdomain }}.workers.dev 子網域。
             </p>
             <label class="consent"
-              ><input
-                type="checkbox"
-                :disabled="!!pending"
-                v-model="agreement"
-              />我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。</label
+              ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
+                data.plan.update
+                  ? "我已核對原服務，同意以 M1.3 更新此網站和 Worker。"
+                  : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
+              }}</label
             >
             <button
               class="primary"
               :disabled="!!pending || !agreement"
-              @click="act('publish', { instance: data.plan.instance, confirm: agreement })"
+              @click="
+                act('publish', { instance: data.plan.instance, confirm: agreement, update: data.plan.update })
+              "
             >
-              確認部署 <Cloud />
+              {{ data.plan.update ? "確認更新" : "確認部署" }} <Cloud />
             </button>
             <button class="quiet" :disabled="!!pending" @click="act('back')"><ChevronLeft />修改設定</button>
           </template>
@@ -323,5 +346,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · M1.2 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · M1.3 <span>雲端部署精靈</span></footer>
 </template>

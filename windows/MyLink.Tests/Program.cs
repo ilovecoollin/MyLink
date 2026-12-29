@@ -223,9 +223,62 @@ internal static class Program
         Expect(view.Rows.Items.Count == 1 && view.Instance.Text == second.Instance.ToString(), "Second service only");
         await Denied(() => a.SignIn(first, Entry.Join, "舊配對", "desktop", pending), 401);
         await a.Remove(again, oldId);
+        await CheckCollaboration(view, a, b, again);
         await Click(view, view.ChangeButton);
         store.Forget();
         Console.WriteLine("PASS successful service switch and old session revocation");
         Console.WriteLine("WEB-PAIR=" + (await a.Pair(again)).Code);
+    }
+
+    private static async Task CheckCollaboration(MainWindow host, PersonalService a, PersonalService b, Profile admin)
+    {
+        const string example = "https://colleague.teacher.workers.dev";
+        var guestStore = new ProfileStore(Path.Combine("artifacts", $"colleague-{Guid.NewGuid():N}.dat"));
+        var guest = new MainWindow(guestStore, s => s == example ? b : a);
+        await guest.Start();
+        guest.AddressBox.Text = a.Address;
+        await Click(guest, guest.InspectButton);
+        guest.Confirm.IsChecked = true;
+        guest.DeviceBox.Text = "私人裝置";
+        guest.SecretBox.Password = (await a.Pair(admin)).Code;
+        await Click(guest, guest.EnterButton);
+        await Until(() => guest.Status.Text == "即時同步", "Guest own service online");
+        var device = (await a.Me(admin)).Devices.Single(d => d.Name == "私人裝置");
+        await Click(host, host.CollabButton);
+        host.HelpPurpose.IsChecked = true;
+        host.AliasBox.Text = "林老師・教室電腦";
+        await Click(host, host.SendButton);
+        Expect(host.ShareLink.Text.StartsWith(b.Address + "/#mli1="), "Invitation link: " + host.Message.Text);
+        var link = host.ShareLink.Text.Replace(b.Address, example);
+        foreach (var invalid in new[] { link.Replace("https:", "http:"), link.Replace(example, example + "/other"),
+            link + "&more", "1234-5678", link.Replace("colleague.", "x@colleague.") })
+        {
+            try { InvitationLink.Parse(invalid); throw new InvalidOperationException("Accepted malformed link"); }
+            catch (ClientError) { }
+        }
+        await Click(guest, guest.CollabButton);
+        guest.ReceiveOption.IsChecked = true;
+        guest.InviteBox.Text = link;
+        await Click(guest, guest.PreviewButton);
+        Expect(guest.InviteParties.Text.Contains("林老師") && guest.InvitePurpose.Text.StartsWith("請求協助"),
+            "Isolated preview: " + guest.Message.Text);
+        guest.AliasBox.Text = "陳老師・辦公室";
+        await Click(guest, guest.SendButton);
+        await Until(() => host.CheckDigits.Text.Length == 6, "Host sees verification");
+        Expect(guest.CheckDigits.Text == host.CheckDigits.Text && host.ShareLink.Text == "", "Same code on both sides");
+        Preview(host, "windows-collaboration");
+        await Click(host, host.MatchButton);
+        Expect(host.InviteStatus.Text.Contains("等候"), "Host cannot approve unilaterally");
+        await Click(guest, guest.MatchButton);
+        await Until(() => host.InviteStatus.Text.Contains("成立") && guest.InviteStatus.Text.Contains("成立"), "Mutual consent");
+        await Click(guest, guest.EndButton);
+        await Until(() => host.Message.Text.Contains("結束"), "Remote stop");
+        await Click(host, host.ReturnButton);
+        await Click(guest, guest.ReturnButton);
+        Expect(host.Rows.Items.Count == 1 && guest.Rows.Items.Count == 2, "Independent private directories");
+        await a.Remove(admin, device.Id);
+        await Until(() => guest.AuthPage.Visibility == Visibility.Visible, "Guest still connected to own service");
+        guestStore.Forget();
+        Console.WriteLine("PASS WPF invitation between independent services, consent, stop and directory isolation");
     }
 }

@@ -82,7 +82,7 @@ public partial class MainWindow : Window
 
     private void Page(StackPanel panel)
     {
-        foreach (var page in new[] { AddressPage, AuthPage, KeyPage, DevicesPage })
+        foreach (var page in new[] { AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
         AccountActions.Visibility = VisibleIf(panel == DevicesPage);
         Scroll.ScrollToTop();
@@ -98,6 +98,7 @@ public partial class MainWindow : Window
 
     private void Stop()
     {
+        ResetCollaboration();
         live?.Cancel();
         live?.Dispose();
         live = null;

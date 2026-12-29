@@ -68,7 +68,14 @@ export function planFor(account, name, subdomain, createDomain) {
 
 export function deployArgs(plan, dry) {
   // Deploy only the verifier. The owner later supplies the code over HTTPS.
-  const verifier = createHash("sha256").update(plan.activation).digest("hex")
+  const vars = plan.update
+    ? ["--keep-vars"]
+    : [
+        "--var",
+        `PERSONAL_INSTANCE:${plan.instance}`,
+        "--var",
+        `ACTIVATION_HASH:${createHash("sha256").update(plan.activation).digest("hex")}`,
+      ]
   return [
     "deploy",
     "--config",
@@ -79,10 +86,7 @@ export function deployArgs(plan, dry) {
     "--strict",
     "--assets",
     assetDir,
-    "--var",
-    `PERSONAL_INSTANCE:${plan.instance}`,
-    "--var",
-    `ACTIVATION_HASH:${verifier}`,
+    ...vars,
     ...(dry ? ["--dry-run"] : []),
   ]
 }
@@ -179,7 +183,72 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
     const found = await cloud(account, `scripts/${validateLabel(name)}/settings`)
     if (found !== null) throw new SetupError("此帳號已有同名 Worker。為保留既有資料，請換一個名稱。")
   }
+  // Only explicitly requested upgrades can replace a standard Personal service.
+  async function existing(account, name, subdomain) {
+    validateLabel(name)
+    validateLabel(subdomain)
+    if ((await domain(account)) !== subdomain) throw new SetupError("子網域已更改，請重新選擇帳號。")
+    const settings = await cloud(account, `scripts/${name}/settings`)
+    const bindings = settings?.bindings
+    if (!Array.isArray(bindings)) throw new SetupError("找不到既有服務，未執行更新。")
+    const variable = (key) => bindings.find((b) => b.name === key && b.type === "plain_text")?.text
+    const instance = variable("PERSONAL_INSTANCE")
+    const verifier = variable("ACTIVATION_HASH")
+    const registry = bindings.find((b) => b.name === "REGISTRY" && b.type === "durable_object_namespace")
+    if (
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(instance) ||
+      !/^[a-f0-9]{64}$/.test(verifier) ||
+      registry?.class_name !== "Registry" ||
+      (registry.script_name && registry.script_name !== name) ||
+      !registry.namespace_id ||
+      bindings.some(
+        (b) => !["PERSONAL_INSTANCE", "ACTIVATION_HASH", "REGISTRY", "AUTH_LIMIT"].includes(b.name),
+      )
+    )
+      throw new SetupError("無法確認為標準 MyLink Personal 服務或資料庫，已停止更新。")
+    const url = `https://${name}.${subdomain}.workers.dev`
+    let config
+    try {
+      const res = await request(url + "/api/config", {
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      })
+      if (res.ok) config = await res.json()
+    } catch {
+      /* unavailable deployments cannot be updated through this flow */
+    }
+    if (
+      config?.product !== "mylink-personal" ||
+      config.protocol !== 1 ||
+      config.instance !== instance ||
+      config.registration !== false ||
+      (config.collaboration !== undefined && config.collaboration !== 1)
+    )
+      throw new SetupError("服務未啟用、版本不相容或識別碼不符，請先檢查原服務。")
+    return {
+      account,
+      name,
+      subdomain,
+      url,
+      instance,
+      update: true,
+      createDomain: false,
+      namespace: registry.namespace_id,
+      verifier,
+    }
+  }
   async function preflight(plan) {
+    if (plan.update) {
+      const current = await existing(plan.account, plan.name, plan.subdomain)
+      if (
+        current.instance !== plan.instance ||
+        current.namespace !== plan.namespace ||
+        current.verifier !== plan.verifier
+      )
+        throw new SetupError("預覽後服務或資料庫已變更，停止更新。")
+      return current.subdomain
+    }
     const actual = await domain(plan.account)
     if (actual !== plan.subdomain && !(plan.createDomain && actual === null))
       throw new SetupError("帳號的子網域已改變，請重新選取帳號以核對網址。")
@@ -219,7 +288,9 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
         if (
           config.product === "mylink-personal" &&
           config.protocol === 1 &&
-          config.instance === plan.instance
+          config.instance === plan.instance &&
+          config.collaboration === 1 &&
+          (!plan.update || config.registration === false)
         ) {
           const page = await request(plan.url + "/", { redirect: "error", signal: AbortSignal.timeout(5500) })
           if (page.ok && (await page.text()).includes('id="app"'))
@@ -234,7 +305,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
   async function publish(plan, progress) {
     progress("建置個人版，檢查部署設定")
     await check(plan)
-    progress("重新核對子網域及 Worker 名稱")
+    progress(plan.update ? "再次核對既有服務和資料庫" : "重新核對子網域及 Worker 名稱")
     const current = await preflight(plan)
     if (current === null) {
       progress("建立您確認的 workers.dev 子網域")
@@ -242,7 +313,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
       if (data.subdomain !== plan.subdomain) throw new SetupError("子網域與確認的名稱不同，已停止部署。")
       await vacant(plan.account, plan.name)
     }
-    progress("上傳網站與 Worker，建立裝置資料庫")
+    progress(plan.update ? "更新網站與 Worker，沿用原裝置資料庫" : "上傳網站與 Worker，建立裝置資料庫")
     let completed = true
     try {
       await invoke(deployArgs(plan, false), plan.account, 180_000)
@@ -253,5 +324,5 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause } = {}) 
     const result = await verify(plan)
     return { ...result, completed }
   }
-  return { accounts, login, domain, preflight, check, publish, verify }
+  return { accounts, login, domain, existing, preflight, check, publish, verify }
 }

@@ -29,6 +29,7 @@ export function newSession(cloud) {
       url: plan.url,
       activation: plan.activation,
       instance: plan.instance,
+      update: Boolean(plan.update),
       createDomain: plan.createDomain,
       subdomain: plan.subdomain,
     },
@@ -57,6 +58,12 @@ export function newSession(cloud) {
         domain = await cloud.domain(selected.id)
         account = selected.id
         report("請選擇服務名稱")
+      } else if (action === "upgrade") {
+        if (!account || !domain) throw new SetupError("請選擇原服務所在的帳號。")
+        plan = undefined
+        report("核對既有 MyLink Personal、識別碼與資料庫")
+        plan = await cloud.existing(account, data.name, domain)
+        report("請確認要更新的服務網址與識別碼")
       } else if (action === "prepare") {
         if (!account) throw new SetupError("請先選擇帳號。")
         plan = undefined
@@ -69,7 +76,12 @@ export function newSession(cloud) {
         plan = undefined
         report("請重新設定服務名稱")
       } else if (action === "publish") {
-        if (!plan || data.instance !== plan.instance || data.confirm !== true)
+        if (
+          !plan ||
+          data.instance !== plan.instance ||
+          data.confirm !== true ||
+          Boolean(plan.update) !== (data.update === true)
+        )
           throw new SetupError("請先確認本次的服務網址及啟用碼。")
         result = await cloud.publish(plan, report)
         report(result.verified ? "個人服務已就緒" : "服務尚未通過驗證")

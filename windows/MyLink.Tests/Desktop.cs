@@ -386,6 +386,8 @@ internal static partial class Program
         public int DirectFrames;
         public int CloudFrames;
         public volatile int CloudDelay;
+        public TestOutput? Audio;
+        public bool NoOutput;
         public volatile Func<byte[]>? Pattern;
         public volatile Func<DesktopVideo, byte[]>? Stream;
         public bool Release() { Releases++; return true; }
@@ -588,6 +590,7 @@ internal static partial class Program
             {
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
+                CreateAudio = () => fake.Audio = new TestOutput(fake.NoOutput),
                 LocalNetworks = () => loopback ? [new LanAddress(IPAddress.Loopback, 32, 1000)] : []
             };
             view.OpeningDesktop += w =>
@@ -882,8 +885,9 @@ internal static partial class Program
             Console.WriteLine($"PASS authenticated loopback, 1080p synthetic frames in 2 s: {right.DirectFrames-start}");
             if (Environment.GetEnvironmentVariable("MYLINK_VIDEO_CHECK") == "1")
                 await MeasureVideo(remote, right);
+            await VerifySound(a, b, left, right);
             if (Environment.GetEnvironmentVariable("MYLINK_H264_CHECK") == "1")
-                await MeasureStream(remote, right);
+                await MeasureStream(remote, right, left);
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;
             a.DropLocalRoute();
@@ -893,6 +897,7 @@ internal static partial class Program
                 $"Disconnected on failover: {a.Message.Text} / {b.Message.Text}");
             await Until(() => !remote.Direct && a.PendingFrames == 2, "No pipelining on a delayed relay");
             Expect(!right.HighBandwidth, "Retained direct quality on relay");
+            await CheckAudioRoute(a, left, right, false);
             await VerifyButtons(remote, right);
             right.BlockInput = true;
             // The real pointer is always outside these offscreen test windows
@@ -920,6 +925,8 @@ internal static partial class Program
             await Until(() => remote.Direct && right.DirectFrames > beforeRetry + 2, "LAN never recovered");
             Expect(remote.HasFrame && remote.ActiveMode == CaptureMode.DXGI, "Recovery reset the viewer");
             Console.WriteLine("PASS automatic return to LAN on same call with reversed TCP direction");
+            await CheckAudioRoute(a, left, right, true);
+            await VerifyHostStop(a, b, left, right);
             right.Video = VideoStatus.Black;
             await Until(() => remote.Video == VideoStatus.Black, "Missing black frame warning");
             await Click(a, remote.OpenPlayer);
@@ -939,9 +946,14 @@ internal static partial class Program
             Expect(displayA.Active && left.VirtualDisplay && !displayB.Active, "Reversed virtual display roles");
             Console.WriteLine("PASS immediate two-way desktop after enabling virtual display on both live profiles");
             Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");
+            await Until(() => b.RemoteWindow?.Speaker.IsEnabled != false, "Missing audio on reverse call");
+            Expect(b.RemoteWindow != null, $"Reverse connection dropped: {a.Message.Text} / {b.Message.Text}");
+            await Click(b, b.RemoteWindow!.Speaker);
+            await Until(() => b.RemoteWindow?.SoundStatus.Contains("測試喇叭") == true, "Cannot start sound on reverse call");
             left.Available = false;
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
+            Expect(left.Audio!.Closed && right.Audio!.Closed, "Lock did not stop audio");
             b.AllowDesktop.IsChecked = false;
             b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             await Task.Delay(3100);
@@ -968,6 +980,7 @@ internal static partial class Program
                 right.Releases == beforeRelease + 1, "Relay reconnected or retained old output");
             await VerifyButtons(relayedWindow, right);
             Console.WriteLine("PASS relay input after same-size monitor replacement during capture");
+            await VerifySound(c, b, third, right);
             DoubleClick(a, "Code only");
             await Until(() => a.RemoteWindow == null, "Busy client accepted second call");
             Expect(c.RemoteWindow?.HasFrame == true, "Busy rejection interrupted original call");

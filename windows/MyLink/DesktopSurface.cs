@@ -23,6 +23,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     internal static readonly DesktopInput Diagnostics = new(DesktopAction.Frame, 0x4D4C, 6);
     internal static readonly DesktopInput Reset = new(DesktopAction.Release, 0x4D4C, 7);
     internal static readonly DesktopInput KeyboardOptions = new(DesktopAction.Frame, 0x4D4C, 8);
+    internal static readonly DesktopInput SoundOptions = new(DesktopAction.Frame, 0x4D4C, 9);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)

@@ -31,6 +31,10 @@ public partial class MainWindow
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
+        public bool SoundOffered, SoundReady, SoundBlocked;
+        public RemoteSound? Sound;
+        public byte SoundId;
+        public int PendingAudio;
         public InputStatus? LastInput;
         public RouteStatus? LastRoute;
         public long InputReportAt;
@@ -138,6 +142,8 @@ public partial class MainWindow
             if (call == current && viewer && current.Ready && current.VideoOptions && CanUseDesktop)
                 _ = SendPacket(current, [DesktopLan.ShowPlayer]);
         };
+        if (viewer) window.Speaker.Click += (_, _) => ToggleSound(current);
+        else window.StopSound.Click += (_, _) => BlockSound(current);
         OpeningDesktop?.Invoke(window);
         window.Show();
         RefreshDisplay();
@@ -186,6 +192,7 @@ public partial class MainWindow
     {
         if (call is not { } current) return;
         call = null;
+        CloseSound(current);
         display?.Release();
         RefreshDisplay();
         current.Timer.Stop();
@@ -289,6 +296,7 @@ public partial class MainWindow
     {
         current.LastRelay = Environment.TickCount64;
         if (data is [DesktopLan.Lease]) return;
+        if (current.Modern && ReceiveSound(current, data)) return;
         if (current.Viewer && current.Diagnostics)
         {
             if (current.KeyboardOptions && data is [DesktopLan.KeyboardReady])
@@ -530,6 +538,7 @@ public partial class MainWindow
                 var packet = await route.Read(current.Viewer ? 2 * 1024 * 1024 : 1025);
                 if (call != current || route != current.Lan || !current.Direct) return;
                 if (!CanUseDesktop) { EndDesktop(); return; }
+                if (current.Viewer && packet[0] == SoundData) { ReceiveSoundData(current, packet); continue; }
                 if (current.Viewer) await DisplayFrame(current, packet, true);
                 else ProcessControl(current, packet);
             }
@@ -571,7 +580,7 @@ public partial class MainWindow
             await route.Write(payload);
             // Drop the extra JPEG quality if transmission stalls. Keep the
             // two-frame window bounded to avoid queuing old pixels behind TCP.
-            if (route == current.Lan && !current.Viewer && payload.Length > 1)
+            if (route == current.Lan && !current.Viewer && payload.Length > 1 && payload[0] != SoundData)
             {
                 current.WriteMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 if (current.WriteMs > 40) current.CongestedUntil = Environment.TickCount64 + 2000;
@@ -615,6 +624,11 @@ public partial class MainWindow
         {
             current.KeyboardOptions = true;
             _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
+        }
+        else if (current.Modern && !current.SoundOffered)
+        {
+            current.SoundOffered = true;
+            _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
         }
         else if (current.Modern && current.Direct)
         {
@@ -761,6 +775,11 @@ public partial class MainWindow
             if (!current.Direct && current.LastRoute is { } reason)
                 _ = SendPacket(current, [DesktopLan.RouteReport, (byte)reason]);
         }
+        if (current.Modern && !current.SoundOffered && input == DesktopInput.SoundOptions)
+        {
+            current.SoundOffered = true;
+            _ = SendPacket(current, [SoundAvailable]);
+        }
         if (current.Modern && current.Direct && input.X == 0x4D56 && input.Y <= 256)
         {
             current.VideoRequested = input.Y < 256;
@@ -771,10 +790,11 @@ public partial class MainWindow
         if (!current.Processing) _ = RenderFrames(current);
     }
 
-    private static void PauseDisplay(Call current)
+    private void PauseDisplay(Call current)
     {
         if (current.WaitingForDisplay) return;
         current.WaitingForDisplay = true;
+        if (current.Sound != null) SoundFailed(current);
         current.Surface!.DisplayLost();
         current.Previous = null;
     }
@@ -893,6 +913,7 @@ public partial class MainWindow
                 if (current.Modern && current.Protected != current.Surface!.ProtectedContent)
                 {
                     current.Protected = current.Surface.ProtectedContent;
+                    if (current.Protected && current.Sound != null) SoundFailed(current);
                     _ = SendPacket(current, [DesktopLan.Protection, (byte)(current.Protected ? 1 : 0)]);
                 }
                 if (current.Protected) current.Mode = mode;

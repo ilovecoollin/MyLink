@@ -38,6 +38,7 @@ const run = (exe, args) =>
 const install = (...args) => {
   run(installer, ["/S", "/TEST", ...args])
   assert.ok(existsSync(client), "Missing installed app in isolated TEMP")
+  assert.deepEqual(readFileSync(join(folder, "Audio-LICENSE.txt")), readFileSync("windows/Audio-LICENSE.txt"))
   run(client, ["--check-package"])
   assert.ok(existsSync(shortcut), "Missing desktop shortcut")
   run(join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
@@ -56,6 +57,7 @@ const uninstall = async () => {
   run(join(folder, "Uninstall-MyLink.exe"), ["/S"])
   for (let i = 0; i < 150 && existsSync(join(folder, "Uninstall-MyLink.exe")); i++) await delay(100)
   assert.ok(!existsSync(client))
+  assert.ok(!existsSync(join(folder, "Audio-LICENSE.txt")))
   assert.ok(!existsSync(join(deploy, "node.exe")))
 }
 

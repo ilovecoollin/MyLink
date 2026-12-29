@@ -28,6 +28,9 @@ public partial class App : Application
         OpenSetup = e.Args is ["--setup"];
         if (e.Args is ["--check-package"])
         {
+            // Load both codecs from the package without opening any audio devices.
+            using var encoder = new RemoteSound(false, new WindowsAudio());
+            using var decoder = new RemoteSound(true, new WindowsAudio());
             // Exercise the packaged WPF resources without loading any saved profile.
             var window = new MainWindow();
             ((FrameworkElement)window.Content).Measure(new Size(944, 672));

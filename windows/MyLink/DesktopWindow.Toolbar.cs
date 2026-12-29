@@ -56,6 +56,39 @@ internal sealed partial class DesktopWindow
         return b;
     }
 
+    internal Button Speaker { get; } = new() { IsEnabled = false };
+    internal Button StopSound { get; } = new()
+    {
+        Content = "分享聲音中 · 停止", Visibility = Visibility.Collapsed, Background = Blue,
+        Foreground = Brushes.White, BorderThickness = new Thickness(0), Cursor = Cursors.Hand,
+        Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(0, 0, 4, 0)
+    };
+    private readonly TextBlock soundState = new() { Foreground = Brushes.LightSteelBlue,
+        Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+    internal string SoundStatus => soundState.Text;
+    internal bool Listening { get; private set; }
+
+    internal void ShowSound(bool available, bool on, string state)
+    {
+        Listening = on;
+        Speaker.IsEnabled = available;
+        const string speaker = "M2 8 H6 L11 4 V18 L6 14 H2 Z ";
+        ((Path)Speaker.Content).Data = Geometry.Parse(speaker + (on ?
+            "M14 8 Q17 11 14 14 M17 5 Q23 11 17 17" : "M15 9 L20 14 M15 14 L20 9"));
+        Speaker.Background = !available ? Brushes.SlateGray : on ? Brushes.SeaGreen : Navy;
+        var label = on ? "關閉遠端聲音" : "開啟遠端聲音";
+        Speaker.ToolTip = available ? label + "\n" + state : state;
+        AutomationProperties.SetName(Speaker, label);
+        soundState.Text = state;
+    }
+
+    internal void SharingSound(string? name)
+    {
+        StopSound.Visibility = name == null ? Visibility.Collapsed : Visibility.Visible;
+        StopSound.ToolTip = name == null ? null : "正在分享 " + name + "。點選後，本次連線將禁止再分享聲音。";
+        PlaceHost();
+    }
+
     private void BuildViewerBar(Grid root, Grid typing)
     {
         const string cross = "M5 5 L17 17 M17 5 L5 17";
@@ -87,6 +120,7 @@ internal sealed partial class DesktopWindow
         routeState.Margin = new Thickness(0, 4, 0, 3);
         details.Children.Add(routeState);
         details.Children.Add(inputState);
+        details.Children.Add(soundState);
         quality.Click += (_, _) => Toggle(details);
         row.Children.Add(quality);
         var display = IconButton("顯示與擷取", "M2 4 H20 V16 H2 Z M11 16 V19 M7 19 H15");
@@ -113,6 +147,9 @@ internal sealed partial class DesktopWindow
         close.Click += (_, _) => typing.Visibility = Visibility.Collapsed;
         typing.Children.Add(close);
         row.Children.Add(keyboard);
+        row.Children.Add(IconButton("遠端聲音", "M0 0 L1 1", existing: Speaker));
+        ToolTipService.SetShowOnDisabled(Speaker, true);
+        ShowSound(false, false, "遠端聲音需兩端皆為 v0.2.14 以上");
         var full = IconButton("全螢幕", "M3 9 V3 H9 M13 3 H19 V9 M19 13 V19 H13 M9 19 H3 V13");
         var previous = WindowState.Normal;
         full.Click += (_, _) =>
@@ -158,7 +195,7 @@ internal sealed partial class DesktopWindow
         toolbar.SizeChanged += (_, _) => Position();
         root.SizeChanged += (_, _) =>
         {
-            summary.MaxWidth = Math.Clamp(root.ActualWidth - 245, 90, 180);
+            summary.MaxWidth = Math.Clamp(root.ActualWidth - 281, 70, 180);
             drawer.MaxWidth = Math.Max(200, root.ActualWidth - 16);
             Position();
         };
@@ -227,6 +264,8 @@ internal sealed partial class DesktopWindow
         DockPanel.SetDock(position, Dock.Right);
         bar.Children.Add(Disconnect);
         bar.Children.Add(position);
+        DockPanel.SetDock(StopSound, Dock.Right);
+        bar.Children.Add(StopSound);
         bar.Children.Add(sharing);
         bar.Children.Add(status);
         Content = bar;
@@ -258,7 +297,7 @@ internal sealed partial class DesktopWindow
         var area = SystemParameters.WorkArea;
         sharing.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
         status.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        Width = Math.Min(expanded ? 416 : 164, area.Width);
+        Width = Math.Min((expanded ? 416 : 164) + (StopSound.Visibility == Visibility.Visible ? 128 : 0), area.Width);
         Left = Math.Max(area.Left, area.Left + area.Width * hostAnchor - Width);
         Top = bottom ? area.Bottom - Height : area.Top;
     }

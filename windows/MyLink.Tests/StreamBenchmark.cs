@@ -70,7 +70,7 @@ internal static partial class Program
 
     // The regular tests use synthetic pixels. An explicit, local-only playback
     // run can feed the same pipe from a full-screen, numbered test pattern.
-    private static async Task MeasureStream(DesktopWindow viewer, FakeSurface host)
+    private static async Task MeasureStream(DesktopWindow viewer, FakeSurface host, FakeSurface local)
     {
         string? player = Environment.GetEnvironmentVariable("MYLINK_TEST_PLAYER");
         using var test = player == null ? null : StartPattern(player);
@@ -144,6 +144,7 @@ internal static partial class Program
                 samples.Clear();
                 screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
                 double end = watch.Elapsed.TotalSeconds + (test == null ? 6 : 18);
+                var audio = MeasureSound(host.Audio!, local.Audio!.Sink!, watch, end);
                 while (watch.Elapsed.TotalSeconds < end)
                 {
                     await Task.Delay(95);
@@ -163,6 +164,7 @@ internal static partial class Program
                     Expect(host.LastKey >= pressed, "Lost keystroke during live stream");
                     keys.Add(Stopwatch.GetElapsedTime(pressed, host.LastKey).TotalMilliseconds);
                 }
+                await audio;
                 Expect(samples.Count > 60, "Stream stalled");
                 var gaps = samples.Zip(samples.Skip(1), (a,b) => b.Time - a.Time).Order().ToArray();
                 var elapsed = samples.Last().Time - samples.First().Time;

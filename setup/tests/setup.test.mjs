@@ -14,7 +14,13 @@ function fakeApi(options = {}) {
   const invoke = async (args, account) => {
     calls.push({ args, account })
     if (args[0] === "login") return ""
-    if (args[0] === "whoami") return JSON.stringify({ loggedIn: true, accounts: [profile] })
+    if (args[0] === "whoami")
+      return JSON.stringify({
+        loggedIn: true,
+        email: "owner@example.com",
+        authType: "OAuth Token",
+        accounts: [profile],
+      })
     if (args[0] === "auth") return JSON.stringify({ type: "oauth", token: "not-a-real-token" })
     if (args[0] === "deploy" && !args.includes("--dry-run")) {
       if (!args.includes("--keep-vars"))
@@ -60,6 +66,8 @@ function fakeApi(options = {}) {
         instance: options.unverified ? "mismatch" : instance,
         registration: !options.update,
         collaboration: published ? 1 : undefined,
+        emailLogin: published,
+        quality: 1,
       })
     }
     return new Response('<div id="app"></div>')
@@ -103,7 +111,8 @@ test("升級必須明確確認，保留原變數及識別碼，資料庫變動�
   assert.equal(final.plan.instance, plan.instance)
   const publish = calls.find((c) => c.args?.[0] === "deploy" && !c.args.includes("--dry-run"))
   assert.ok(publish.args.includes("--keep-vars"))
-  assert.ok(!publish.args.includes("--var"))
+  assert.ok(publish.args.some((arg) => /^LOGIN_EMAIL_HASH:[a-f0-9]{64}$/.test(arg)))
+  assert.ok(!publish.args.some((arg) => /^(PERSONAL_INSTANCE|ACTIVATION_HASH):|owner@example/.test(arg)))
   assert.ok(!calls.some((c) => c.method === "PUT"))
 })
 
@@ -122,14 +131,14 @@ test("精靈的更新頁顯示原服務且不提供新的啟用碼", async (t) =
   await button("登入 Cloudflare").click()
   await button("讀取帳號子網域").click()
   await button("檢查既有服務更新").click()
-  await page.getByText("確認更新至 M1.3").waitFor()
+  await page.getByText("確認更新至 v0.1.5").waitFor()
   assert.equal(await page.getByText("一次性啟用碼", { exact: true }).count(), 0)
   assert.equal(await button("確認更新").isEnabled(), false)
   assert.ok(!calls.some((c) => c.args?.[0] === "deploy"))
   await page.getByRole("checkbox").check()
   await button("確認更新").click()
   await page.getByText("你的 MyLink 已就緒").waitFor()
-  assert.equal(await page.getByTestId("instance").innerText(), "1a1a1a1a-1234-4bba-9111-1234567890ab")
+  assert.equal(await page.getByTestId("instance").count(), 0)
 })
 
 test("缺少同意、帳號錯誤、同名服務及權限不明時都不寫入", async () => {
@@ -258,8 +267,7 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   await click("檢查名稱與設定")
   const deploy = page.getByRole("button", { name: "確認部署", exact: true })
   await deploy.waitFor()
-  const instance = await page.getByTestId("instance").innerText()
-  assert.match(instance, /^[a-f0-9-]{36}$/)
+  assert.equal(await page.getByTestId("instance").count(), 0)
   assert.equal(await deploy.isEnabled(), false)
   assert.deepEqual(verified, [])
   assert.ok(!calls.some((c) => c.method === "PUT"))
@@ -270,8 +278,8 @@ test("瀏覽器操作四個步驟，新子網域經同意才建立，Cloudflare 
   await deploy.click()
   await page.getByText("你的 MyLink 已就緒").waitFor()
   assert.deepEqual(verified, [["https://mylink-personal.teacher-demo.workers.dev"]])
-  assert.equal(await page.getByTestId("instance").innerText(), instance)
-  assert.ok(calls.some((c) => c.args?.includes("PERSONAL_INSTANCE:" + instance)))
+  assert.equal(await page.getByTestId("instance").count(), 0)
+  assert.ok(calls.some((c) => c.args?.some((a) => /^PERSONAL_INSTANCE:[a-f0-9-]{36}$/.test(a))))
   assert.equal(
     await page.getByRole("link", { name: "開啟我的 MyLink" }).getAttribute("href"),
     "https://mylink-personal.teacher-demo.workers.dev",

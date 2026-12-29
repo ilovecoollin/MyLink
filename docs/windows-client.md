@@ -1,4 +1,4 @@
-# MyLink Personal M1.3 Windows 使用指南
+# MyLink Personal v0.1.5 Windows 使用指南
 
 ## 同事協作
 
@@ -8,7 +8,7 @@ Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電
 
 ## 安裝 MyLink Personal
 
-1. 開啟 `MyLink-Setup-0.1.4-win-x64.exe`，安裝位置為目前使用者的 `%LOCALAPPDATA%\Programs\MyLink Personal`。測試版尚未加上發行者數位簽章，請依機構規定核對來源。
+1. 開啟 `MyLink-Setup-0.1.5-win-x64.exe`，安裝位置為目前使用者的 `%LOCALAPPDATA%\Programs\MyLink Personal`。測試版尚未加上發行者數位簽章，請依機構規定核對來源。
 2. **第一台或管理服務的電腦**保留「Cloudflare 部署精靈」。完成時可直接啟動 MyLink 與精靈。請先在瀏覽器選「只做本機演練」，再按照[部署指南](personal-setup.md)操作。完整安裝已包含執行環境。
 3. **已有服務網址的電腦**取消勾選「Cloudflare 部署精靈」。啟動後填入個人網址，或按「我收到同事邀請」。
 
@@ -26,22 +26,33 @@ Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電
 
 1. 在兩台自己的電腦開啟相同的 `MyLink.exe`。一次設定一台。
 2. 貼上部署精靈給的完整網址，格式為 `https://服務名稱.個人子網域.workers.dev`。服務名稱和子網域使用部署時的英數字及連字號。按「檢查網址」。
-3. 比對畫面中的完整網址與服務識別碼。第一次使用可對照部署精靈。第二台電腦也可對照管理端「我的裝置」底部或新版網頁「新增裝置」中的識別碼。核對相符後才勾選確認。
+3. 確認完整網址是自己建立的服務，勾選「這是我自己的 MyLink 服務網址」。程式會在背景核對服務身分。
 4. 依下表選擇登入方式，填本機名稱。避免在名稱中輸入學籍、學生姓名或其他個資。
 
 | 情境 | 選項 | 要填的資料 |
 |---|---|---|
 | 剛部署，還沒有管理者 | 首次啟用 | 帳號名稱、部署精靈產生的 `mlp_` 啟用碼。成功後立即保存只顯示一次的 `ml1_` 管理者金鑰 |
 | 還原自己的管理者登入 | 管理者登入 | 首次啟用時儲存的 `ml1_` 金鑰。只在可信任的個人電腦使用 |
-| 加入另一台自己的電腦 | 配對裝置 | 管理者按「新增裝置」產生的 16 碼配對碼。限用一次，五分鐘內有效，可連同連字號貼上 |
+| 加入另一台自己的電腦 | Email 登入 | 自己部署時登入 Cloudflare 的信箱 |
+| 無法收信或仍使用舊版服務 | 備用配對 | 管理者按「備用配對碼」或舊版「新增裝置」產生的 16 碼配對碼。限用一次，五分鐘內有效，可連同連字號貼上 |
 
-舊版 M1.1 部署精靈已建立的個人服務可繼續使用。若舊版畫面沒有識別碼，請由本人在原部署帳號的 Worker 設定中查閱 `PERSONAL_INSTANCE`，核對與保留原網址。不要為了查識別碼覆蓋原服務。識別碼是公開的部署標記，可幫助發現填錯網址或服務被換掉，無法證明服務提供者的身分。切勿依陌生人提供的網址輸入管理者登入金鑰。
+## 在信箱確認登入
+
+按「寄送登入連結」後讓 MyLink 保持開啟。可在手機上開信，核對個人網址與你剛填的電腦名稱，按「確認登入」。新電腦約數秒後自動加入，不會取得管理者權限。若不是本人提出的要求，請拒絕或忽略，切勿轉寄。連結限用一次，十分鐘後失效。使用中的電腦也能按「取消登入」。若看不到 Email 選項，先[更新雲端服務](personal-setup.md)。
+
+## 狀態與更新
+
+![裝置卡片範例](windows-devices.png)
+
+綠燈為在線。每台支援測速的裝置連線後及每五分鐘下載 64 KiB 估算個人雲端連線速度。低於 1 Mbps 或逾時顯示黃燈。紅燈表示離線，灰燈表示暫時無法確認狀態。這項測量包括網路延遲，不代表兩台電腦間的桌面影像速度。
+
+v0.1.4 及更早版本請先手動安裝新版。從 v0.1.5 起，啟動和每 12 小時檢查 [GitHub 最新正式版](https://github.com/ilovecoollin/MyLink/releases/latest)。右上角可手動檢查。若有新版，按「更新至」並確認後才會下載。程式會比對官方 Release 的檔名、大小及 SHA-256，通過後關閉用戶端並開啟互動式安裝。安裝後請保留原個人網址，無須重新建立服務。
 
 ## 日常管理
 
 - 「即時同步」代表目前在線。關閉程式會中斷連線，不會背景常駐或隨開機啟動。網路暫時中斷會自動重試，電腦異常斷線時，對端可能要等一段時間才會看到離線。
 - 每台可重新命名自己。管理者另可重新產生或取消配對碼，也可移除其他裝置。移除會結束該裝置的登入。已知的管理者金鑰仍能再次登入。
-- 登入最長七天。重新開啟程式時會先檢查已記住的服務。登出會撤銷登入並保留本機裝置識別，配對者下次須請管理者再產生配對碼。使用共用電腦時請先登出。若複製金鑰，請注意剪貼簿歷程與同步。
+- 登入最長七天。重新開啟程式時會先檢查已記住的服務。登出會撤銷登入並保留本機裝置識別，下次可以重新透過信箱確認。使用共用電腦時請先登出。若複製金鑰，請注意剪貼簿歷程與同步。
 - 「更換個人網址」會中斷原本的即時連線。登入新服務前可按「返回設定」再按「返回原服務」。登入新服務且設定儲存成功後，程式才嘗試登出原服務。若原服務無法連線，請從原管理者清單移除舊裝置。
 - 「清除此電腦的設定」只清除這台電腦的記錄。它不會撤銷伺服器的登入，也不會刪除雲端資料。若識別碼變更，應先確認原部署狀態再決定是否清除與重新配對。
 
@@ -49,7 +60,7 @@ Windows 版讓自己的電腦共用一份裝置清單。只需在其中一台電
 
 設定存放在 `%LOCALAPPDATA%\MyLink\Client\personal.dat`。內容為網址、服務識別碼、裝置識別與有效的登入工作階段，使用 [Windows DPAPI 的 CurrentUser 範圍](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dataprotectionscope?view=windowsdesktop-10.0)保護。請勿將此檔案複製給別人。Windows 版不在此檔案記錄管理者登入金鑰、啟用碼或配對碼。同一 Windows 帳戶內執行的其他程式仍有機會讀取這份設定。
 
-應用只向核對過的服務送出 HTTPS 和 WSS 請求，未開放入站連接埠。第一次檢查使用不含登入資料的公開查詢。原生版不載入服務提供的網頁程式。HTTP 與 WebSocket 皆禁用自動重新導向，避免自訂 Cookie 隨請求被帶往其他目的地。實作參考 [.NET HTTP 重新導向設定](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.socketshttphandler.allowautoredirect?view=net-10.0)及 [ClientWebSocket.ConnectAsync](https://learn.microsoft.com/en-us/dotnet/api/system.net.websockets.clientwebsocket.connectasync?view=net-10.0)。
+裝置資料透過核對過的個人服務傳送。軟體更新另會連線至 GitHub，無須提供 MyLink 帳號或裝置資料，未開放入站連接埠。第一次檢查使用不含登入資料的公開查詢。原生版不載入服務提供的網頁程式。HTTP 與 WebSocket 皆禁用自動重新導向，避免自訂 Cookie 隨請求被帶往其他目的地。實作參考 [.NET HTTP 重新導向設定](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.socketshttphandler.allowautoredirect?view=net-10.0)及 [ClientWebSocket.ConnectAsync](https://learn.microsoft.com/en-us/dotnet/api/system.net.websockets.clientwebsocket.connectasync?view=net-10.0)。
 
 ## 驗收
 

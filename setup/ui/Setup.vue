@@ -248,7 +248,7 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "確認更新至 M1.3"
+                  ? "確認更新至 v0.1.5"
                   : "確認並保存啟用碼"
                 : failed
                   ? "尚未確認服務狀態"
@@ -259,11 +259,11 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "此次將替換現有網站和 Worker 程式，沿用服務識別碼與原資料庫。請先核對名稱、網址與識別碼。"
+                  ? "此次將替換現有網站和 Worker 程式，沿用原資料庫與裝置。請核對帳號和網址。"
                   : "部署後，登入頁會公開在以下網址。請核對帳號與網址，只有持有啟用碼的人才能建立第一個帳號。"
                 : failed
                   ? "請稍後重試驗證。此操作不會重新上傳。"
-                  : "服務識別碼、資料庫與首頁已通過檢查。"
+                  : "服務、資料庫與首頁已通過檢查。"
             }}
           </p>
           <div class="summary">
@@ -280,8 +280,12 @@ onMounted(() => act("state"))
                 <Check v-if="copied === 'url'" /><Copy v-else />
               </button>
             </div>
-            <small>服務識別碼（Windows 用戶端核對用）</small>
-            <code data-testid="instance">{{ data.plan.instance }}</code>
+            <small>新電腦登入信箱</small>
+            <b>{{ profile?.email }}</b>
+            <p>
+              請先到 Cloudflare 的「運算 → 電子郵件服務 → Email Routing → Destination
+              Addresses」驗證此收件地址，再使用 Email 登入。
+            </p>
             <template v-if="!data.plan.update && data.result?.registration !== false">
               <small>一次性啟用碼</small>
               <div class="line">
@@ -303,7 +307,7 @@ onMounted(() => act("state"))
             <label class="consent"
               ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
                 data.plan.update
-                  ? "我已核對原服務，同意以 M1.3 更新此網站和 Worker。"
+                  ? "我已核對原服務，同意以 v0.1.5 更新此網站和 Worker。"
                   : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
               }}</label
             >
@@ -320,9 +324,10 @@ onMounted(() => act("state"))
           </template>
           <template v-else-if="isReady">
             <p v-if="data.result.registration">
-              回到 Windows 版 MyLink，確認網址（若空白請貼上），按「檢查網址」並核對服務識別碼，再選「首次啟用」。也可在網站選「建立帳號」。兩種方式擇一，請保存管理者登入金鑰。
+              回到 Windows 版
+              MyLink，確認網址（若空白請貼上），按「檢查網址」，再選「首次啟用」。也可在網站選「建立帳號」。兩種方式擇一，請保存管理者登入金鑰。
             </p>
-            <p v-else>已完成第一次啟用，請用登入金鑰或配對碼加入。</p>
+            <p v-else>已完成第一次啟用。請在新電腦填入相同服務網址，選擇「Email 登入」，再到信箱確認。</p>
             <a class="primary" :href="target" target="_blank" rel="noreferrer"
               >開啟我的 MyLink <ExternalLink
             /></a>
@@ -345,5 +350,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · M1.3 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · v0.1.5 <span>雲端部署精靈</span></footer>
 </template>

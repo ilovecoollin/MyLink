@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -22,6 +23,30 @@ internal static class Program
             try
             {
                 if (args is ["--installed", var folder]) await Installed(folder);
+                else if (args is ["--email"]) await Email();
+                else if (args is ["--release-check"])
+                {
+                    var release = await SoftwareUpdate.Check(new Version(0,1,4));
+                    Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
+                    Expect(await SoftwareUpdate.Check() == null, "Update loop");
+                    Console.WriteLine("PASS GitHub latest release and upgrade detection");
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                    var file = await release!.Download(new Progress<int>(), deadline.Token);
+                    try
+                    {
+                        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine("artifacts", Path.GetFileName(file)))));
+                        Expect(hash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase), "Release differs from local build");
+                        using var http = new HttpClient();
+                        var published = await http.GetStringAsync(release.Url.AbsoluteUri + ".sha256");
+                        Expect(published.Trim() == release.Sha256 + "  " + Path.GetFileName(file), "Checksum file differs");
+                        Console.WriteLine("PASS published installer download, SHA-256 and checksum file");
+                    }
+                    finally
+                    {
+                        File.Delete(file);
+                        Directory.Delete(Path.GetDirectoryName(file)!);
+                    }
+                }
                 else { await Run(int.Parse(args[0])); await Recover(int.Parse(args[1])); }
                 result = 0;
             }
@@ -148,8 +173,60 @@ internal static class Program
         Console.WriteLine("PASS interrupted socket recovery, heartbeat and revocation");
     }
 
+    private static async Task Email()
+    {
+        var cloud = new PersonalService(new Uri("http://127.0.0.1:8812"));
+        var store = new ProfileStore(Path.GetFullPath($"artifacts/mail-{Guid.NewGuid():N}.dat"));
+        var view = new MainWindow(store, _ => cloud);
+        try
+        {
+            await view.Start();
+            view.AddressBox.Text = cloud.Address;
+            await Click(view, view.InspectButton);
+            Expect(view.EmailOption.IsChecked == true, "Email should be the first option: " + view.Message.Text);
+            view.Confirm.IsChecked = true;
+            view.DeviceBox.Text = "測試筆電";
+            view.EmailBox.Text = "teacher@example.com";
+            Preview(view,"windows-email");
+            await Click(view,view.EnterButton);
+            await Until(() => view.Status.Text == "即時同步", "No sync: " + view.Message.Text);
+            Expect(view.PairButton.Visibility == Visibility.Collapsed && view.Rows.Items.Count == 3, "Unexpected admin rights or device count");
+            Console.WriteLine("PASS Windows email login and sync");
+        }
+        finally { view.Close(); store.Forget(); }
+    }
+
+    private static async Task Updates()
+    {
+        var bytes = new byte[]{1,2,3};
+        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        const string name="MyLink-Setup-0.2.0-win-x64.exe";
+        const string url="https://github.com/ilovecoollin/MyLink/releases/download/v0.2.0/"+name;
+        JsonElement Release(string location=url,bool prerelease=false) => JsonSerializer.SerializeToElement(new {
+            draft=false,prerelease,tag_name="v0.2.0",
+            assets=new[]{new {name,state="uploaded",size=3,digest,browser_download_url=location}}
+        });
+        Expect(SoftwareUpdate.Read(Release(),new Version(0,2,0))==null &&
+            SoftwareUpdate.Read(Release(prerelease:true),new Version(0,1,5))==null,"Invalid update");
+        try { SoftwareUpdate.Read(Release("https://example.com/update"),new Version(0,1,5)); throw new Exception("Unexpected URL accepted"); }
+        catch (InvalidDataException) { }
+        var update=SoftwareUpdate.Read(Release(),new Version(0,1,5))!;
+        var progress=new Progress<int>();
+        await update.CopyVerified(new MemoryStream(bytes),Stream.Null,progress,default);
+        bytes[0]=0;
+        try { await update.CopyVerified(new MemoryStream(bytes),Stream.Null,progress,default); throw new Exception("Bad checksum"); }
+        catch(InvalidDataException) { }
+        var device = new Device(Guid.NewGuid(),"Test","desktop",0,true,false,1000);
+        Expect(MainWindow.Lamp(device,true)=="#109968" &&
+               MainWindow.Lamp(device with { Kbps=999 },true)=="#E5AB0B" &&
+               MainWindow.Lamp(device with { Online=false },true)=="#DF4545" &&
+               MainWindow.Lamp(device,false)=="#93A3BB","Status colors");
+        Console.WriteLine("PASS device status colors, release rules and download checksum");
+    }
+
     private static async Task Run(int redirectPort)
     {
+        await Updates();
         Directory.CreateDirectory("artifacts");
         string file = Path.Combine("artifacts", $"profile-{Guid.NewGuid():N}.dat");
         CheckStorage(file);
@@ -266,7 +343,7 @@ internal static class Program
         Expect(view.KeyPage.Visibility == Visibility.Visible, "Switch to second service");
         await Click(view, view.SavedKeyButton);
         await Until(() => view.Status.Text == "即時同步", "Second service presence");
-        Expect(view.Rows.Items.Count == 1 && view.Instance.Text == second.Instance.ToString(), "Second service only");
+        Expect(view.Rows.Items.Count == 1 && view.SideNote.Text == b.Address && view.SideTitle.Text == "另一個空間", "Second service only");
         await Denied(() => a.SignIn(first, Entry.Join, "舊配對", "desktop", pending), 401);
         await a.Remove(again, oldId);
         await CheckCollaboration(view, a, b, again);

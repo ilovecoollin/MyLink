@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers"
 import type { Session, Device } from "../shared/model"
 import { Invitations, InviteError } from "./invites"
+import { MailError, MailLogin, mailEnabled, type MailEnv } from "./mail"
 
-interface Env {
+interface Env extends MailEnv {
   REGISTRY: DurableObjectNamespace<Registry>
   AUTH_LIMIT: RateLimit
   LOCAL_DEMO?: string
@@ -12,7 +13,7 @@ interface Env {
 }
 type Input = Record<string, unknown>
 type User = { id: string; space: string; owner: number; expires: number }
-type Link = User & { connected: number }
+type Link = User & { connected: number; kbps?: number; measured?: number }
 const DAY = 86_400_000
 const PAIR_MS = 5 * 60_000
 const IDLE_MS = 100_000
@@ -102,7 +103,7 @@ export default {
     const isLocal = local(env, url)
     if (url.protocol !== "https:" && !isLocal && url.hostname !== "127.0.0.1")
       return fail("請改用 HTTPS。", 403)
-    const read = ["config", "me", "live"].includes(route)
+    const read = ["config", "me", "live", "speed"].includes(route)
     if (request.method !== (read ? "GET" : "POST")) return fail("方法不符。", 405)
     if ((!read || route === "live") && request.headers.get("Origin") !== url.origin)
       return fail("請從 MyLink 網站發出請求。", 403)
@@ -116,10 +117,14 @@ export default {
       return fail("需要 WebSocket 連線。", 426)
     if (
       AUTH_PATHS.has(route) ||
+      route.startsWith("email/") ||
+      route === "speed" ||
       ["collab/create", "collab/guest/preview", "collab/guest/accept", "collab/guest/decline"].includes(route)
     ) {
       const key = request.headers.get("CF-Connecting-IP") ?? "local"
-      if (!(await env.AUTH_LIMIT.limit({ key })).success) return fail("嘗試次數過多，請稍後再試。", 429)
+      const bucket = route === "email/finish" || route === "speed" ? route + ":" + key : key
+      if (!(await env.AUTH_LIMIT.limit({ key: bucket })).success)
+        return fail("嘗試次數過多，請稍後再試。", 429)
     }
     // One serialized directory for a single-school pilot. Scope every query by workspace.
     return env.REGISTRY.getByName("pilot").fetch(request)
@@ -128,6 +133,7 @@ export default {
 
 export class Registry extends DurableObject<Env> {
   private sql = this.ctx.storage.sql
+  private mail = new MailLogin(this.sql, this.env)
   private invites = new Invitations(this.ctx.storage, (id) =>
     this.ctx.getWebSockets("d:" + id).some((ws) => ws.readyState === WebSocket.OPEN),
   )
@@ -160,6 +166,8 @@ export class Registry extends DurableObject<Env> {
           product: "mylink-personal",
           protocol: 1,
           collaboration: 1,
+          emailLogin: mailEnabled(this.env),
+          quality: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -167,6 +175,34 @@ export class Registry extends DurableObject<Env> {
         })
       }
       if (AUTH_PATHS.has(action)) return await this.signIn(action, body, request)
+      if (action.startsWith("email/")) {
+        if (
+          !mailEnabled(this.env) ||
+          body.instance !== this.env.PERSONAL_INSTANCE ||
+          (url.host !== this.env.LOGIN_HOST && url.hostname !== "127.0.0.1")
+        )
+          return fail("此服務尚未設定 Email 登入。", 409)
+        const op = action.slice(6)
+        if (op === "start") {
+          const owner = this.sql.exec<{ id: string }>("SELECT id FROM spaces LIMIT 2").toArray()
+          if (owner.length !== 1) return fail("請先在第一台電腦完成首次啟用。", 409)
+          const result = await this.mail.start(
+            body.email,
+            owner[0].id,
+            label(body.name),
+            body.kind === "laptop" ? "laptop" : "desktop",
+          )
+          const alarm = await this.ctx.storage.getAlarm()
+          if (!alarm) await this.ctx.storage.setAlarm(Date.now() + 60_000)
+          return json(result)
+        }
+        const result = await this.mail.act(op, body.token)
+        if ("claimant" in result) {
+          if (!result.approved) return json({ pending: true })
+          return await this.signIn("email", result, request, result)
+        }
+        return json(result)
+      }
       if (action.startsWith("collab/")) {
         if (!this.env.PERSONAL_INSTANCE || body.instance !== this.env.PERSONAL_INSTANCE)
           return fail("服務識別碼不符或服務尚未更新。", 409)
@@ -188,6 +224,13 @@ export class Registry extends DurableObject<Env> {
         .toArray()[0]
       if (!me) return fail("登入已失效，請重新登入。", 401)
       switch (action) {
+        case "speed":
+          return new Response(crypto.getRandomValues(new Uint8Array(65536)), {
+            headers: {
+              "Cache-Control": "private, no-store, no-transform",
+              "Content-Type": "application/octet-stream",
+            },
+          })
         case "me":
           return json(this.snapshot(me))
         case "live":
@@ -240,6 +283,7 @@ export class Registry extends DurableObject<Env> {
           if (!this.sql.exec("DELETE FROM devices WHERE id=? AND space=?", body.id, me.space).rowsWritten)
             return fail("找不到裝置。", 404)
           this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
+          this.mail.clear()
           this.disconnect(body.id)
           this.publish(me.space)
           return json(this.snapshot(me))
@@ -248,7 +292,8 @@ export class Registry extends DurableObject<Env> {
           return fail("找不到操作。", 404)
       }
     } catch (e) {
-      if (e instanceof Invalid || e instanceof InviteError) return fail(e.message, e.status)
+      if (e instanceof Invalid || e instanceof InviteError || e instanceof MailError)
+        return fail(e.message, e.status)
       if (e instanceof SyntaxError) return fail("資料格式錯誤。", 400)
       throw e
     }
@@ -258,7 +303,12 @@ export class Registry extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM spaces LIMIT 1").toArray().length > 0
   }
 
-  private async signIn(action: string, body: Input, request: Request) {
+  private async signIn(
+    action: string,
+    body: Input,
+    request: Request,
+    email?: Parameters<MailLogin["consume"]>[0],
+  ) {
     const deviceName = label(body.name)
     const workspace = action === "create" ? label(body.workspace) : ""
     const kind = body.kind === "laptop" ? "laptop" : "desktop"
@@ -295,6 +345,8 @@ export class Registry extends DurableObject<Env> {
           throw new Invalid("這台服務已啟用。請使用管理者金鑰登入或配對裝置。", 409)
         space = crypto.randomUUID()
         this.sql.exec("INSERT INTO spaces VALUES (?,?,?)", space, workspace, loginHash)
+      } else if (email) {
+        space = this.mail.consume(email)
       } else if (action === "login") {
         const row = this.sql
           .exec<{ id: string }>("SELECT id FROM spaces WHERE login=?", loginHash)
@@ -310,10 +362,14 @@ export class Registry extends DurableObject<Env> {
         this.sql.exec("DELETE FROM pairs WHERE space=?", space)
       }
       const existing = this.sql
-        .exec<{ id: string }>("SELECT id FROM devices WHERE space=? AND browser=?", space, browserHash)
+        .exec<{ id: string; owner: number }>(
+          "SELECT id,owner FROM devices WHERE space=? AND browser=?",
+          space,
+          browserHash,
+        )
         .toArray()[0]
       const id = existing?.id ?? crypto.randomUUID()
-      const owner = Number(action !== "join")
+      const owner = email ? (existing?.owner ?? 0) : Number(action !== "join")
       const expires = now + 7 * DAY
       this.sql.exec(
         `INSERT INTO devices (id,space,name,kind,browser,owner,lastSeen,session,expires)
@@ -348,7 +404,12 @@ export class Registry extends DurableObject<Env> {
   private snapshot(me: User): Session {
     const space = this.sql.exec<{ name: string }>("SELECT name FROM spaces WHERE id=?", me.space).one()
     const peers = this.ctx.getWebSockets("s:" + me.space).filter((w) => w.readyState === WebSocket.OPEN)
-    const online = new Set(peers.map((w) => (w.deserializeAttachment() as Link).id))
+    const online = new Map(
+      peers.map((w) => {
+        const link = w.deserializeAttachment() as Link
+        return [link.id, link]
+      }),
+    )
     const rows = this.sql
       .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number }>(
         "SELECT id,name,kind,owner,lastSeen FROM devices WHERE space=? ORDER BY rowid",
@@ -359,7 +420,15 @@ export class Registry extends DurableObject<Env> {
       workspace: space.name,
       current: me.id,
       owner: Boolean(me.owner),
-      devices: rows.map((row) => ({ ...row, owner: Boolean(row.owner), online: online.has(row.id) })),
+      devices: rows.map((row) => {
+        const link = online.get(row.id)
+        return {
+          ...row,
+          owner: Boolean(row.owner),
+          online: !!link,
+          kbps: link?.measured && Date.now() - link.measured < 420_000 ? link.kbps : undefined,
+        }
+      }),
     }
   }
 
@@ -385,8 +454,17 @@ export class Registry extends DurableObject<Env> {
     this.publish(me.space)
     return new Response(null, { status: 101, webSocket: client })
   }
-  webSocketMessage(ws: WebSocket) {
-    // Native auto-response handles ping. Other client messages are outside M1.
+  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    if (typeof message === "string" && /^speed:[0-9]{1,6}$/.test(message)) {
+      const link = ws.deserializeAttachment() as Link
+      const now = Date.now()
+      if (link.expires <= now || now - (link.measured ?? 0) < 30_000) return
+      link.kbps = Number(message.slice(6))
+      link.measured = now
+      ws.serializeAttachment(link)
+      this.publish(link.space)
+      return
+    }
     ws.close(1008, "unsupported message")
   }
   webSocketClose(ws: WebSocket, code: number) {
@@ -412,6 +490,7 @@ export class Registry extends DurableObject<Env> {
   alarm() {
     const now = Date.now()
     this.invites.prune(now)
+    this.mail.prune(now)
     for (const ws of this.ctx.getWebSockets()) {
       const me = ws.deserializeAttachment() as Link
       const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? me.connected
@@ -420,6 +499,10 @@ export class Registry extends DurableObject<Env> {
         this.offline(ws)
       }
     }
-    if (this.ctx.getWebSockets().length) return this.ctx.storage.setAlarm(now + 60_000)
+    if (
+      this.ctx.getWebSockets().length ||
+      this.sql.exec("SELECT 1 FROM email_requests LIMIT 1").toArray().length
+    )
+      return this.ctx.storage.setAlarm(now + 60_000)
   }
 }

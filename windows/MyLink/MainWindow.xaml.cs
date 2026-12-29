@@ -22,7 +22,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Pairing? pairing;
     private bool busy, corrupt, synced;
-    private Entry Mode => CreateOption.IsChecked == true ? Entry.Create :
+    private bool emailEnabled;
+    private CancellationTokenSource? emailPending;
+    private Entry Mode => EmailOption.IsChecked == true ? Entry.Email : CreateOption.IsChecked == true ? Entry.Create :
         LoginOption.IsChecked == true ? Entry.Login : Entry.Join;
 
     public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address))) { }
@@ -43,13 +45,15 @@ public partial class MainWindow : Window
         }
         Icon = (ImageSource)Resources["Mark"];
         timer.Tick += (_, _) => UpdateClock();
-        Loaded += async (_, _) => await Start(App.OpenSetup);
+        VersionLabel.Text = "Windows   /   v" + SoftwareUpdate.Current;
+        Loaded += async (_, _) => { BeginUpdates(); await Start(App.OpenSetup); };
         Closing += (_, e) =>
         {
+            if (emailPending != null) emailPending.Cancel();
             if (busy || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => { this.wizard.Dispose(); Stop(); };
+        Closed += (_, _) => { updateTimer.Stop(); this.wizard.Dispose(); Stop(); };
     }
 
     private async void SetupClick(object sender, RoutedEventArgs e) => await OpenWizard();
@@ -67,7 +71,7 @@ public partial class MainWindow : Window
         if (busy || AddressPage.Visibility != Visibility.Visible) return;
         if (string.IsNullOrWhiteSpace(AddressBox.Text)) AddressBox.Text = address;
         Notice(AddressBox.Text == address
-            ? "部署驗證成功。請按「檢查網址」，再核對精靈顯示的服務識別碼。"
+            ? "部署驗證成功。請按「檢查網址」，確認服務後即可登入。"
             : "部署驗證成功。若要切換服務，請貼上精靈顯示的新網址。");
     }
 
@@ -185,6 +189,7 @@ public partial class MainWindow : Window
         service = open(address);
         var previous = saved?.Address == service.Address ? saved : null;
         var info = await service.Inspect(previous);
+        emailEnabled = info.EmailLogin;
         target = previous ?? new Profile(service.Address, info.Instance);
         if (target.Session != null)
         {
@@ -204,12 +209,13 @@ public partial class MainWindow : Window
         SideTitle.Text = "確認這台電腦";
         SideNote.Text = "只在自己的 Windows 帳戶登入。程式會記住服務與登入狀態，不會儲存管理者金鑰或配對碼。";
         VerifiedUrl.Text = target!.Address;
-        VerifiedId.Text = "服務識別碼   " + target.Instance.ToString("D");
+        EmailOption.Visibility = VisibleIf(emailEnabled && !registration);
+        EmailBox.Clear();
         Confirm.IsChecked = known;
         Confirm.Visibility = VisibleIf(!known);
         EnterButton.IsEnabled = known;
         CreateOption.Visibility = VisibleIf(registration);
-        (registration ? CreateOption : JoinOption).IsChecked = true;
+        (registration ? CreateOption : emailEnabled ? EmailOption : JoinOption).IsChecked = true;
         UpdateMode();
     }
 
@@ -220,12 +226,35 @@ public partial class MainWindow : Window
     {
         SecretBox.Clear();
         WorkspaceField.Visibility = VisibleIf(Mode == Entry.Create);
+        SecretBox.Visibility = VisibleIf(Mode != Entry.Email);
+        EmailBox.Visibility = VisibleIf(Mode == Entry.Email);
         (SecretLabel.Text, Hint.Text, EnterButton.Content) = Mode switch
         {
+            Entry.Email => ("Cloudflare 登入 Email", "請輸入部署服務時使用的信箱。點開信中連結核准後，這台電腦就會自動加入。", "寄送登入連結"),
             Entry.Create => ("一次性啟用碼", "貼上部署精靈產生的 mlp_ 啟用碼。", "建立帳號並啟用"),
             Entry.Login => ("管理者登入金鑰", "貼上首次建立帳號時保存的 ml1_ 金鑰。", "登入並註冊本機"),
-            _ => ("五分鐘配對碼", "請在管理者裝置按「新增裝置」，取得 16 碼配對碼。", "配對這台電腦")
+            _ => ("五分鐘配對碼", emailEnabled ? "請在管理者裝置按「備用配對碼」取得 16 碼。" : "請在管理者裝置按「新增裝置」取得 16 碼。", "配對這台電腦")
         };
+    }
+
+    private void CancelEmail(object sender,RoutedEventArgs e) => emailPending?.Cancel();
+
+    private async Task<(Profile Profile,DirectoryState State)> JoinByEmail(Profile profile,string kind)
+    {
+        using var source = new CancellationTokenSource();
+        emailPending = source;
+        CancelEmailButton.Visibility = Visibility.Visible;
+        try
+        {
+            return await service.EmailLogin(profile, EmailBox.Text, DeviceBox.Text, kind,
+                () => Notice("已寄出登入信，請在 10 分鐘內開啟信中連結，核對電腦名稱並確認。此視窗會自動更新。"),source.Token);
+        }
+        finally
+        {
+            emailPending=null;
+            CancelEmailButton.Visibility = Visibility.Collapsed;
+            Notice();
+        }
     }
 
     private async void SignIn(object sender, RoutedEventArgs e)
@@ -236,8 +265,10 @@ public partial class MainWindow : Window
             var old = saved;
             var secret = SecretBox.Password;
             SecretBox.Clear();
-            var (profile, state) = await service.SignIn(target, Mode, DeviceBox.Text,
-                Laptop.IsChecked == true ? "laptop" : "desktop", secret, WorkspaceBox.Text);
+            string kind = Laptop.IsChecked == true ? "laptop" : "desktop";
+            var (profile, state) = Mode == Entry.Email ? await JoinByEmail(target,kind) :
+                await service.SignIn(target, Mode, DeviceBox.Text, kind, secret, WorkspaceBox.Text);
+            EmailBox.Clear();
             // Never hide a newly issued key if a disk write fails after successful activation.
             target = profile;
             directory = state with { LoginKey = null };
@@ -274,7 +305,8 @@ public partial class MainWindow : Window
         Section.Text = state.Owner ? "管理者" : "已配對裝置";
         SideTitle.Text = state.Workspace;
         SideNote.Text = target!.Address;
-        Instance.Text = target.Instance.ToString("D");
+        EmailTip.Visibility = VisibleIf(emailEnabled);
+        PairButton.Content = emailEnabled ? "備用配對碼" : "＋  新增裝置";
         PairButton.Visibility = VisibleIf(state.Owner);
         Connection("連線中");
         RenderRows(state.Devices);
@@ -306,6 +338,25 @@ public partial class MainWindow : Window
         }
     }
 
+    internal static string Lamp(Device device, bool connected) =>
+        !connected ? "#93A3BB" : !device.Online ? "#DF4545" : device.Kbps is < 1000 ? "#E5AB0B" : "#109968";
+
+    private string Quality(Device d)
+    {
+        if (!synced) return "等待同步";
+        if (!d.Online)
+        {
+            if (d.LastSeen < 0 || d.LastSeen > 253402300799999L) return "離線";
+            return "離線  ·  " + DateTimeOffset.FromUnixTimeMilliseconds(d.LastSeen).ToLocalTime().ToString("MM/dd HH:mm");
+        }
+        return d.Kbps switch {
+            null => "在線",
+            <= 0 => "連線較慢  ·  測速逾時",
+            < 1000 => $"連線較慢  ·  {d.Kbps} kbps",
+            _ => $"在線  ·  {d.Kbps / 1000.0:0.#} Mbps"
+        };
+    }
+
     private void RenderRows(Device[] devices)
     {
         if (directory == null) return;
@@ -313,14 +364,16 @@ public partial class MainWindow : Window
         var me = directory.Current;
         directory = directory with { Devices = devices };
         Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
-        Rows.ItemsSource = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
+        Rows.ItemsSource = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online).ThenByDescending(d => d.LastSeen)
             .Select(d => new
             {
                 Device = d,
                 Icon = d.Kind == "laptop" ? "\uE7F8" : "\uE7F4",
-                Title = d.Name + (d.Id == me ? "  ·  本機" : ""),
-                Detail = (!synced ? "等待同步" : d.Online ? "在線" : "離線") + (d.Owner ? "   ·   管理者" : "   ·   已配對"),
-                Color = synced && d.Online ? "#067765" : "#647693",
+                Title = d.Name,
+                Tile = d.Id == me ? "#355BCD" : !d.Online ? "#7B8AA6" : d.Kind=="laptop" ? "#087D79" : "#7652B2",
+                Badge = (d.Id == me ? "本機  ·  " : "") + (d.Owner ? "管理者" : d.Kind=="laptop" ? "筆記型電腦" : "桌上型電腦"),
+                Detail = Quality(d),
+                Color = Lamp(d,synced),
                 Command = d.Id == me ? "重新命名" : "移除",
                 Action = VisibleIf(d.Id == me || directory.Owner)
             }).ToArray();
@@ -417,7 +470,7 @@ public partial class MainWindow : Window
         pairing = null;
         PairText.Text = "";
         PairCard.Visibility = Visibility.Collapsed;
-        PairButton.Content = "＋  新增裝置";
+        PairButton.Content = emailEnabled ? "備用配對碼" : "＋  新增裝置";
     }
 
     private async void CancelPair(object sender, RoutedEventArgs e) => await Run(async () =>

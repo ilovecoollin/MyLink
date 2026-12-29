@@ -6,11 +6,11 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0);
-internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0);
+internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
-internal enum Entry { Join, Login, Create }
+internal enum Entry { Join, Login, Create, Email }
 
 // Each client uses one immutable origin. Never let a server supply the next URI or a cookie domain.
 internal sealed partial class PersonalService(Uri origin)
@@ -45,9 +45,21 @@ internal sealed partial class PersonalService(Uri origin)
         if (response.StatusCode == HttpStatusCode.OK &&
             response.Content.Headers.ContentType?.MediaType == "application/json") return response;
         int status = (int)response.StatusCode;
+        if (action == "email/start" && status == 503)
+        {
+            using (response)
+            {
+                var code = Regex.Match(await response.Content.ReadAsStringAsync(ct), @"E_[A-Z_]{1,48}").Value;
+                if (code is "E_RECIPIENT_NOT_ALLOWED" or "E_RECIPIENT_PLAN_RESTRICTED")
+                    throw new ClientError("請在部署用的 Cloudflare 帳號驗證收件地址，或使用備用配對。", status);
+                throw new ClientError($"暫時無法寄信（{code}）。請檢查 Cloudflare 寄信設定，或使用備用配對。", status);
+            }
+        }
         response.Dispose();
         throw new ClientError(status switch
         {
+            403 when action == "email/start" => "請使用部署時登入 Cloudflare 的 Email。",
+            410 when action == "email/finish" => "登入要求已失效、過期或遭拒絕，請重新登入。",
             >= 300 and < 400 => "網址要求重新導向，已停止連線。請直接使用原始服務網址。",
             401 when action is "login" or "join" => "登入金鑰或配對碼無效，請確認是否過期或已使用。",
             401 => "登入已到期或裝置已移除，請重新登入或配對。",
@@ -73,7 +85,8 @@ internal sealed partial class PersonalService(Uri origin)
             info.Instance == Guid.Empty || info.Registration == null)
             throw new ClientError("不相容的服務。請使用 MyLink Personal 的部署網址。");
         if (expected != null && expected.Instance != info.Instance)
-            throw new ClientError("服務識別碼已變更，未傳送登入資料。請向部署者確認後重新設定。");
+            throw new ClientError("這個網址的服務已更換，未傳送登入資料。請向部署者確認後重新設定。");
+        supportsSpeed = info.Quality == 1;
         return info;
     }
 
@@ -113,6 +126,48 @@ internal sealed partial class PersonalService(Uri origin)
         };
         using var response = await Request(mode.ToString().ToLowerInvariant(), body,
             target.Browser == null ? null : Prefix + "browser=" + target.Browser);
+        return await SignedIn(response,target,mode);
+    }
+
+    private sealed record MailRequest(string Claim,long Expires);
+    public async Task<(Profile Profile, DirectoryState State)> EmailLogin(Profile target, string email,
+        string name, string kind, Action sent, CancellationToken ct)
+    {
+        email=email.Trim();
+        if (!Regex.IsMatch(email, @"\A[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+\z") || email.Length>254)
+            throw new ClientError("請輸入完整的 Cloudflare 登入 Email。");
+        if (!(await Inspect(target,ct)).EmailLogin) throw new ClientError("請先更新個人雲端服務。");
+        using var start = await Request("email/start", new {email, name=Label(name), kind, instance=target.Instance},ct:ct);
+        var mail = await Read<MailRequest>(start);
+        if (!Profile.Token(mail.Claim)) throw new JsonException();
+        sent();
+        var proof = new {token=mail.Claim, instance=target.Instance};
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(10));
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(3000,deadline.Token);
+                using var response=await Request("email/finish",proof,
+                    target.Browser==null ? null : Prefix+"browser="+target.Browser,deadline.Token);
+                if (!response.Headers.Contains("Set-Cookie"))
+                {
+                    if ((await Read<JsonElement>(response)).TryGetProperty("pending",out var pending) && pending.GetBoolean()) continue;
+                    throw new JsonException();
+                }
+                return await SignedIn(response,target,Entry.Email);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            try { using var _ = await Request("email/cancel", proof); } catch { }
+            throw new ClientError(ct.IsCancellationRequested?"已取消 Email 登入。":"登入已逾時，請重新寄送。");
+        }
+    }
+
+    private async Task<(Profile Profile,DirectoryState State)> SignedIn(HttpResponseMessage response, Profile target, Entry mode)
+    {
         var state = await Read<DirectoryState>(response);
         Validate(state);
         if (mode == Entry.Create && !Regex.IsMatch(state.LoginKey ?? "", @"\Aml1_[A-Za-z0-9_-]{43}\z"))

@@ -4,6 +4,7 @@ export interface Device {
   kind: "desktop" | "laptop"
   lastSeen: number
   online: boolean
+  kbps?: number
   owner: boolean
 }
 export interface Session {

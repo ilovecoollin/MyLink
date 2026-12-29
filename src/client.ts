@@ -21,7 +21,12 @@ export async function api<T>(path: string, data?: object): Promise<T> {
   return result
 }
 
-export function watchDevices(update: (list: Device[]) => void, lost: () => void, expired: () => void) {
+export function watchDevices(
+  update: (list: Device[]) => void,
+  lost: () => void,
+  expired: () => void,
+  measure = false,
+) {
   let socket: WebSocket | undefined
   let heartbeat: number | undefined
   let retry: number | undefined
@@ -32,11 +37,28 @@ export function watchDevices(update: (list: Device[]) => void, lost: () => void,
     if (stopped) return
     const ws = new WebSocket(new URL("/api/live", location.href).href.replace(/^http/, "ws"))
     socket = ws
+    let ticks = 0
+    async function sample() {
+      const start = performance.now()
+      let kbps = 0
+      try {
+        const result = await fetch("/api/speed", { cache: "no-store", signal: AbortSignal.timeout(8000) })
+        if (!result.ok || (await result.arrayBuffer()).byteLength !== 65536) return
+        kbps = Math.min(999999, Math.round((65536 * 8) / Math.max(1, performance.now() - start)))
+      } catch {
+        /* A timed-out connection should be shown in yellow. */
+      }
+      if (!stopped && socket === ws && ws.readyState === WebSocket.OPEN) ws.send("speed:" + kbps)
+    }
     ws.onopen = () => {
+      if (measure) void sample()
       lastReply = Date.now()
       heartbeat = window.setInterval(() => {
         if (Date.now() - lastReply > 80_000) ws.close(4000)
-        else if (ws.readyState === WebSocket.OPEN) ws.send("ping")
+        else if (ws.readyState === WebSocket.OPEN) {
+          ws.send("ping")
+          if (measure && ++ticks % 12 === 0) void sample()
+        }
       }, 25_000)
     }
     ws.onmessage = (e) => {

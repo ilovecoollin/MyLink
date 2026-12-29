@@ -45,6 +45,12 @@ Var FinishAction
 
 !macro RequireClosed
   System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\MyLink.Personal.Client") p.r0'
+  ; When updating from the client, give the initiating process time to exit.
+  ${If} $0 != 0
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Sleep 1500
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\MyLink.Personal.Client") p.r0'
+  ${EndIf}
   ${If} $0 != 0
     System::Call 'kernel32::CloseHandle(p r0)'
     MessageBox MB_OK|MB_ICONEXCLAMATION "請關閉 MyLink Personal 後再執行。" /SD IDOK

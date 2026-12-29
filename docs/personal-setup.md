@@ -4,7 +4,7 @@
 
 ## 1. 啟動
 
-1. 在自己管理的電腦執行 `MyLink-Setup-0.1.4-win-x64.exe`。保留「Cloudflare 部署精靈」並按「安裝」。安裝檔已內含 Node.js 和部署所需的工具。
+1. 在自己管理的電腦執行 `MyLink-Setup-0.1.5-win-x64.exe`。保留「Cloudflare 部署精靈」並按「安裝」。安裝檔已內含 Node.js 和部署所需的工具。
 2. 保留完成頁的開啟選項，按「完成」。MyLink 會在預設瀏覽器開啟精靈。日後可從個人網址頁的「開啟 Cloudflare 部署精靈」或裝置清單側欄的「Cloudflare 部署精靈」再次開啟。
 3. 保持 MyLink 開啟直到部署完成。精靈使用本機的臨時網址，請勿轉傳。安裝本身不會登入、部署或變更既有的 Cloudflare 專案。
 
@@ -19,25 +19,28 @@
 3. 選擇帳號，按「讀取帳號子網域」。已建立的 workers.dev 子網域會沿用。若沒有，請填入想使用的新子網域，確認部署後才會向 Cloudflare 申請。這是帳號層級的設定，會影響同帳號之後建立的服務。
 4. 輸入 Worker 名稱，預設為 `mylink-personal`。精靈會顯示完整網址，如 `https://mylink-personal.teacher-example.workers.dev`。新建時遇到同名 Worker 會停止。原服務要升級請改用下方的更新流程。
 
-## 更新已啟用的 M1.1 或 M1.2 服務
+5. 要使用 Email 登入，請在 Cloudflare 的「運算 → 電子郵件服務 → Email Routing → Destination Addresses」新增部署時登入的 Email，點信中連結完成驗證。已驗證者可略過。免費方案僅能寄給[已驗證的收件地址](https://developers.cloudflare.com/email-service/configuration/destination-addresses/)，可從 [workers.dev 子網域寄送](https://developers.cloudflare.com/email-service/get-started/send-emails/)。
+
+## 更新已啟用的舊版服務
 
 1. 從 Windows 版開啟「Cloudflare 部署精靈」，登入原 Cloudflare 帳號並讀取子網域。輸入原 Worker 名稱，選「檢查既有服務更新」。
-2. 對照原服務網址及識別碼。精靈會從帳號的 [Worker 設定](https://developers.cloudflare.com/api/workers/legacy/scripts/script-and-version-settings/methods/get/)核對變數、Registry 資料庫綁定及原網站回報。未啟用、缺少可核對的資料庫識別碼、有其他自訂綁定或識別碼不符時會停止。請勿為了解除錯誤刪除舊服務。
+2. 對照原服務網址及部署者信箱。精靈會從帳號的 [Worker 設定](https://developers.cloudflare.com/api/workers/legacy/scripts/script-and-version-settings/methods/get/)核對變數、Registry 資料庫綁定及原網站回報。未啟用、缺少可核對的資料庫識別碼、有其他自訂綁定或識別碼不符時會停止。請勿為了解除錯誤刪除舊服務。
 3. 確認後才勾選並按「確認更新」。這會替換既有網站和 Worker 程式。精靈會在上傳前再次核對服務與資料庫，使用 Wrangler 的 [`--keep-vars`](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deploy) 沿用原變數，不發新啟用碼。更新期間不要在其他地方同時部署。
-4. 驗證成功後重新開啟網站，確認原裝置清單和「同事協作」入口。Windows 版也要換成 M1.3 的 `MyLink.exe`。此流程在本機用模擬帳號及實際建置演練驗證，尚待正式帳號實測。
+4. 驗證成功後重新開啟網站，確認原裝置清單和「同事協作」入口。若 Windows 版仍為舊版，請更新為 v0.1.5 或以後的版本。更新軟體和更新個人雲端是分開的操作。
 
 ## 3. 確認部署及啟用
 
 確認帳號與網址，將一次性啟用碼存進密碼管理器。確認後才會上傳登入頁、Worker 及靜態檔案，並建立 Durable Object 的 SQLite 儲存空間。精靈只把隨機啟用碼的 SHA-256 驗證值放入 Worker 設定，不將明文啟用碼寫入專案、網址或命令列。網站可由網際網路存取，裝置清單需經授權。
 
-精靈會檢查 HTTPS 網站、服務識別碼、協定版本與資料庫查詢。確認成功後，記下服務網址及識別碼。回到 Windows 版，空白的網址欄會自動填入服務網址。若欄位已有其他內容，請手動確認或貼上正確網址。按「檢查網址」核對識別碼，選「首次啟用」，或按精靈的「開啟我的 MyLink」進入網頁版。使用啟用碼建立唯一的管理者帳號。請立即保存畫面提供的另一組管理者登入金鑰。啟用碼在首次註冊後即失效，無法再拿來登入。遺失啟用碼或管理者金鑰時，這一版沒有自動復原機制。
+精靈會檢查 HTTPS 網站、服務識別碼、協定版本與資料庫查詢。確認成功後，記下服務網址。回到 Windows 版，空白的網址欄會自動填入服務網址。若欄位已有其他內容，請手動確認或貼上正確網址。按「檢查網址」核對完整網址，選「首次啟用」，或按精靈的「開啟我的 MyLink」進入網頁版。使用啟用碼建立唯一的管理者帳號。請立即保存畫面提供的另一組管理者登入金鑰。啟用碼在首次註冊後即失效，無法再拿來登入。遺失啟用碼或管理者金鑰時，這一版沒有自動復原機制。
 
-看到「即時同步」後，在第一台按「新增裝置」，再到自己的第二台電腦開啟相同服務網址，按「配對裝置」輸入五分鐘配對碼。切勿把配對碼交給同事，它會讓對方看見這個帳號下全部裝置。校內同事請改用[同事協作邀請](teacher-collaboration.md)。
+看到「即時同步」後，在第二台電腦開啟相同服務網址，選「Email 登入」。部署精靈以 Wrangler 回報的登入信箱和服務識別碼建立雜湊值，服務只接受符合此值的信箱。按「寄送登入連結」，在十分鐘內開信核對裝置並按「確認登入」。新電腦會自動登入。請勿轉寄登入連結或備用配對碼。校內同事請改用[同事協作邀請](teacher-collaboration.md)。
 
 ## 4. 故障排除
 
 | 畫面狀態 | 處理方式 |
 |---|---|
+| 無法收到登入信 | 檢查部署時登入的信箱、Cloudflare 收件地址驗證與垃圾郵件匣。每分鐘最多一封，每小時最多八封。可使用管理者的「備用配對碼」 |
 | 授權未完成 | 確認在同一台電腦的瀏覽器完成登入，授權後回到精靈。若是公司或學校管理的帳號，需有 Workers 管理權限 |
 | 子網域不可用 | 若尚未有子網域，改用其他名稱，或先在 Cloudflare 控制台完成 workers.dev 設定 |
 | 已有同名 Worker | 不要刪除舊服務。檢查是否選錯帳號或已經部署過。確定要另建時才換名稱 |

@@ -1,6 +1,6 @@
 {
   "name": "mylink-personal",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,6 +14,7 @@
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json",
     "test": "npm run build && playwright test",
+    "email:check": "npm run build && dotnet build windows/MyLink.Tests -c Release && playwright test --config playwright.email.config.ts",
     "check": "npm run typecheck && npm test && npm run setup:check && node scripts/wrangler.mjs deploy --dry-run",
     "windows:check": "npm run build && dotnet build windows/MyLink.Tests -c Release && playwright test --config playwright.windows.config.ts",
     "collab:check": "npm run build && playwright test --config playwright.collab.config.ts",

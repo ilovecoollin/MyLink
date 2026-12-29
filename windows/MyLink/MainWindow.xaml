@@ -80,6 +80,8 @@
   <DockPanel Background="#F4F7FC">
     <Border DockPanel.Dock="Top" Background="White" BorderBrush="#DFE7F4" BorderThickness="0,0,0,1" Padding="30,17">
       <DockPanel>
+        <Button DockPanel.Dock="Right" x:Name="CancelEmailButton" Content="取消登入" Click="CancelEmail" Visibility="Collapsed" Margin="8,0,0,0"/>
+        <Button DockPanel.Dock="Right" x:Name="UpdateButton" Click="UpdateClick" Content="檢查更新" Padding="13,7" Margin="12,0,0,0" FontSize="13"/>
         <Border DockPanel.Dock="Right" Background="#F1F5FB" CornerRadius="18" Padding="14,7">
           <StackPanel Orientation="Horizontal">
             <Ellipse x:Name="Dot" Fill="#899BB6" Width="8" Height="8" Margin="0,0,8,0"/>
@@ -96,7 +98,7 @@
     <Grid Margin="26,24,26,24" MaxWidth="1140" x:Name="Body">
       <Grid.ColumnDefinitions><ColumnDefinition Width="242"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <DockPanel Margin="4,12,24,0">
-        <TextBlock DockPanel.Dock="Bottom" Text="Windows   /   M1.3" Foreground="#627595" FontSize="13" Margin="0,12"/>
+        <TextBlock DockPanel.Dock="Bottom" x:Name="VersionLabel" Text="Windows" Foreground="#627595" FontSize="13" Margin="0,12"/>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <TextBlock x:Name="Section" Foreground="#2855DF" FontWeight="SemiBold" Text="個人服務"/>
@@ -200,12 +202,12 @@
                 <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="14,10">
                   <StackPanel>
                     <TextBlock x:Name="VerifiedUrl" Foreground="#1445AC" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="VerifiedId" FontSize="13" Margin="0,5,0,0"/>
                   </StackPanel>
                 </Border>
-                <CheckBox x:Name="Confirm" Content="已核對網址與部署精靈或管理端的服務識別碼" Margin="0,0,0,14" Checked="CanEnter" Unchecked="CanEnter"/>
+                <CheckBox x:Name="Confirm" Content="這是我自己的 MyLink 服務網址" Margin="0,0,0,14" Checked="CanEnter" Unchecked="CanEnter"/>
                 <WrapPanel>
-                  <RadioButton x:Name="JoinOption" Content="配對裝置" Margin="0,0,18,0" Checked="ModeChanged"/>
+                  <RadioButton x:Name="EmailOption" Content="Email 登入" Visibility="Collapsed" Margin="0,0,18,0" Checked="ModeChanged"/>
+                  <RadioButton x:Name="JoinOption" Content="備用配對" Margin="0,0,18,0" Checked="ModeChanged"/>
                   <RadioButton x:Name="LoginOption" Content="管理者登入" Margin="0,0,18,0" Checked="ModeChanged"/>
                   <RadioButton x:Name="CreateOption" Content="首次啟用" Checked="ModeChanged"/>
                 </WrapPanel>
@@ -219,6 +221,7 @@
                   <TextBox x:Name="DeviceBox" AutomationProperties.Name="電腦名稱" MaxLength="32"/>
                 </DockPanel>
                 <TextBlock x:Name="SecretLabel" Style="{StaticResource Label}"/>
+                <TextBox x:Name="EmailBox" Visibility="Collapsed" MaxLength="254" AutomationProperties.Name="Cloudflare 登入 Email"/>
                 <PasswordBox x:Name="SecretBox" MaxLength="80" AutomationProperties.LabeledBy="{Binding ElementName=SecretLabel}"/>
                 <TextBlock x:Name="Hint" Style="{StaticResource Note}" FontSize="13" Margin="0,6,0,14"/>
                 <DockPanel>
@@ -229,19 +232,20 @@
               </StackPanel>
               <StackPanel x:Name="KeyPage" Visibility="Collapsed">
                 <TextBlock Text="保存管理者登入金鑰" Style="{StaticResource Title}"/>
-                <TextBlock Style="{StaticResource Note}" Text="這組金鑰只顯示一次。請存入密碼管理器，日後重新登入會用到。其他電腦請使用五分鐘配對碼。"/>
+                <TextBlock Style="{StaticResource Note}" Text="這組金鑰只顯示一次。請存入密碼管理器，日後重新登入會用到。在其他電腦可使用同一個 Email 登入。"/>
                 <TextBox x:Name="OwnerKey" Margin="0,22,0,12" IsReadOnly="True" IsUndoEnabled="False" TextWrapping="Wrap" FontFamily="Consolas" FontSize="18"/>
                 <Button Content="複製金鑰" Click="CopyKey"/>
                 <Button x:Name="SavedKeyButton" Content="我已妥善保存" Margin="0,20,0,0" Style="{StaticResource Primary}" Click="Acknowledge"/>
               </StackPanel>
               <StackPanel x:Name="DevicesPage" Visibility="Collapsed">
                 <DockPanel>
-                  <Button x:Name="PairButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="Pair" Content="＋  新增裝置" Style="{StaticResource Primary}"/>
+                  <Button x:Name="PairButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="Pair" Content="備用配對碼"/>
                   <StackPanel>
                     <TextBlock Style="{StaticResource Title}" Text="我的裝置"/>
                     <TextBlock x:Name="Summary" Style="{StaticResource Note}"/>
                   </StackPanel>
                 </DockPanel>
+                <TextBlock x:Name="EmailTip" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,12,0,6" Text="新電腦輸入相同服務網址，選「Email 登入」並在信箱確認即可加入。"/>
                 <Border x:Name="PairCard" Style="{StaticResource Card}" Visibility="Collapsed">
                   <StackPanel>
                     <TextBlock Text="在自己的另一台電腦輸入相同網址與配對碼。請勿將配對碼提供給同事。" Style="{StaticResource Note}"/>
@@ -261,28 +265,42 @@
                     <TextBox x:Name="RenameBox" MaxLength="32"/>
                   </DockPanel>
                 </StackPanel>
-                <ItemsControl x:Name="Rows" Margin="0,12">
+                <ItemsControl x:Name="Rows" Margin="0,16,-12,6">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                      <Border BorderBrush="#E0E7F2" BorderThickness="0,0,0,1" Padding="0,16">
-                        <DockPanel>
-                          <Border Background="#EDF3FF" CornerRadius="10" Width="44" Height="44" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="#2855DF" FontSize="21" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                      <Border Width="244" Margin="0,0,12,14" BorderBrush="#DFE7F4" BorderThickness="1" CornerRadius="13">
+                        <StackPanel>
+                          <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="100">
+                            <Grid>
+                              <TextBlock Text="{Binding Badge}" Margin="12,9" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="White" FontSize="43" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            </Grid>
                           </Border>
-                          <Button DockPanel.Dock="Right" Content="{Binding Command}" Tag="{Binding Device}" Visibility="{Binding Action}" Click="DeviceAction"
-                                  Background="Transparent" Padding="12,8" VerticalAlignment="Center"/>
-                          <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="16"/>
-                            <TextBlock Text="{Binding Detail}" Foreground="{Binding Color}" FontSize="13" Margin="0,4,0,0"/>
+                          <StackPanel Margin="14,10,10,10">
+                            <DockPanel>
+                              <Ellipse Width="11" Height="11" Fill="{Binding Color}" Margin="0,0,9,0"/>
+                              <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="16" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Title}"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,5,0,0" MinHeight="28">
+                              <Button DockPanel.Dock="Right" FontSize="12" Content="{Binding Command}" Tag="{Binding Device}" Visibility="{Binding Action}" Click="DeviceAction"
+                                      Background="Transparent" Padding="6,5" VerticalAlignment="Center"/>
+                              <TextBlock Text="{Binding Detail}" Foreground="#475F82" FontSize="12" VerticalAlignment="Center"/>
+                            </DockPanel>
                           </StackPanel>
-                        </DockPanel>
+                        </StackPanel>
                       </Border>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <TextBlock Text="服務識別碼" Style="{StaticResource Label}"/>
-                <TextBlock x:Name="Instance" FontFamily="Consolas" Foreground="{StaticResource Quiet}"/>
-                <TextBlock Text="關閉程式會離線。若使用共用電腦，請先登出。" Style="{StaticResource Note}" FontSize="13" Margin="0,10,0,0"/>
+                <WrapPanel Margin="0,0,0,8">
+                  <Ellipse Width="9" Height="9" Fill="#109968" Margin="0,0,6,0"/><TextBlock Text="在線" FontSize="13" Margin="0,0,18,0"/>
+                  <Ellipse Width="9" Height="9" Fill="#E5AB0B" Margin="0,0,6,0"/><TextBlock Text="連線較慢" FontSize="13" Margin="0,0,18,0"/>
+                  <Ellipse Width="9" Height="9" Fill="#DF4545" Margin="0,0,6,0"/><TextBlock Text="離線" FontSize="13"/>
+                </WrapPanel>
+                <TextBlock Text="速率為電腦到個人雲端的下載估計值。關閉 MyLink 後會離線。" Style="{StaticResource Note}" FontSize="13"/>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

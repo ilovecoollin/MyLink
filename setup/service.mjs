@@ -61,9 +61,9 @@ export function newSession(cloud) {
       } else if (action === "upgrade") {
         if (!account || !domain) throw new SetupError("請選擇原服務所在的帳號。")
         plan = undefined
-        report("核對既有 MyLink Personal、識別碼與資料庫")
+        report("核對既有 MyLink Personal 與資料庫")
         plan = await cloud.existing(account, data.name, domain)
-        report("請確認要更新的服務網址與識別碼")
+        report("請確認要更新的服務網址與帳號")
       } else if (action === "prepare") {
         if (!account) throw new SetupError("請先選擇帳號。")
         plan = undefined

@@ -32,7 +32,7 @@ test("獨立個人服務只允許一位初始管理者，啟用後仍可登入�
     expect((await b.post("/api/join", { data: { code, name: "筆電" } })).ok()).toBe(true)
     await expect(page.locator("article")).toHaveCount(3)
     await page.getByRole("button", { name: "新增裝置", exact: true }).click()
-    await expect(page.locator("dialog .service-id")).toContainText("local-personal")
+    await expect(page.locator("dialog .service-id")).toHaveCount(0)
     expect((await b.post("/api/create", { data })).status()).toBe(409)
   } finally {
     await admin.dispose()

@@ -5,6 +5,7 @@
   "compatibility_date": "2026-05-01",
   "workers_dev": true,
   "preview_urls": false,
+  "send_email": [{ "name": "OWNER_MAIL" }],
   "assets": { "directory": "./dist" },
   "durable_objects": { "bindings": [{ "name": "REGISTRY", "class_name": "Registry" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry"] }],

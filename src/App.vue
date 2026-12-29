@@ -24,9 +24,18 @@ import { api, ApiError, watchDevices } from "./client"
 import Topology from "./Topology.vue"
 import Collaboration from "./Collaboration.vue"
 
-type Mode = "create" | "join" | "login"
+type Mode = "email" | "create" | "join" | "login"
 type Action = "key" | "pair" | "remove" | "rename" | "help" | "logout"
-const titles = { create: "建立帳號", join: "配對裝置", login: "金鑰登入" }
+const titles = computed(() => ({
+  ...(config.value?.emailLogin && !config.value.registration
+    ? { email: "Email 登入" }
+    : { create: "建立帳號" }),
+  join: "配對裝置",
+  login: "金鑰登入",
+}))
+const email = ref(""),
+  waiting = ref(false)
+let cancelRequested = false
 const mode = ref<Mode>("create")
 const config = ref<{
   local: boolean
@@ -34,6 +43,8 @@ const config = ref<{
   signedIn: boolean
   product?: string
   instance?: string
+  emailLogin?: boolean
+  quality?: number
   collaboration?: number
 }>()
 const personal = computed(() => config.value?.product === "mylink-personal")
@@ -86,7 +97,7 @@ function reset(message = "") {
   live.value = false
   filter.value = "全部"
   closeModal()
-  mode.value = "login"
+  mode.value = config.value?.emailLogin ? "email" : "login"
   error.value = message
 }
 async function run(fn: () => Promise<void>) {
@@ -120,6 +131,7 @@ function enter(data: Login) {
       live.value = false
     },
     () => reset("登入已結束，請重新登入或配對。"),
+    config.value?.quality === 1,
   )
   if (loginKey) {
     ownerKey.value = loginKey
@@ -130,7 +142,7 @@ async function bootstrap() {
   connecting.value = true
   await run(async () => {
     config.value = await api("config")
-    if (!config.value?.registration) mode.value = "login"
+    if (!config.value?.registration) mode.value = config.value?.emailLogin ? "email" : "login"
     if (!config.value?.signedIn) return
     try {
       enter(await api<Login>("me"))
@@ -143,6 +155,29 @@ async function bootstrap() {
 function login() {
   run(async () => {
     const user = { name: name.value, kind: kind.value }
+    if (mode.value === "email") {
+      const instance = config.value?.instance
+      const { claim } = await api<{ claim: string }>("email/start", { ...user, instance, email: email.value })
+      const data = { instance, token: claim }
+      cancelRequested = false
+      waiting.value = true
+      try {
+        for (;;) {
+          await new Promise((resolve) => window.setTimeout(resolve, 3000))
+          if (cancelRequested) {
+            await api("email/cancel", data)
+            return
+          }
+          const result = await api<Login | { pending: true }>("email/finish", data)
+          if ("pending" in result) continue
+          email.value = ""
+          enter(result)
+          return
+        }
+      } finally {
+        waiting.value = false
+      }
+    }
     const extra =
       mode.value === "create"
         ? { workspace: workspace.value, invite: invite.value }
@@ -238,7 +273,10 @@ onBeforeUnmount(() => {
     <section class="intro">
       <div class="kicker"><span></span> 裝置中心</div>
       <h1>家裡與學校，<br /><strong>一眼掌握上線狀態。</strong></h1>
-      <p>在第一台電腦建立帳號，再用一次性配對碼加入其他電腦。兩邊都能即時看到對方。</p>
+      <p v-if="config.emailLogin">
+        在自己的電腦輸入部署時使用的 Cloudflare 信箱，再到信中確認登入。無需在兩台電腦間複製配對碼。
+      </p>
+      <p v-else>在第一台電腦建立帳號，再用一次性配對碼加入其他電腦。兩邊都能即時看到對方。</p>
       <Topology />
     </section>
     <section class="panel access">
@@ -253,7 +291,16 @@ onBeforeUnmount(() => {
           {{ title }}
         </button>
       </div>
-      <form @submit.prevent="login">
+      <form v-if="waiting" @submit.prevent="cancelRequested = true">
+        <h2>請到信箱確認登入</h2>
+        <p role="status">
+          登入信已寄到 {{ email }}。請在 10 分鐘內開啟信中的連結，核對「{{
+            name
+          }}」並確認。這台電腦會自動加入。
+        </p>
+        <button class="primary wide">取消登入</button>
+      </form>
+      <form v-else @submit.prevent="login">
         <template v-if="mode === 'create'">
           <p v-if="!config.registration" class="alert">管理者尚未開放註冊，請先取得配對碼或使用登入金鑰。</p>
           <label
@@ -274,6 +321,17 @@ onBeforeUnmount(() => {
               :placeholder="personal ? '貼上部署精靈產生的啟用碼' : '由服務管理者提供'"
           /></label>
         </template>
+        <label v-else-if="mode === 'email'"
+          >Cloudflare 登入 Email
+          <input
+            v-model.trim="email"
+            type="email"
+            required
+            maxlength="254"
+            autocomplete="email"
+            placeholder="老師的電子郵件地址"
+          />
+        </label>
         <label v-else-if="mode === 'join'"
           >一次性配對碼
           <input
@@ -284,7 +342,7 @@ onBeforeUnmount(() => {
             spellcheck="false"
             autocomplete="off"
           />
-          <small>在第一台裝置上點選「新增裝置」取得。</small>
+          <small>在第一台裝置上點選「{{ config.emailLogin ? "備用配對碼" : "新增裝置" }}」取得。</small>
         </label>
         <label v-else
           >管理者登入金鑰
@@ -295,7 +353,7 @@ onBeforeUnmount(() => {
             required
             placeholder="貼上建立帳號時取得的金鑰"
           />
-          <small>只想加入裝置？請選擇「配對裝置」。</small>
+          <small>一般電腦請選擇「{{ config.emailLogin ? "Email 登入" : "配對裝置" }}」。</small>
         </label>
         <label
           >這台裝置的名稱<input
@@ -321,11 +379,13 @@ onBeforeUnmount(() => {
           {{
             busy
               ? "連線中…"
-              : mode === "create"
-                ? "建立帳號並註冊本機"
-                : mode === "join"
-                  ? "加入裝置清單"
-                  : "登入並註冊本機"
+              : mode === "email"
+                ? "寄送登入連結"
+                : mode === "create"
+                  ? "建立帳號並註冊本機"
+                  : mode === "join"
+                    ? "加入裝置清單"
+                    : "登入並註冊本機"
           }}<ArrowRight />
         </button>
         <div class="note"><ShieldCheck />只同步裝置狀態，不會擷取螢幕。</div>
@@ -337,7 +397,7 @@ onBeforeUnmount(() => {
     <div class="heading">
       <h1>我的裝置</h1>
       <button v-if="session.owner" class="primary" :disabled="busy || !live" @click="pair">
-        <Plus />新增裝置
+        <Plus />{{ config.emailLogin ? "備用配對碼" : "新增裝置" }}
       </button>
     </div>
     <p role="alert" v-if="error && !action" class="alert">{{ error }}</p>
@@ -366,44 +426,73 @@ onBeforeUnmount(() => {
           <Wifi v-if="live" /><RefreshCw v-else />{{ live ? "即時同步" : "重新連線中" }}
         </div>
       </div>
-      <article v-for="d in devices" :key="d.id">
-        <div :class="['deviceIcon', { on: live && d.online }]">
-          <component :is="d.kind === 'laptop' ? Laptop : Monitor" />
-        </div>
-        <div class="info">
-          <h2>{{ d.name }} <span v-if="d.id === session.current">本機</span></h2>
-          <p>{{ d.owner ? "管理者" : "配對裝置" }} · {{ d.id.slice(0, 8).toUpperCase() }}</p>
-        </div>
-        <div :class="['status', { online: live && d.online }]">
-          <i />{{ !live ? "狀態待確認" : d.online ? "在線" : ago(d.lastSeen) }}
-        </div>
-        <button
-          class="icon"
-          v-if="d.id === session.current"
-          aria-label="重新命名"
-          title="重新命名"
-          @click="show('rename', d)"
+      <div class="deviceGrid" v-if="devices.length">
+        <article
+          v-for="d in devices"
+          :key="d.id"
+          :style="{ '--tint': ['#366ab1', '#077f79', '#7353ae', '#ad5b45'][parseInt(d.id[0]!, 16) % 4] }"
         >
-          <Pencil />
-        </button>
-        <button
-          class="icon"
-          v-else-if="session.owner"
-          :aria-label="'移除 ' + d.name"
-          title="移除裝置"
-          @click="show('remove', d)"
-        >
-          <Trash2 />
-        </button>
-        <span v-else class="spacer" />
-      </article>
+          <div :class="['deviceIcon', { on: live && d.online }]">
+            <component :is="d.kind === 'laptop' ? Laptop : Monitor" />
+          </div>
+          <div class="info">
+            <h2>{{ d.name }} <span v-if="d.id === session.current">本機</span></h2>
+            <p>
+              {{ d.owner ? "管理者" : "個人裝置"
+              }}<template v-if="live && !d.online"> · {{ ago(d.lastSeen) }}</template>
+            </p>
+          </div>
+          <div
+            :class="[
+              'status',
+              {
+                online: live && d.online,
+                slow: live && d.online && (d.kbps ?? 1000) < 1000,
+                offline: live && !d.online,
+              },
+            ]"
+            :title="
+              live && d.online && d.kbps != null
+                ? d.kbps
+                  ? '雲端下載約 ' + d.kbps + ' kbps'
+                  : '測速逾時'
+                : undefined
+            "
+          >
+            <i />{{
+              !live ? "狀態待確認" : !d.online ? "離線" : (d.kbps ?? 1000) < 1000 ? "連線較慢" : "在線"
+            }}
+          </div>
+          <button
+            class="icon"
+            v-if="d.id === session.current"
+            aria-label="重新命名"
+            title="重新命名"
+            @click="show('rename', d)"
+          >
+            <Pencil />
+          </button>
+          <button
+            class="icon"
+            v-else-if="session.owner"
+            :aria-label="'移除 ' + d.name"
+            title="移除裝置"
+            @click="show('remove', d)"
+          >
+            <Trash2 />
+          </button>
+          <span v-else class="spacer" />
+        </article>
+      </div>
       <p v-if="!devices.length" class="empty">目前沒有符合條件的裝置。</p>
     </section>
     <p class="hint">
       <Link2 />{{
-        session.owner
-          ? "新增另一台電腦時，請在該電腦開啟同一個網址，選擇「配對裝置」。"
-          : "已配對此帳號。登出後需向管理者取得新的配對碼。"
+        config.emailLogin
+          ? "在另一台電腦開啟此服務網址，選「Email 登入」。黃燈表示雲端測速低於 1 Mbps 或逾時。"
+          : session.owner
+            ? "新增另一台電腦時，請在該電腦開啟同一個網址，選擇「配對裝置」。"
+            : "已配對此帳號。登出後需向管理者取得新的配對碼。"
       }}
     </p>
     <Collaboration
@@ -427,17 +516,12 @@ onBeforeUnmount(() => {
       <template v-if="action === 'key' || action === 'pair'">
         <div class="deviceIcon on"><KeyRound v-if="action === 'key'" /><Link2 v-else /></div>
         <h2 id="dialogTitle">{{ action === "key" ? "儲存管理者登入金鑰" : "配對另一台裝置" }}</h2>
-        <p v-if="action === 'key'">
-          金鑰只顯示這一次。請存入密碼管理器，日後憑此登入。其他裝置請用配對碼加入，不要分享此金鑰。
-        </p>
+        <p v-if="action === 'key'">金鑰只顯示這一次。請存入密碼管理器，日後憑此登入。請勿分享此金鑰。</p>
         <p v-else>
           {{
             config?.local ? "用同一台電腦的無痕視窗開啟此網址" : "在另一台電腦開啟此網址"
           }}，選擇「配對裝置」並輸入下方配對碼。產生新碼後舊碼立即失效。
         </p>
-        <small v-if="action === 'pair' && personal && config?.instance" class="service-id">
-          Windows 用戶端請核對服務識別碼<br />{{ config.instance }}
-        </small>
         <code v-if="action === 'key' || remaining" :class="{ pair: action === 'pair' }">{{
           action === "key" ? ownerKey : grouped
         }}</code>
@@ -466,7 +550,12 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="action === 'help'">
         <h2 id="dialogTitle">使用說明</h2>
-        <p>第一台選擇「建立帳號」，保存管理者金鑰。登入後點「新增裝置」，再到第二台選擇「配對裝置」。</p>
+        <p v-if="config?.emailLogin">
+          在自己的另一台電腦填相同服務網址及部署時使用的 Email。開啟信中連結，核對電腦名稱後再確認登入。
+        </p>
+        <p v-else>
+          第一台選擇「建立帳號」，保存管理者金鑰。登入後點「新增裝置」，再到第二台選擇「配對裝置」。
+        </p>
         <p v-if="config?.local">
           本機測試時，請在同一台電腦用一般視窗與無痕視窗模擬兩台裝置。跨網路使用需部署到同一個 HTTPS 網址。
         </p>
@@ -479,11 +568,21 @@ onBeforeUnmount(() => {
         </h2>
         <label v-if="action === 'rename'">裝置名稱<input v-model="editName" maxlength="32" required /></label>
         <p v-else-if="action === 'logout'">
-          {{ session?.owner ? "下次登入需要管理者登入金鑰，請先確認已保存。" : "重新加入時需要新的配對碼。" }}
+          {{
+            session?.owner
+              ? "下次登入需要管理者登入金鑰，請先確認已保存。"
+              : config?.emailLogin
+                ? "下次可使用 Email 登入。"
+                : "重新加入時需要新的配對碼。"
+          }}
         </p>
         <p v-else>
           「{{ selection?.name }}」將立即登出並從清單移除。{{
-            selection?.owner ? "持有管理者金鑰的人仍可再次登入。" : "再次加入時需要新的配對碼。"
+            selection?.owner
+              ? "持有管理者金鑰的人仍可再次登入。"
+              : config?.emailLogin
+                ? "再次加入需重新驗證。"
+                : "再次加入時需要新的配對碼。"
           }}
         </p>
         <button :class="action === 'rename' ? 'primary' : 'danger'" :disabled="busy">

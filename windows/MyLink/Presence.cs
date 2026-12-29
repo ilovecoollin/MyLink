@@ -1,4 +1,6 @@
 using System.IO;
+using System.Diagnostics;
+using System.Net.Http.Headers;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -11,13 +13,42 @@ internal sealed partial class PersonalService
 
     // Keep the application-level ping distinct from WebSocket protocol keepalives.
     // A busy directory may keep sending updates while the server still needs a ping.
-    private static async Task Heartbeat(ClientWebSocket socket, CancellationToken ct)
+    private bool supportsSpeed;
+    private async Task SampleSpeed(ClientWebSocket socket, Profile profile, CancellationToken ct)
+    {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Get,new Uri(Address+"/api/speed"));
+            request.Headers.Add("Cookie",SessionCookie(profile));
+            request.Headers.CacheControl=new CacheControlHeaderValue {NoStore=true};
+            var watch=Stopwatch.StartNew();
+            using var response=await Http.SendAsync(request,limit.Token);
+            if (!response.IsSuccessStatusCode) return;
+            var data=await response.Content.ReadAsByteArrayAsync(limit.Token);
+            if (data.Length!=65536) return;
+            int kbps=(int)Math.Min(999999,data.Length*8/Math.Max(1,watch.Elapsed.TotalMilliseconds));
+            await socket.SendAsync(System.Text.Encoding.ASCII.GetBytes($"speed:{kbps}").AsMemory(),WebSocketMessageType.Text,true,ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or IOException)
+        {
+            await socket.SendAsync("speed:0"u8.ToArray().AsMemory(), WebSocketMessageType.Text,true,ct);
+        }
+    }
+
+    private async Task Heartbeat(ClientWebSocket socket, Profile profile, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(25));
         try
         {
+            int ticks=0;
+            if (supportsSpeed) await SampleSpeed(socket,profile,ct);
             while (await timer.WaitForNextTickAsync(ct))
+            {
                 await socket.SendAsync("ping"u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, ct);
+                if (supportsSpeed && ++ticks%12==0) await SampleSpeed(socket,profile,ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException)
@@ -62,7 +93,7 @@ internal sealed partial class PersonalService
                     await socket.ConnectAsync(uri.Uri, WebSocketTransport, timeout.Token);
                 }
                 using var stream = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var heartbeat = Heartbeat(socket, stream.Token);
+                var heartbeat = Heartbeat(socket, profile,stream.Token);
                 try
                 {
                     while (!ct.IsCancellationRequested)

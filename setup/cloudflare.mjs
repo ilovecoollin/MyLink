@@ -77,6 +77,13 @@ export function deployArgs(plan, dry) {
         "--var",
         `ACTIVATION_HASH:${createHash("sha256").update(plan.activation).digest("hex")}`,
       ]
+  if (plan.emailHash)
+    vars.push(
+      "--var",
+      "LOGIN_EMAIL_HASH:" + plan.emailHash,
+      "--var",
+      "LOGIN_HOST:" + new URL(plan.url).hostname,
+    )
   return [
     "deploy",
     "--config",
@@ -93,7 +100,19 @@ export function deployArgs(plan, dry) {
 }
 
 export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuilt = false } = {}) {
+  const identities = new Map()
+  function bindEmail(plan) {
+    const email = identities.get(plan.account)
+    if (!email) throw new SetupError("請以部署者的 Cloudflare 帳號重新登入，以綁定登入信箱。")
+    return {
+      ...plan,
+      emailHash: createHash("sha256")
+        .update(plan.instance + ":" + email)
+        .digest("hex"),
+    }
+  }
   async function accounts() {
+    identities.clear()
     let info
     try {
       info = JSON.parse(await invoke(["whoami", "--json"]))
@@ -116,7 +135,11 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
       throw new SetupError("這個登入沒有管理 Workers 的權限，請重新登入 Cloudflare 並確認授權。")
     const valid = info.accounts?.filter((a) => accountId.test(a.id)) ?? []
     if (!valid.length) throw new SetupError("找不到可使用的帳號，請先在 Cloudflare 建立帳號或確認權限。")
-    return valid.map(({ id, name }) => ({ id, name }))
+    const email = info.email?.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "") || info.authType !== "OAuth Token")
+      throw new SetupError("無法確認部署者的 Email，請重新登入 Cloudflare。")
+    for (const entry of valid) identities.set(entry.id, email)
+    return valid.map(({ id, name }) => ({ id, name, email }))
   }
   async function login() {
     try {
@@ -203,11 +226,23 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
       (registry.script_name && registry.script_name !== name) ||
       !registry.namespace_id ||
       bindings.some(
-        (b) => !["PERSONAL_INSTANCE", "ACTIVATION_HASH", "REGISTRY", "AUTH_LIMIT"].includes(b.name),
+        (b) =>
+          ![
+            "PERSONAL_INSTANCE",
+            "ACTIVATION_HASH",
+            "REGISTRY",
+            "AUTH_LIMIT",
+            "OWNER_MAIL",
+            "LOGIN_EMAIL_HASH",
+            "LOGIN_HOST",
+          ].includes(b.name),
       )
     )
       throw new SetupError("無法確認為標準 MyLink Personal 服務或資料庫，已停止更新。")
     const url = `https://${name}.${subdomain}.workers.dev`
+    const previous = bindings.find((b) => b.name === "LOGIN_EMAIL_HASH")
+    if (previous && variable("LOGIN_EMAIL_HASH") !== bindEmail({ account, instance }).emailHash)
+      throw new SetupError("請使用原部署者的 Cloudflare Email 更新此服務。")
     let config
     try {
       const res = await request(url + "/api/config", {
@@ -300,6 +335,8 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
           config.protocol === 1 &&
           config.instance === plan.instance &&
           config.collaboration === 1 &&
+          config.emailLogin === true &&
+          config.quality === 1 &&
           (!plan.update || config.registration === false)
         ) {
           const page = await request(plan.url + "/", { redirect: "error", signal: AbortSignal.timeout(5500) })
@@ -313,10 +350,13 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
     return { verified: false }
   }
   async function publish(plan, progress) {
+    plan = bindEmail(plan)
     progress("檢查個人版網站和部署設定")
     await check(plan)
     progress(plan.update ? "再次核對既有服務和資料庫" : "重新核對子網域及 Worker 名稱")
     const current = await preflight(plan)
+    await accounts()
+    if (bindEmail(plan).emailHash !== plan.emailHash) throw new SetupError("登入信箱已變更，請重新設定。")
     if (current === null) {
       progress("建立您確認的 workers.dev 子網域")
       const data = await cloud(plan.account, "subdomain", { subdomain: plan.subdomain })

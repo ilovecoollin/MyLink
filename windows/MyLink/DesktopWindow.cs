@@ -50,7 +50,7 @@ internal sealed class DesktopWindow : Window
         {
             RouteStatus.NoLocal => "本機沒有可用的私有 IPv4 位址",
             RouteStatus.NoRemote => "對方沒有可用的私有 IPv4 位址",
-            RouteStatus.DifferentNetwork => "兩端找不到相同的私有 IPv4 子網",
+            RouteStatus.DifferentNetwork => "沒有可用的私有 IPv4 路徑，請確認兩端已更新",
             RouteStatus.InvalidPort => "區網連接埠不在允許範圍",
             RouteStatus.TimedOut => "區網連線逾時，將自動重試",
             RouteStatus.Denied => "系統拒絕區網連線",
@@ -470,14 +470,21 @@ internal sealed class DesktopWindow : Window
         return result;
     }
 
-    internal void SetPath(bool direct)
+    private string path = "";
+    internal void SetPath(bool direct, DesktopLan.Route route = default, bool checking = false)
     {
         Direct = direct;
+        path = !direct ? "雲端中繼" : route.Routed ? "跨子網直連" : "區網直連";
         ReportRoute(direct ? RouteStatus.Connected : RouteStatus.Checking);
         receivedBytes = lastMove = 0;
         sampledAt = Environment.TickCount64;
         frames = response = 0;
-        status.Text = peer + (direct ? "    ·    區網直連" : "    ·    雲端中繼");
+        status.Text = peer + "    ·    " + (checking ? "正在嘗試直連" : path);
+        if (direct && route.Mbps > 0)
+        {
+            routeState.Text = $"已建立加密直連 · 網卡 {route.Mbps} Mbps";
+            routeState.ToolTip = "兩端網卡較低的標稱速率，實際影像流量顯示在上方。";
+        }
         status.ToolTip = FrameTip;
     }
 
@@ -497,6 +504,7 @@ internal sealed class DesktopWindow : Window
         }
         response = (int)(response == 0 ? elapsed : .8 * response + .2 * elapsed);
         var now = Environment.TickCount64;
+        if (first) status.Text = peer + "    ·    " + path;
         if (now - sampledAt < 1000) return;
         var fps = frames * 1000.0 / (now - sampledAt);
         var capture = ActiveMode == null ? "" : $"  ·  實際 {ActiveMode}";
@@ -507,7 +515,7 @@ internal sealed class DesktopWindow : Window
             _ => ""
         };
         double rate = receivedBytes * .008 / (now - sampledAt);
-        status.Text = $"{(Direct ? "區網直連" : "雲端中繼")}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {rate:0.#} Mbps  ·  {peer}";
+        status.Text = $"{path}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {rate:0.#} Mbps  ·  {peer}";
         sampledAt = now;
         receivedBytes = 0;
         frames = 0;

@@ -16,31 +16,59 @@ internal enum InputStatus : byte { Ready, Mouse, Keyboard, Reset, Failed }
 
 // Never discover peers by scanning or broadcasting. Exchange candidates only
 // inside the authenticated, encrypted call. Bind to the selected interface.
-internal readonly record struct LanAddress(IPAddress Address, int Prefix)
+internal readonly record struct LanAddress(IPAddress Address, int Prefix, int Mbps = 0, int Interface = 0, bool Gateway = false)
 {
     internal static bool Private(IPAddress address) => address.GetAddressBytes() is
         [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
 
+    // GetBestInterface consults the Windows IPv4 route table without sending
+    // any traffic. Never try an arbitrary interface or a public default route.
+    [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
+    private static extern uint GetBestInterface(uint destination, out int index);
+
+    internal static int BestInterface(IPAddress address) =>
+        Private(address) && GetBestInterface(BitConverter.ToUInt32(address.GetAddressBytes()), out int index) == 0
+            ? index : 0;
+
+    internal bool OnLink(IPAddress other)
+    {
+        if (Prefix is < 8 or > 31 || !Private(Address) || !Private(other)) return false;
+        var mask = uint.MaxValue << (32 - Prefix);
+        return (BinaryPrimitives.ReadUInt32BigEndian(Address.GetAddressBytes()) & mask) ==
+            (BinaryPrimitives.ReadUInt32BigEndian(other.GetAddressBytes()) & mask);
+    }
+
+    internal bool Host
+    {
+        get
+        {
+            if (!Private(Address) || Prefix is < 8 or > 31) return false;
+            if (Prefix == 31) return true;
+            var mask = uint.MaxValue >> Prefix;
+            var part = BinaryPrimitives.ReadUInt32BigEndian(Address.GetAddressBytes()) & mask;
+            return part != 0 && part != mask;
+        }
+    }
+
     internal bool Contains(IPAddress other)
     {
-        if (Prefix == 32 && Address.Equals(IPAddress.Loopback)) return other.Equals(Address); // test transport
-        if (Prefix is < 8 or > 31 || !Private(Address) || !Private(other) || other.Equals(Address)) return false;
-        var local = BinaryPrimitives.ReadUInt32BigEndian(Address.GetAddressBytes());
-        var remote = BinaryPrimitives.ReadUInt32BigEndian(other.GetAddressBytes());
-        var mask = uint.MaxValue << (32 - Prefix);
-        return (local & mask) == (remote & mask) &&
-            (Prefix == 31 || ((remote & ~mask) != 0 && (remote & ~mask) != ~mask));
+        if (Prefix == 32 && Address.Equals(IPAddress.Loopback)) return other.Equals(Address); // tests only
+        return Host && !Address.Equals(other) && OnLink(other) && new LanAddress(other, Prefix).Host;
     }
 
     internal static LanAddress[] Local() => NetworkInterface.GetAllNetworkInterfaces()
         .Where(n => n.OperationalStatus == OperationalStatus.Up &&
             n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211)
         .Select(n => (Properties: n.GetIPProperties(), n.Speed))
-        .OrderByDescending(n => n.Properties.GatewayAddresses.Any(g => Private(g.Address)))
-        .ThenByDescending(n => n.Speed)
-        .SelectMany(n => n.Properties.UnicastAddresses)
-        .Where(ip => Private(ip.Address) && ip.PrefixLength is >= 8 and <= 31)
-        .Select(ip => new LanAddress(ip.Address, ip.PrefixLength)).Distinct().Take(6).ToArray();
+        .Where(n => n.Properties.UnicastAddresses.Any(ip => Private(ip.Address)))
+        .SelectMany(n => n.Properties.UnicastAddresses.Where(ip => Private(ip.Address))
+            .Select(ip => new LanAddress(ip.Address, ip.PrefixLength,
+                (int)Math.Clamp(n.Speed / 1_000_000, 0, 1_000_000),
+                n.Properties.GetIPv4Properties().Index,
+                n.Properties.GatewayAddresses.Any(g => Private(g.Address)))))
+        .Where(a => a.Host)
+        .OrderByDescending(a => a.Gateway).ThenByDescending(a => a.Mbps)
+        .DistinctBy(a => a.Address).Take(6).ToArray();
 }
 
 internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress[] addresses, int attempt = 1) : IDisposable
@@ -49,11 +77,12 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
     internal const byte Hello = 0xE0, Invite = 0xE1, Offer = 0xE2, Switch = 0xE3, Back = 0xE4, Lease = 0xE5,
         Protection = 0xE6, CaptureChoice = 0xE7, CaptureStatus = 0xE8,
         VideoReport = 0xE9, ShowPlayer = 0xEA, ReversePort = 0xEB, Pipeline = 0xEC,
-        RouteReport = 0xED, InputReport = 0xEE;
+        RouteReport = 0xED, InputReport = 0xEE, DirectStart = 0xEF;
     internal RouteStatus Status { get; private set; } = RouteStatus.Failed;
     // The original fields stay compatible with v0.2.2–6. An old peer omits
     // Attempt and always dials from the viewer to the host.
-    private sealed record Introduction(string[] Addresses, string Key, int Port, int Attempt = 0, string? Target = null);
+    private sealed record Introduction(string[] Addresses, string Key, int Port, int Attempt = 0, string? Target = null,
+        int[]? Prefixes = null, int[]? Speeds = null, int Gateways = 0);
     private readonly TaskCompletionSource<int> reverse = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool SupportsRetry { get; private set; }
     private int waitingForPort;
@@ -64,19 +93,57 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
     private NetworkStream? stream;
     private bool disposed;
 
-    internal byte[] Invitation() => [Invite, .. JsonSerializer.SerializeToUtf8Bytes(
-        new Introduction(addresses.Select(a => a.Address.ToString()).ToArray(), cipher.PublicKey, 0, attempt))];
+    internal readonly record struct Route(IPAddress Local, IPAddress Peer, bool Routed, int Mbps);
+    internal bool Extended { get; private set; }
+    internal Route Selected { get; private set; }
 
-    internal static IEnumerable<(IPAddress Local, IPAddress Peer)> Routes(LanAddress[] local, string[] advertised)
+    // Null metadata denotes an older peer. Neither end enables routed
+    // connections until both have supplied their own interface information.
+    private Introduction Describe(LanAddress[] candidates, int port, int number, string? target = null) =>
+        new(candidates.Select(a => a.Address.ToString()).ToArray(), cipher.PublicKey, port, number, target,
+            candidates.Select(a => a.Prefix).ToArray(), candidates.Select(a => a.Mbps).ToArray(),
+            candidates.Select((a, i) => a.Gateway ? 1 << i : 0).Sum());
+
+    internal byte[] Invitation() => [Invite, .. JsonSerializer.SerializeToUtf8Bytes(Describe(addresses, 0, attempt))];
+
+    internal static IEnumerable<Route> Routes(LanAddress[] local, string[] advertised,
+        int[]? prefixes = null, int[]? speeds = null, int gateways = 0, Func<IPAddress, int>? bestInterface = null)
     {
-        // Both lists are ranked. Avoid selecting a virtual subnet ahead of
-        // an Ethernet or Wi-Fi interface with a default gateway.
-        return (from own in local.Select((net, rank) => (net, rank))
-                from peer in advertised.Select((ip, rank) => (ip, rank))
-                let ip = IPAddress.TryParse(peer.ip, out var parsed) ? parsed : null
-                where ip != null && own.net.Contains(ip)
-                orderby own.rank + peer.rank
-                select (own.net.Address, ip)).Distinct();
+        bool extended = prefixes != null && speeds != null;
+        if (advertised.Length is < 1 or > 6 || (prefixes == null) != (speeds == null) ||
+            (extended && (prefixes!.Length != advertised.Length || speeds!.Length != advertised.Length ||
+                speeds.Any(s => s is < 0 or > 1_000_000) || gateways < 0 || gateways >= 1 << advertised.Length)))
+            return [];
+        var pairs = new List<(Route Route, int Rank, bool Gateways)>();
+        for (int i = 0; i < advertised.Length; ++i)
+        {
+            if (!IPAddress.TryParse(advertised[i], out var ip) || ip.ToString() != advertised[i]) continue;
+            bool loopback = ip.Equals(IPAddress.Loopback);
+            if (!loopback && (!LanAddress.Private(ip) || local.Any(a => a.Address.Equals(ip)))) continue;
+            var peer = new LanAddress(ip, prefixes?[i] ?? 0);
+            if (extended && !loopback && !peer.Host) continue;
+            bool gateway = (gateways & (1 << i)) != 0;
+            int? via = null;
+            for (int j = 0; j < local.Length; ++j)
+            {
+                var own = local[j];
+                bool same = own.Contains(ip);
+                if (loopback && !same) continue;
+                bool routed = !same || (extended && !loopback && !peer.Contains(own.Address));
+                if (routed)
+                {
+                    if (!extended || !own.Host || !own.Gateway || !gateway || own.Interface <= 0 ||
+                        (own.OnLink(ip) && !same) || (peer.OnLink(own.Address) && !peer.Contains(own.Address))) continue;
+                    via ??= (bestInterface ?? LanAddress.BestInterface)(ip);
+                    if (via != own.Interface) continue;
+                }
+                pairs.Add((new Route(own.Address, ip, routed, Math.Min(own.Mbps, speeds?[i] ?? 0)),
+                    i + j, own.Gateway && gateway));
+            }
+        }
+        return pairs.OrderBy(p => p.Route.Routed).ThenByDescending(p => p.Gateways)
+            .ThenByDescending(p => p.Route.Mbps).ThenBy(p => p.Rank)
+            .Select(p => p.Route).DistinctBy(p => (p.Local, p.Peer));
     }
 
     internal void ReceivePort(byte[] packet)
@@ -120,7 +187,9 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
         SupportsRetry = intro.Attempt > 0;
         bool backwards = SupportsRetry && intro.Attempt % 2 == 0;
         if (viewer && (backwards ? intro.Port != 0 : intro.Port is < 49152 or > 65535)) return false;
-        var routes = Routes(addresses, intro.Addresses)
+        Extended = SupportsRetry && intro.Prefixes != null && intro.Speeds != null;
+        var routes = Routes(addresses, intro.Addresses, SupportsRetry ? intro.Prefixes : null,
+                SupportsRetry ? intro.Speeds : null, intro.Gateways)
             .Where(pair => !viewer || !SupportsRetry || pair.Local.ToString() == intro.Target).ToArray();
         if (routes.Length == 0)
         {
@@ -129,13 +198,14 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
         }
         // Give each matching pair a chance in both directions. Never open
         // a wildcard listener or accept an address outside the selected pair.
-        var (local, remote) = routes[viewer || !SupportsRetry ? 0 : ((intro.Attempt - 1) / 2) % routes.Length];
+        Selected = routes[viewer || !SupportsRetry ? 0 : ((intro.Attempt - 1) / 2) % routes.Length];
+        var (local, remote, _, _) = Selected;
         cipher.Connect(intro.Key);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
         timeout.CancelAfter(SupportsRetry ? 2200 : 4000);
         var ct = timeout.Token;
         byte[] Answer(int port) => [Offer, .. JsonSerializer.SerializeToUtf8Bytes(
-            new Introduction([local.ToString()], cipher.PublicKey, port, intro.Attempt, remote.ToString()))];
+            Describe([addresses.First(a => a.Address.Equals(local))], port, intro.Attempt, remote.ToString()))];
         if (viewer != backwards)
         {
             int port = intro.Port;

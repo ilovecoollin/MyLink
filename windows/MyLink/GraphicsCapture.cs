@@ -59,12 +59,12 @@ internal sealed class GraphicsCapture : IDisposable
 
     private void OnClosed(GraphicsCaptureItem sender, object args) => closed = true;
 
-    public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null)
+    public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null, bool highBandwidth = false)
     {
         bool updated = Update(area, true);
         if (!updated && player?.Pending != true) return [];
-        return WithPixels(area, bitmap => player == null ? WindowsSurface.Encode(bitmap, direct) :
-            player.Encode(bitmap, area, direct, updated));
+        return WithPixels(area, bitmap => player == null ? WindowsSurface.Encode(bitmap, direct, highBandwidth: highBandwidth) :
+            player.Encode(bitmap, area, direct, updated, highBandwidth));
     }
 
     internal byte[] WithPixels(Rectangle area, Func<Bitmap, byte[]> encode) =>

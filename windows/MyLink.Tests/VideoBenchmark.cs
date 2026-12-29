@@ -50,7 +50,7 @@ internal static partial class Program
                     g.FillRectangle(Brushes.SteelBlue, 0, 0, width, 160);
                     g.FillRectangle(Brushes.Gold, index * 19 % (width - 120), 20, 120, 120);
                 }
-                var frame = WindowsSurface.Encode(scene, true);
+                var frame = WindowsSurface.Encode(scene, true, highBandwidth: host.HighBandwidth);
                 Interlocked.Add(ref bytes, frame.Length);
                 return frame;
             };

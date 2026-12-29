@@ -1,12 +1,14 @@
 # MyLink Personal ｜ Email 登入與遠端桌面
 
-**v0.2.9 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.10 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 滑鼠在遠端畫面內時，由被控端的輸入法組字和選字。若需要主控端選字，點一下視窗下方的輸入欄。兩端都更新後，遠端視窗可顯示鍵鼠回應、重設按鍵和查看區網直連結果。
 
-相同私有 IPv4 子網優先嘗試加密直連。若前景 MPC-HC 的影片區域全黑，預設的 WGC 模式會嘗試從播放器視窗補回影像。仍無畫面時，可從遠端視窗上方按「相容播放」，在被控端選擇本機 MP4 靜音播放。已有 v0.2.1 的個人服務可直接沿用。
+若前景 MPC-HC 的影片區域全黑，預設的 WGC 模式會嘗試從播放器視窗補回影像。仍無畫面時，可從遠端視窗上方按「相容播放」，在被控端選擇本機 MP4 靜音播放。已有 v0.2.1 的個人服務可直接沿用。
 
 **[虛擬顯示器](docs/windows-client.md#虛擬顯示器)**　若共用螢幕切走後 K-Lite 變成黑畫面，請先在被控端的「我的裝置」勾選「分享時若沒有螢幕，自動使用虛擬顯示器」。此功能預設關閉，首次啟用須允許安裝驅動。偵測到實體螢幕或分享結束後，MyLink 會釋放自己建立的顯示器。
+
+**v0.2.10 跨子網直連**　兩台都更新後，MyLink 會先嘗試加密直連，支援同一子網及可互通的不同私有 IPv4 子網。遠端視窗上方會顯示「區網直連」或「跨子網直連」。首輪直連失敗時，畫面與操作會改走「雲端中繼」並在背景重試。原本的個人服務仍負責授權及維持連線。[如何確認路徑與影像流量](docs/windows-client.md#中文輸入影片與連線品質)
 
 **v0.2.9 虛擬顯示器與鍵鼠**　被控端啟用虛擬顯示器功能時，若 WGC 擷取失敗會自動改用 GDI。切換螢幕時會重新定位主螢幕，等新畫面就緒後再接受操作。兩端可繼續勾選虛擬顯示器，無須重新配對或重裝驅動。
 
@@ -16,11 +18,11 @@
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.9](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.9/MyLink-Setup-0.2.9-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.9)
+**[下載 Windows x64 安裝程式 v0.2.10](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.10/MyLink-Setup-0.2.10-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.10)
 
-第一次使用請執行 `MyLink-Setup-0.2.9-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+第一次使用請執行 `MyLink-Setup-0.2.10-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
 
-若已安裝 v0.1.5 至 v0.2.8，可在每台電腦按「檢查更新」。如尚未使用 v0.2.1 以上的個人服務，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.9，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
+若已安裝 v0.1.5 至 v0.2.9，可在每台電腦按「檢查更新」。如尚未使用 v0.2.1 以上的個人服務，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.10，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
 安裝或升級後，桌面會出現 MyLink Personal 捷徑。最小化後仍會同步，按一下通知區圖示或雙擊桌面捷徑就能回到原視窗。按右上角 × 或在通知區按右鍵選「結束 MyLink」才會離線。
 
@@ -56,7 +58,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.9 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.10 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -109,7 +111,7 @@ npm run dev
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
 - 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
-- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.9 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
+- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.10 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。僅有配對碼無法使用遠端桌面。在學校使用前請確認服務商的資料保存、位置和資安規範。
 
 ## 驗證

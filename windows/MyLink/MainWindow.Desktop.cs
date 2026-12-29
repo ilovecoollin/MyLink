@@ -22,7 +22,7 @@ public partial class MainWindow
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
         public long Activity = Environment.TickCount64;
         public bool Ready, Processing, Presented;
-        public bool WaitingForDisplay;
+        public bool WaitingForDisplay, HoldingFirst, DirectStartPending;
         public DesktopOutput? PresentedOutput;
         public int Writes;
         public byte[]? Previous;
@@ -39,6 +39,7 @@ public partial class MainWindow
         public CaptureMode? Reported;
         public DesktopLan? Lan;
         public int LanAttempt;
+        public long CongestedUntil;
         public long RetryAt = long.MaxValue;
         public readonly Queue<long> Requested = new();
         public int Credits;
@@ -262,7 +263,7 @@ public partial class MainWindow
             if (!current.Viewer && CanShare(current)) display?.Renew();
             if (current.Viewer)
             {
-                current.Window.SetPath(false);
+                current.Window.SetPath(false, checking: true);
                 current.Requested.Enqueue(Environment.TickCount64);
                 _ = SendPacket(current, DesktopInput.Negotiate.Encode());
             }
@@ -337,6 +338,15 @@ public partial class MainWindow
             BeginLan(current);
             return;
         }
+        if (current.Viewer && current.Modern && data is [DesktopLan.DirectStart] &&
+            !current.Window.HasFrame && !current.Direct && !current.DirectStartPending && current.Requested.Count == 1)
+        {
+            current.Requested.Dequeue();
+            // The relay and TCP can complete in either order.
+            if (current.Negotiating) current.DirectStartPending = true;
+            else StartViewerFrames(current);
+            return;
+        }
         if (current.Modern && !current.Viewer && data[0] == DesktopLan.ReversePort)
         {
             if (current.Negotiating) current.Lan?.ReceivePort(data);
@@ -384,6 +394,42 @@ public partial class MainWindow
         current.DecodingRelay = false;
     }
 
+    // Give a new viewer one relay round trip to send its interface list.
+    // No request for pixels is lost if the other end has no LAN interface.
+    private async Task WaitForInvitation(Call current)
+    {
+        await Task.Delay(900);
+        if (call == current && current.HoldingFirst && !current.Negotiating)
+            ResumeFirstFrame(current);
+    }
+
+    private void ResumeFirstFrame(Call current)
+    {
+        if (call != current || current.Viewer || !current.HoldingFirst) return;
+        current.HoldingFirst = false;
+        if (current.Connected && current.Lan?.Extended == true)
+        {
+            // Satisfy the initial request with a control byte, never a JPEG.
+            _ = SendPacket(current, [DesktopLan.DirectStart]);
+            return;
+        }
+        ProcessControl(current, DesktopInput.Next);
+    }
+
+    private void StartViewerFrames(Call current)
+    {
+        current.DirectStartPending = false;
+        if (current.Connected)
+        {
+            current.SwitchRequested = true;
+            _ = SendPacket(current, [DesktopLan.Switch]);
+            if (call != current) return;
+            ActivateLan(current);
+        }
+        RequestFrame(current);
+        if (current.Direct && call == current) RequestFrame(current);
+    }
+
     private void BeginLan(Call current)
     {
         current.Lan?.Dispose();
@@ -417,6 +463,8 @@ public partial class MainWindow
                 current.Negotiating = false;
                 current.Connected = true;
                 if (current.SwitchRequested) ActivateLan(current);
+                else if (!current.Viewer) ResumeFirstFrame(current);
+                else if (current.DirectStartPending) StartViewerFrames(current);
                 return;
             }
         }
@@ -432,17 +480,21 @@ public partial class MainWindow
             current.RetryAt = long.MaxValue;
         current.Lan?.Dispose();
         current.Lan = null;
-        if (call == current && current.SwitchRequested) ReturnToRelay(current);
+        if (call != current) return;
+        if (current.SwitchRequested) ReturnToRelay(current);
+        else if (!current.Viewer) ResumeFirstFrame(current);
+        else if (current.DirectStartPending) StartViewerFrames(current);
     }
 
     private void ActivateLan(Call current)
     {
         current.Direct = true;
+        current.CongestedUntil = 0;
         current.LastRoute = null;
         current.LastCapture = 0;
         current.LastChange = Environment.TickCount64;
         current.Previous = null;
-        if (current.Viewer) current.Window.SetPath(true);
+        if (current.Viewer) current.Window.SetPath(true, current.Lan!.Selected);
         _ = ReadLocal(current, current.Lan!);
     }
 
@@ -488,7 +540,16 @@ public partial class MainWindow
     {
         if (++current.Writes > 32) { EndDesktop(message: "網路過慢，已停止遠端控制。"); return; }
         var route = current.Lan!;
-        try { await route.Write(payload); }
+        try
+        {
+            long start = Environment.TickCount64;
+            await route.Write(payload);
+            // Drop the extra JPEG quality if transmission stalls. Keep the
+            // two-frame window bounded to avoid queuing old pixels behind TCP.
+            long now = Environment.TickCount64;
+            if (route == current.Lan && !current.Viewer && payload.Length > 1 && now - start > 40)
+                current.CongestedUntil = now + 2000;
+        }
         catch { if (route == current.Lan) ReturnToRelay(current); }
         finally { current.Writes--; }
     }
@@ -601,7 +662,11 @@ public partial class MainWindow
         if (input == DesktopInput.Negotiate && !current.Presented && !current.Modern)
         {
             current.Modern = true;
+            current.HoldingFirst = true;
+            current.Activity = Environment.TickCount64;
             _ = SendPacket(current, [DesktopLan.Hello]);
+            _ = WaitForInvitation(current);
+            return;
         }
         if (current.Modern && input == DesktopInput.CaptureOptions) current.CaptureOptions = true;
         if (current.CaptureOptions && input == DesktopInput.VideoOptions) current.VideoOptions = true;
@@ -686,7 +751,9 @@ public partial class MainWindow
                 // Cover standby and hot-plug too: the helper flag can lag
                 // the actual output switch. Never consult the viewer's setting.
                 bool virtualDisplay = display != null;
-                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay));
+                bool highBandwidth = direct && current.Lan!.Selected.Mbps >= 1000 &&
+                    current.LastCapture >= current.CongestedUntil;
+                current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay, highBandwidth));
                 var image = await current.Capture;
                 current.Capture = null;
                 // On LAN the second request can capture while TCP drains the

@@ -48,7 +48,7 @@ internal sealed class DesktopDuplication : IDisposable
         throw new NotSupportedException();
     }
 
-    public byte[] Read(Rectangle area, bool direct)
+    public byte[] Read(Rectangle area, bool direct, bool highBandwidth = false)
     {
         var result = source.AcquireNextFrame(readback.HasFrame ? 0u : 100u, out var info, out var resource);
         if (result == Vortice.DXGI.ResultCode.WaitTimeout && readback.HasFrame) return [];
@@ -64,7 +64,7 @@ internal sealed class DesktopDuplication : IDisposable
             }
         }
         finally { source.ReleaseFrame(); }
-        return readback.WithPixels(context, area, bitmap => WindowsSurface.Encode(bitmap, direct, cursor));
+        return readback.WithPixels(context, area, bitmap => WindowsSurface.Encode(bitmap, direct, cursor, highBandwidth: highBandwidth));
     }
 
     public void Dispose()

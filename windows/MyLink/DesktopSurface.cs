@@ -93,7 +93,7 @@ internal interface IDesktopSurface
     bool ProtectedContent => false;
     VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
-    byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false);
+    byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false);
     bool Apply(DesktopInput input);
     bool Release();
 }
@@ -171,7 +171,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return [];
     }
 
-    public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false)
+    public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false)
     {
         if (!Available) throw new InvalidOperationException();
         var screen = output();
@@ -188,7 +188,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             retryAt = 0;
         }
         byte[] bytes;
-        try { bytes = CaptureOutput(screen, direct, mode); }
+        try { bytes = CaptureOutput(screen, direct, mode, highBandwidth); }
         catch (System.ComponentModel.Win32Exception) when (output() != screen)
         {
             // CopyFromScreen lost its source while Windows changed displays.
@@ -199,7 +199,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return bytes;
     }
 
-    private byte[] CaptureOutput(DesktopOutput screen, bool direct, CaptureMode mode)
+    private byte[] CaptureOutput(DesktopOutput screen, bool direct, CaptureMode mode, bool highBandwidth)
     {
         var area = screen.Area;
         if (mode == CaptureMode.WGC && !graphicsFailed)
@@ -208,7 +208,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 graphics ??= GraphicsCapture.Open(area, monitor: screen.Monitor);
                 ActiveMode = CaptureMode.WGC;
-                return graphics.Read(area, direct, player ??= new PlayerCapture());
+                return graphics.Read(area, direct, player ??= new PlayerCapture(), highBandwidth);
             }
             catch (Exception ex) when (ex is not (OutOfMemoryException or UnauthorizedAccessException or OperationCanceledException))
             {
@@ -224,7 +224,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 duplication ??= DesktopDuplication.Open(area, screen.Monitor);
                 ActiveMode = CaptureMode.DXGI;
-                return duplication.Read(area, direct);
+                return duplication.Read(area, direct, highBandwidth);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -237,7 +237,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         ActiveMode = CaptureMode.GDI;
         using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
-        return Encode(full, direct, true);
+        return Encode(full, direct, true, highBandwidth: highBandwidth);
     }
 
     // A headless indirect display may expose a DXGI output that never
@@ -246,10 +246,11 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         mode == CaptureMode.DXGI || (mode == CaptureMode.WGC && !virtualDisplay);
 
     internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false,
-        PlayerPatch? patch = null)
+        PlayerPatch? patch = null, bool highBandwidth = false)
     {
         double ratio = Math.Min(1, Math.Min((direct ? 1920d : 1440d) / full.Width, (direct ? 1080d : 900d) / full.Height));
-        foreach (long quality in direct ? new long[] { 88, 72, 52 } : new long[] { 60, 42, 30 })
+        ReadOnlySpan<long> qualities = !direct ? [60, 42, 30] : highBandwidth ? [94, 88, 72, 52] : [88, 72, 52];
+        foreach (long quality in qualities)
         {
             // WGC already contains the cursor. Encode its read-only pixels directly
             // unless we actually need to draw or change size.
@@ -277,7 +278,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
             (scaled ?? full).Save(stream, Jpeg, options);
             if (stream.Length <= (direct ? 2048 : 255) * 1024) return stream.ToArray();
-            ratio *= .72;
+            if (quality != 94) ratio *= .72;
         }
         throw new InvalidDataException();
     }

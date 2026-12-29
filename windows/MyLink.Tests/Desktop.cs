@@ -185,9 +185,42 @@ internal static partial class Program
         Console.WriteLine("PASS Windows click positioning, partial input, failed release and reset");
     }
 
+    private static void CheckRoutedLan()
+    {
+        // Fixtures for two ordinary private LANs and a faster, unrelated virtual adapter.
+        var office = new LanAddress(IPAddress.Parse("10.11.12.7"), 24, 1000, 11, true);
+        var lab = new LanAddress(IPAddress.Parse("10.42.23.15"), 22, 2500, 13, true);
+        var guest = new LanAddress(IPAddress.Parse("192.168.128.1"), 20, 10000, 54);
+        foreach (var (own, peer) in new[] { (office, lab), (lab, office) })
+        {
+            var advertised = new[] { peer.Address.ToString() };
+            DesktopLan.Route[] Check(int via) => DesktopLan.Routes([guest, own], advertised, [peer.Prefix],
+                [peer.Mbps], 1, _ => via).ToArray();
+            Expect(Check(own.Interface) is [{ Routed: true, Mbps: 1000 } entry] &&
+                entry.Local.Equals(own.Address) && entry.Peer.Equals(peer.Address), "Routed interface or link speed mismatch");
+            Expect(Check(guest.Interface).Length == 0 && Check(0).Length == 0, "Used wrong or missing route");
+            Expect(!DesktopLan.Routes([own], advertised).Any(), "Routed to a legacy peer");
+            Expect(!DesktopLan.Routes([own], advertised, [peer.Prefix], [1000], 0, _ => own.Interface).Any(),
+                "Proposed a remote interface with no gateway");
+        }
+        foreach (var ip in new[] { "8.8.8.8", "::1", "127.0.0.1", "169.254.2.3", "10.11.12.7",
+            "10.11.12.0", "10.11.12.255", "10.42.20.0", "10.42.23.255", "10.1", "224.0.0.1" })
+            Expect(!DesktopLan.Routes([office], [ip], [22], [1000], 1, _ => 11).Any(), "Invalid routed peer " + ip);
+        var same = new LanAddress(IPAddress.Parse("172.16.5.7"), 24, 2500, 4, true);
+        var options = DesktopLan.Routes([office, same], ["10.42.23.15", "10.11.12.8", "172.16.5.12"],
+            [22, 24, 24], [2500, 100, 1000], 7, ip => ip.Equals(lab.Address) ? 11 : 0).ToArray();
+        Expect(options is [{ Routed: false, Mbps: 1000 }, { Routed: false, Mbps: 100 }, { Routed: true }],
+            "Expected fastest same-subnet pair, then remaining local and routed pairs");
+        Expect(!DesktopLan.Routes([office], ["10.42.23.15"], [], [1000], 1, _ => 11).Any() &&
+            !DesktopLan.Routes([office], ["10.42.23.15"], [32], [1000], 1, _ => 11).Any(),
+            "Malformed interface metadata");
+        Console.WriteLine("PASS routed private subnets both ways, best Windows interface, link ranking, legacy and invalid route rejection");
+    }
+
     private static async Task Transport()
     {
         CheckInputBatches();
+        CheckRoutedLan();
         foreach (var full in new[] { new System.Drawing.Rectangle(0, 0, 1920, 1080),
             new System.Drawing.Rectangle(-3840, -720, 5760, 2160), new System.Drawing.Rectangle(0, 0, 4480, 1440) })
         {
@@ -324,8 +357,10 @@ internal static partial class Program
         }
         public CaptureMode ActiveMode { get; private set; }
         public bool VirtualDisplay;
-        public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false)
+        public volatile bool HighBandwidth;
+        public byte[] Capture(bool direct, CaptureMode mode, bool virtualDisplay = false, bool highBandwidth = false)
         {
+            HighBandwidth = highBandwidth;
             VirtualDisplay = virtualDisplay;
             ActiveMode = mode;
             if (SwapDuringCapture)
@@ -345,7 +380,7 @@ internal static partial class Program
                 int frame = direct ? Interlocked.Increment(ref DirectFrames) : Interlocked.Increment(ref CloudFrames);
                 canvas.FillEllipse(System.Drawing.Brushes.Gold, 200 + frame % 250, 200, 100, 100);
             }
-            return WindowsSurface.Encode(sample, direct);
+            return WindowsSurface.Encode(sample, direct, highBandwidth: highBandwidth);
         }
     }
 
@@ -506,7 +541,7 @@ internal static partial class Program
             {
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
-                LocalNetworks = () => loopback ? [new LanAddress(IPAddress.Loopback, 32)] : []
+                LocalNetworks = () => loopback ? [new LanAddress(IPAddress.Loopback, 32, 1000)] : []
             };
             view.OpeningDesktop += w =>
             {
@@ -665,6 +700,8 @@ internal static partial class Program
             b.DisplayReady(displayB, true);
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
+            Expect(right.CloudFrames == 0 && right.HighBandwidth, "Direct startup leaked frames to the relay or missed fast link");
+            Console.WriteLine("PASS first frame direct, zero relayed images and gigabit quality");
             Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0 && a.UseVirtualDisplay.IsChecked == true &&
                 b.UseVirtualDisplay.IsChecked == true, "Virtual screen must be active on the host only");
             var remote = a.RemoteWindow!;
@@ -735,6 +772,7 @@ internal static partial class Program
             Expect(a.RemoteWindow == remote && b.RemoteWindow != null,
                 $"Disconnected on failover: {a.Message.Text} / {b.Message.Text}");
             await Until(() => !remote.Direct && a.PendingFrames == 2, "No pipelining on a delayed relay");
+            Expect(!right.HighBandwidth, "Retained direct quality on relay");
             await VerifyButtons(remote, right);
             right.BlockInput = true;
             // The real pointer is always outside these offscreen test windows

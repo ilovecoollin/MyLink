@@ -297,7 +297,7 @@ internal static partial class Program
                 foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
                     image.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(image)!, 0, k)
                         { RoutedEvent = routed });
-            Expect(!legacy.Shortcuts.IsVisible && events is [{ Value: 160, Action: DesktopAction.KeyDown },
+            Expect(!legacy.ShortcutsReady && events is [{ Value: 160, Action: DesktopAction.KeyDown },
                 { Value: 160, Action: DesktopAction.KeyUp }], "Sent newer key codes before host support");
             Console.WriteLine("PASS older host receives Shift but no unsupported shortcut packets");
         }
@@ -665,7 +665,7 @@ internal static partial class Program
                 new DesktopInput(DesktopAction.KeyUp, Value: (short)KeyInterop.VirtualKeyFromKey(key))
             })), "Remote IME key lost, reordered, committed locally or sent outside the image");
             Console.WriteLine($"PASS remote IME keys, candidate selection and pointer boundary, direct={viewer.Direct}");
-            await Until(() => viewer.Shortcuts.IsVisible, "Missing shortcut capability");
+            await Until(() => viewer.ShortcutsReady, "Missing shortcut capability");
             await CheckShortcuts(viewer, screen, fake);
             Expect(to.RemoteWindow!.Topmost, "No visible stop indicator");
             Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
@@ -703,7 +703,8 @@ internal static partial class Program
             foreach (Key[] chord in new Key[][] {
                 [Key.LeftCtrl, Key.C], [Key.RightCtrl, Key.V], [Key.LeftShift, Key.A],
                 [Key.LeftCtrl, Key.RightShift, Key.Escape], [Key.LeftAlt, Key.F4],
-                [Key.RightAlt, Key.Left], [Key.LWin, Key.Space], [Key.LeftCtrl, Key.F24] })
+                [Key.RightAlt, Key.Left], [Key.LWin, Key.Space], [Key.LeftCtrl, Key.F24],
+                [Key.LeftAlt, Key.Tab], [Key.LWin, Key.E], [Key.LWin, Key.D], [Key.LeftAlt, Key.LeftShift, Key.Tab] })
             {
                 KeyEvent(chord[0], UIElement.PreviewKeyDownEvent);
                 foreach (var k in chord) KeyEvent(k, UIElement.PreviewKeyDownEvent);
@@ -717,24 +718,40 @@ internal static partial class Program
             KeyEvent(Key.RightAlt, UIElement.PreviewKeyUpEvent);
             KeyEvent(Key.LeftCtrl, UIElement.PreviewKeyUpEvent);
             await Verify(162, 165);
-            viewer.Shortcuts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            KeyEvent(Key.LeftAlt, UIElement.PreviewKeyDownEvent);
+            screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
+            KeyEvent(Key.Tab, UIElement.PreviewKeyDownEvent);
+            KeyEvent(Key.LeftAlt, UIElement.PreviewKeyUpEvent);
+            await Until(() => fake.Inputs.Any(i => i.Action == DesktopAction.Release), "Modifier stuck on pointer leave");
+            screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+            KeyEvent(Key.LeftAlt, UIElement.PreviewKeyUpEvent);
+            KeyEvent(Key.LeftCtrl, UIElement.PreviewKeyDownEvent);
+            screen.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, screen, null)
+                { RoutedEvent = UIElement.LostKeyboardFocusEvent });
+            await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.Release) == 2, "Focus loss kept Ctrl");
+            Expect(fake.Inputs.Count == 4 && fake.Inputs[0].Value == 164 && fake.Inputs[2].Value == 162,
+                "Input outside viewer or orphaned release");
+            fake.Inputs.Clear();
+            Expect(!viewer.ForwardingModifiers, "Background test window took local modifiers");
+            Expect(DesktopModifiers.SystemModifier(91) && DesktopModifiers.SystemModifier(165)
+                && !DesktopModifiers.SystemModifier(65) && !DesktopModifiers.SystemModifier(9) &&
+                !DesktopModifiers.SystemModifier(46), "Native filter should only process system modifiers");
+            var before = screen.RenderSize;
+            Button Tool(string tip) => FindVisual<Button>(viewer, b => Equals(b.ToolTip, tip))!;
+            void Press(Button b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Press(Tool("釘選工具列"));
+            viewer.HideTools();
+            Expect(viewer.Pinned && viewer.ToolsVisible, "Pinned tools hidden");
+            Press(Tool("顯示與擷取"));
+            await Until(() => viewer.SourcePicker.IsVisible && viewer.OpenPlayer.IsVisible, "Capture menu missing");
+            Press(Tool("鍵盤與滑鼠"));
             viewer.UpdateLayout();
-            var bar = FindVisual<RemoteShortcuts>(viewer, s => s.IsVisible)!;
-            var tab = bar.Children.OfType<Button>().Single(b => Equals(b.Content, "Alt + Tab"));
-            tab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await Verify(164, 9);
-            var custom = bar.Children.OfType<Button>().Single(b => Equals(b.Content, "送出"));
-            var key = bar.Children.OfType<ComboBox>().Single();
-            foreach (var box in bar.Children.OfType<CheckBox>()) box.IsChecked = true;
-            key.SelectedValue = (short)46;
-            Expect(!custom.IsEnabled, "Allowed Ctrl + Alt + Delete in shortcut bar");
-            key.SelectedValue = (short)75;
-            Expect(custom.IsEnabled, "Custom shortcut disabled");
-            custom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await Verify(162, 164, 160, 91, 75);
-            viewer.Shortcuts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(viewer.ResetInput.IsVisible && !viewer.SourcePicker.IsVisible, "Keyboard tools missing");
+            Press(Tool("取消釘選"));
+            viewer.HideTools();
             viewer.UpdateLayout();
-            Console.WriteLine($"PASS chords, repeated modifiers, reserved Delete and custom shortcuts, direct={viewer.Direct}");
+            Expect(!viewer.ToolsVisible && screen.RenderSize == before, "Floating bar changed desktop size");
+            Console.WriteLine($"PASS direct chords, reserved Delete, compact menus, pin and collapse, direct={viewer.Direct}");
         }
 
         async Task VerifyButtons(DesktopWindow viewer, FakeSurface fake)
@@ -830,9 +847,9 @@ internal static partial class Program
                 right.Releases == releases + 1 && a.RemoteWindow == remote, "Replayed input or reconnected");
             await VerifyButtons(remote, right);
             Console.WriteLine("PASS disconnected display releases held input, rejects blind input and resumes on same connection");
-            await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
+            await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.Visibility == Visibility.Visible,
                 "Capture mode not advertised");
-            await Until(() => remote.OpenPlayer.IsVisible, "No video capabilities reply");
+            await Until(() => remote.OpenPlayer.Visibility == Visibility.Visible, "No video capabilities reply");
             right.Video = VideoStatus.Restored;
             await Until(() => remote.Video == VideoStatus.Restored || a.RemoteWindow == null || b.RemoteWindow == null,
                 "Missing restored indicator");

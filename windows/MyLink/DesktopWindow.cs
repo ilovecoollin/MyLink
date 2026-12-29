@@ -8,18 +8,8 @@ using System.Windows.Threading;
 
 namespace MyLink;
 
-internal sealed class DesktopWindow : Window
+internal sealed partial class DesktopWindow : Window
 {
-    private bool bottom;
-    internal void HostDisplay(bool active, string name)
-    {
-        status.Text = (active ? "MyLink  ·  虛擬顯示器控制中    " : "MyLink  ·  正在控制本機    ") + name;
-        // Keep the stop button reachable after unplugging a high-DPI monitor.
-        var area = SystemParameters.WorkArea;
-        Width = Math.Min(540, area.Width);
-        Left = area.Left + (area.Width - Width) / 2;
-        Top = bottom ? area.Bottom - ActualHeight : area.Top;
-    }
     private readonly TextBlock status = new() { Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock inputState = new()
     {
@@ -40,15 +30,15 @@ internal sealed class DesktopWindow : Window
     };
     internal InputStatus? LastInput { get; private set; }
     internal RouteStatus? Route { get; private set; }
-    internal Button Shortcuts { get; } = new()
-    {
-        Content = "傳送組合鍵", Visibility = Visibility.Collapsed, Focusable = false,
-        Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromRgb(42, 83, 130)),
-        BorderThickness = new Thickness(0), Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 8, 0),
-        ToolTip = "將本機 Windows 優先處理的組合鍵送到被控端。Ctrl + Alt + Del 除外。"
-    };
     private readonly HashSet<short> held = [];
-    internal void EnableShortcuts() => Shortcuts.Visibility = Visibility.Visible;
+    private readonly DesktopModifiers? modifiers;
+    internal bool ShortcutsReady { get; private set; }
+    internal bool ForwardingModifiers => modifiers?.Active == true;
+    internal void EnableShortcuts()
+    {
+        ShortcutsReady = true;
+        RefreshModifiers();
+    }
     private long waitingSince, lastReply, checkingSince;
 
     internal void ReportRoute(RouteStatus result)
@@ -209,9 +199,6 @@ internal sealed class DesktopWindow : Window
             Foreground = Brushes.White, BorderThickness = new Thickness(0), FontWeight = FontWeights.Bold
         };
         Disconnect.Click += (_, _) => Close();
-        var bar = new DockPanel { Margin = new Thickness(14, 8, 12, 8) };
-        DockPanel.SetDock(Disconnect, Dock.Right);
-        bar.Children.Add(Disconnect);
         if (viewer)
         {
             SourcePicker.ItemsSource = new[] { "擷取　WGC", "擷取　DXGI", "擷取　GDI" };
@@ -223,70 +210,23 @@ internal sealed class DesktopWindow : Window
                 SelectSource?.Invoke((CaptureMode)SourcePicker.SelectedIndex);
             };
             SourcePicker.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
-            DockPanel.SetDock(SourcePicker, Dock.Right);
-            bar.Children.Add(SourcePicker);
-            DockPanel.SetDock(OpenPlayer, Dock.Right);
-            bar.Children.Add(OpenPlayer);
         }
         status.Text = viewer ? "正在連接  " + name + "…" : "MyLink  ·  正在控制本機    " + name;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.ToolTip = name;
-        status.FontSize = 14;
-        status.Margin = new Thickness(0, 0, 16, 0);
-        bar.Children.Add(status);
         if (!viewer)
         {
-            Closed += (_, _) => Player?.Close();
-            Topmost = true;
-            ResizeMode = ResizeMode.NoResize;
-            WindowStyle = WindowStyle.None;
-            ShowActivated = false;
-            Width = Math.Min(540, SystemParameters.WorkArea.Width);
-            SizeToContent = SizeToContent.Height;
-            Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2;
-            Top = SystemParameters.WorkArea.Top;
-            var position = new Button
-            {
-                Content = "移到下方", Padding = new Thickness(9, 6, 9, 6),
-                Background = Brushes.Transparent, Foreground = Brushes.White,
-                BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 8, 0)
-            };
-            DockPanel.SetDock(position, Dock.Right);
-            bar.Children.Insert(1, position);
-            position.Click += (_, _) =>
-            {
-                bottom = !bottom;
-                Top = bottom ? SystemParameters.WorkArea.Bottom - ActualHeight : SystemParameters.WorkArea.Top;
-                position.Content = bottom ? "移到上方" : "移到下方";
-            };
-            Content = bar;
+            BuildHostBar();
             return;
         }
+        modifiers = new DesktopModifiers(this, Eligible, (key, up) => ForwardKey(new DesktopInput(
+            up ? DesktopAction.KeyUp : DesktopAction.KeyDown, Value: key)));
         Width = Math.Min(1180, SystemParameters.WorkArea.Width * .92);
         Height = Math.Min(800, SystemParameters.WorkArea.Height * .92);
         MinWidth = 420;
         MinHeight = 280;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        var root = new DockPanel();
-        DockPanel.SetDock(bar, Dock.Top);
-        root.Children.Add(bar);
-        var diagnostics = new DockPanel { Margin = new Thickness(14, 0, 12, 6) };
-        DockPanel.SetDock(diagnostics, Dock.Top);
-        DockPanel.SetDock(ResetInput, Dock.Right);
-        diagnostics.Children.Add(ResetInput);
-        DockPanel.SetDock(Shortcuts, Dock.Right);
-        diagnostics.Children.Add(Shortcuts);
-        diagnostics.Children.Add(inputState);
-        diagnostics.Children.Add(routeState);
-        root.Children.Add(diagnostics);
-        var shortcuts = new RemoteShortcuts(SendShortcut);
-        DockPanel.SetDock(shortcuts, Dock.Top);
-        root.Children.Add(shortcuts);
-        Shortcuts.Click += (_, _) =>
-        {
-            if (!HasFrame) return;
-            shortcuts.Visibility = shortcuts.IsVisible ? Visibility.Collapsed : Visibility.Visible;
-        };
+        var root = new Grid { ClipToBounds = true };
         ResetInput.Click += (_, _) =>
         {
             if (!HasFrame) return;
@@ -299,14 +239,12 @@ internal sealed class DesktopWindow : Window
             if (IsActive) screen.Focus();
             Control?.Invoke(DesktopInput.Reset);
         };
-        DockPanel.SetDock(protectedVideo, Dock.Top);
-        root.Children.Add(protectedVideo);
-        var typing = new Grid { Background = Brushes.White };
-        DockPanel.SetDock(typing, Dock.Bottom);
+        var typing = new Grid { Background = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom };
+        ime.Margin = new Thickness(0, 0, 45, 0);
         typing.Children.Add(ime);
         typing.Children.Add(new TextBlock
         {
-            Text = "畫面內使用被控端輸入法　·　按 Shift 切換微軟注音中英模式　·　本機選字請點此欄",
+            Text = "本機選字　·　選字完成即送出，移回畫面使用被控端輸入法",
             Margin = new Thickness(12, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
             Foreground = Brushes.SlateGray, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -343,8 +281,8 @@ internal sealed class DesktopWindow : Window
         ime.PreviewKeyDown += KeyboardEvent;
         ime.PreviewKeyUp += KeyboardEvent;
         ime.LostKeyboardFocus += (_, _) => { composing = false; ime.Clear(); Release(); };
-        root.Children.Add(typing);
         root.Children.Add(screen);
+        BuildViewerBar(root, typing);
         Content = root;
         screen.HorizontalAlignment = HorizontalAlignment.Center;
         screen.VerticalAlignment = VerticalAlignment.Center;
@@ -356,11 +294,7 @@ internal sealed class DesktopWindow : Window
             pointerInside = true;
             if (HasFrame && IsActive && !SourcePicker.IsDropDownOpen) FocusInput();
         };
-        screen.MouseLeave += (_, _) =>
-        {
-            pointerInside = false;
-            if (!screen.IsMouseCaptured && screen.IsKeyboardFocused) Release();
-        };
+        screen.MouseLeave += (_, _) => LeaveImage();
         Activated += (_, _) =>
         {
             pointerInside = screen.IsMouseOver;
@@ -386,7 +320,17 @@ internal sealed class DesktopWindow : Window
             }
         };
         screen.MouseWheel += (_, e) => Pointer(e, DesktopAction.Wheel, (short)Math.Clamp(e.Delta, -1200, 1200));
-        screen.MouseMove += (_, e) => Pointer(e, DesktopAction.Move, 0);
+        screen.MouseMove += (_, e) =>
+        {
+            // WPF can keep IsMouseOver true outside the image during a drag.
+            if (screen.IsMouseCaptured && IsActive)
+            {
+                bool inside = InputHitTest(e.GetPosition(this)) == screen;
+                if (pointerInside && !inside) LeaveImage();
+                else if (!pointerInside && inside) { pointerInside = true; FocusInput(); }
+            }
+            Pointer(e, DesktopAction.Move, 0);
+        };
         moves.Tick += (_, _) =>
         {
             moves.Stop();
@@ -402,21 +346,24 @@ internal sealed class DesktopWindow : Window
             if (Mouse.LeftButton == MouseButtonState.Pressed || Mouse.RightButton == MouseButtonState.Pressed ||
                 Mouse.MiddleButton == MouseButtonState.Pressed) Release();
         };
+        screen.GotKeyboardFocus += (_, _) => RefreshModifiers();
         screen.PreviewKeyDown += KeyboardEvent;
         screen.PreviewKeyUp += KeyboardEvent;
-        screen.LostKeyboardFocus += (_, _) => Release();
-        Deactivated += (_, _) => { pointerInside = false; Release(); };
-        Closed += (_, _) => { moves.Stop(); screen.Source = null; };
+        screen.LostKeyboardFocus += (_, _) => { modifiers.Dispose(); Release(); };
+        Deactivated += (_, _) => { modifiers.Dispose(); pointerInside = false; Release(); };
+        Closed += (_, _) => { modifiers.Dispose(); moves.Stop(); screen.Source = null; };
     }
 
     internal void EnableText()
     {
-        ime.Visibility = ((Grid)ime.Parent).Visibility = Visibility.Visible;
+        ime.Visibility = Visibility.Visible;
     }
 
     private void FocusInput()
     {
-        if (pointerInside) screen.Focus();
+        if (!pointerInside) return;
+        screen.Focus();
+        RefreshModifiers();
     }
 
     private static short? ButtonId(MouseButton button) => button switch
@@ -432,15 +379,43 @@ internal sealed class DesktopWindow : Window
         if (HasFrame) Control?.Invoke(new(DesktopAction.Release));
     }
 
-    private void SendShortcut(short[] codes)
+    private void LeaveImage()
     {
-        if (!HasFrame || Shortcuts.Visibility != Visibility.Visible || codes.Length == 0 ||
-            DesktopInput.SecureAttention(codes, codes[^1])) return;
-        // A toolbar command must never combine with a previous held key.
-        Release();
-        foreach (short code in codes) Control?.Invoke(new(DesktopAction.KeyDown, Value: code));
-        for (int i = codes.Length - 1; i >= 0; --i)
-            Control?.Invoke(new(DesktopAction.KeyUp, Value: codes[i]));
+        pointerInside = false;
+        modifiers?.Dispose();
+        if (screen.IsMouseCaptured)
+        {
+            // Return modifiers to the local desktop without dropping the drag.
+            foreach (var key in held.ToArray())
+                ForwardKey(new(DesktopAction.KeyUp, Value: key));
+        }
+        else if (screen.IsKeyboardFocused || held.Count != 0) Release();
+    }
+
+    private bool Eligible() => ShortcutsReady && HasFrame && IsActive && IsVisible &&
+        WindowState != WindowState.Minimized && pointerInside && screen.IsMouseOver &&
+        screen.IsKeyboardFocused && !SourcePicker.IsDropDownOpen && !toolbar.IsMouseOver;
+
+    private void RefreshModifiers()
+    {
+        if (modifiers == null) return;
+        if (!Eligible()) { modifiers.Dispose(); return; }
+        if (!modifiers.Start())
+        {
+            inputState.Text = "系統組合鍵未啟用，請移出畫面再移回";
+            inputState.Foreground = Brushes.Gold;
+        }
+    }
+
+    private void ForwardKey(DesktopInput input)
+    {
+        if (input.Action == DesktopAction.KeyDown)
+        {
+            if (DesktopInput.SecureAttention(held, input.Value)) return;
+            if (!held.Add(input.Value) && DesktopInput.Modifier(input.Value)) return;
+        }
+        else if (!held.Remove(input.Value)) return;
+        Control?.Invoke(input);
     }
 
     private void KeyboardEvent(object sender, KeyEventArgs e)
@@ -457,17 +432,14 @@ internal sealed class DesktopWindow : Window
         };
         var input = new DesktopInput(e.RoutedEvent == PreviewKeyDownEvent ? DesktopAction.KeyDown : DesktopAction.KeyUp,
             Value: (short)KeyInterop.VirtualKeyFromKey(key));
-        if (!input.Valid || (input.ExtendedKey && Shortcuts.Visibility != Visibility.Visible)) return;
+        if (!input.Valid || (input.ExtendedKey && !ShortcutsReady)) return;
         if (sender == screen)
         {
+            // A modifier held since before entry belongs to the local desktop.
+            // Intercepted modifiers never enter WPF's ordinary key queue.
+            if (ForwardingModifiers && DesktopModifiers.SystemModifier(input.Value)) return;
             e.Handled = true;
-            if (input.Action == DesktopAction.KeyDown)
-            {
-                if (DesktopInput.SecureAttention(held, input.Value)) return;
-                if (!held.Add(input.Value) && DesktopInput.Modifier(input.Value)) return;
-            }
-            else if (!held.Remove(input.Value)) return;
-            Control?.Invoke(input);
+            ForwardKey(input);
             return;
         }
         // Local composition owns Shift taps. Do not also toggle the host IME.
@@ -524,6 +496,7 @@ internal sealed class DesktopWindow : Window
     {
         Direct = direct;
         path = !direct ? "雲端中繼" : route.Routed ? "跨子網直連" : "區網直連";
+        summary.Text = checking ? "連線中" : path;
         ReportRoute(direct ? RouteStatus.Connected : RouteStatus.Checking);
         receivedBytes = lastMove = 0;
         sampledAt = Environment.TickCount64;
@@ -548,6 +521,7 @@ internal sealed class DesktopWindow : Window
             if (first)
             {
                 ResetInput.IsEnabled = true;
+                ShowTools();
                 if (IsActive) FocusInput();
             }
         }
@@ -563,6 +537,7 @@ internal sealed class DesktopWindow : Window
             VideoStatus.Black => "  ·  影片全黑，可試相容播放",
             _ => ""
         };
+        summary.Text = $"{path} · {fps:0.#} FPS";
         double rate = receivedBytes * .008 / (now - sampledAt);
         status.Text = $"{path}{capture}  ·  {fps:0.#} FPS  ·  畫面回應 {response} ms  ·  {rate:0.#} Mbps  ·  {peer}";
         sampledAt = now;

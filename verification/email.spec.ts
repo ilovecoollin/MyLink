@@ -113,7 +113,7 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
         "dotnet",
         ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--desktop"],
         {
-          timeout: process.env.MYLINK_H264_CHECK ? 75000 : 45000,
+          timeout: process.env.MYLINK_RELAY_CHECK ? 85000 : process.env.MYLINK_H264_CHECK ? 75000 : 45000,
           env: {
             ...process.env,
             FIXTURE_OWNER_BROWSER: cookies.find(c => c.name === "ml_browser")?.value,

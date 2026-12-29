@@ -38,7 +38,10 @@ public partial class MainWindow
         public InputStatus? LastInput;
         public RouteStatus? LastRoute;
         public long InputReportAt;
-        public byte[]? PendingRelay;
+        public readonly Queue<byte[]> PendingRelay = new();
+        public bool RelayOffered, RelayReady;
+        public RelayVideo Relay = new();
+        public int EncoderEpoch = -1, RelayProfile = RelayVideo.Initial;
         public VideoStatus? ReportedVideo;
         public CaptureMode Mode;
         public CaptureMode? Reported;
@@ -212,7 +215,7 @@ public partial class MainWindow
             _ = pending.ContinueWith(_ => current.Codec.Dispose(), TaskScheduler.Default);
         else _ = Task.Run(current.Codec.Dispose);
         current.Cipher.Dispose();
-        current.PendingRelay = null;
+        current.PendingRelay.Clear();
         current.Previous = null;
         if (close) current.Window.Close();
         if (notify) _ = Signal("end", current.Id);
@@ -297,6 +300,12 @@ public partial class MainWindow
         current.LastRelay = Environment.TickCount64;
         if (data is [DesktopLan.Lease]) return;
         if (current.Modern && ReceiveSound(current, data)) return;
+        if (current.Viewer && current.RelayOffered && data is [RelayVideo.Ready])
+        {
+            current.RelayReady = true;
+            current.Window.RelayVideoAvailable = true;
+            return;
+        }
         if (current.Viewer && current.Diagnostics)
         {
             if (current.KeyboardOptions && data is [DesktopLan.KeyboardReady])
@@ -397,24 +406,29 @@ public partial class MainWindow
             return;
         }
         if (current.Direct || current.SwitchRequested) throw new InvalidDataException();
-        if (!current.Viewer) ProcessControl(current, data);
-        else if (!current.DecodingRelay) _ = DisplayRelay(current, data);
-        else if (current.Pipeline && current.PendingRelay == null && current.Requested.Count != 0)
-            current.PendingRelay = data;
+        if (!current.Viewer) { ProcessControl(current, data); return; }
+        if (current.PendingRelay.Count >= current.Requested.Count) throw new InvalidDataException();
+        if (current.RelayReady)
+        {
+            if (current.Relay.Assemble(data) is not { } frame) return;
+            data = frame;
+        }
+        if (!current.DecodingRelay) _ = DisplayRelay(current, data);
+        else if (current.Pipeline && current.PendingRelay.Count < (current.RelayReady ? RelayVideo.MaxRequests - 1 : 1))
+            current.PendingRelay.Enqueue(data);
         else throw new InvalidDataException();
     }
 
     // The socket must stay responsive to control and route changes while a
-    // JPEG decodes. Keep at most one subsequent image and display in order.
+    // frame decodes. Never discard or reorder dependent H.264 access units.
     private async Task DisplayRelay(Call current, byte[] data)
     {
         current.DecodingRelay = true;
         while (call == current && !current.Direct)
         {
             await DisplayFrame(current, data, false);
-            if (current.PendingRelay is not { } next) break;
+            if (!current.PendingRelay.TryDequeue(out var next)) break;
             data = next;
-            current.PendingRelay = null;
         }
         current.DecodingRelay = false;
     }
@@ -519,7 +533,7 @@ public partial class MainWindow
         current.DecodeMs = 0;
         current.NextFrame = 0;
         current.WriteMs = 0;
-        current.Codec.Rate.Start(current.Lan!.Selected.Mbps);
+        // The capture loop resets its encoder after any previous GPU work completes.
         current.CongestedUntil = 0;
         current.LastRoute = null;
         current.LastCapture = 0;
@@ -552,6 +566,10 @@ public partial class MainWindow
         current.Direct = current.SwitchRequested = current.Connected = false;
         current.RouteEpoch++;
         current.Streaming = current.VideoRequested = false;
+        current.Relay = new();
+        current.RelayProfile = RelayVideo.Initial;
+        current.WriteMs = current.NextFrame = current.LastCapture = current.DecodeMs = 0;
+        current.LastChange = Environment.TickCount64;
         current.RetryAt = current.Lan?.SupportsRetry == true ?
             Environment.TickCount64 + (current.LanAttempt < 4 ? 3000 : 30000) : long.MaxValue;
         current.Lan?.Dispose();
@@ -630,6 +648,19 @@ public partial class MainWindow
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
         }
+        else if (!current.Direct && current.Pipeline && !current.RelayOffered)
+        {
+            // A previous host interprets this as an ordinary JPEG request.
+            current.RelayOffered = true;
+            _ = SendPacket(current, DesktopInput.RelayOptions.Encode());
+        }
+        else if (!current.Direct && current.RelayReady)
+        {
+            current.VideoRequested = true;
+            ushort feedback = current.DisableVideo ? ushort.MaxValue :
+                (ushort)((current.Relay.Level << 8) | current.DecodeMs);
+            _ = SendPacket(current, new DesktopInput(DesktopAction.Frame, RelayVideo.Feedback, feedback).Encode());
+        }
         else if (current.Modern && current.Direct)
         {
             // Only an explicit, authenticated direct request enables H.264.
@@ -649,7 +680,7 @@ public partial class MainWindow
             var requested = current.Requested.Dequeue();
             int epoch = current.RouteEpoch;
             var begin = Stopwatch.GetTimestamp();
-            bool video = direct && current.VideoRequested && DesktopVideo.IsVideo(data);
+            bool video = (direct || current.RelayReady) && current.VideoRequested && DesktopVideo.IsVideo(data);
             byte[]? pixels = null;
             System.Windows.Media.Imaging.BitmapSource? frame = null;
             if (video)
@@ -667,7 +698,7 @@ public partial class MainWindow
             current.Activity = Environment.TickCount64;
             long elapsed = current.Activity - requested;
             double decodeMs = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
-            if (video && pixels == null) current.DisableVideo = true;
+            if (video && pixels == null) current.Window.VideoDecodeFailed = current.DisableVideo = true;
             else
             {
                 current.DecodeMs = 0;
@@ -688,7 +719,9 @@ public partial class MainWindow
                 _ = SendPacket(current, [DesktopLan.Switch]);
                 ActivateLan(current);
             }
-            int depth = current.Direct ? 2 : RelayDepth(current.Pipeline, elapsed, data.Length);
+            int depth = current.Direct ? 2 : current.RelayReady ?
+                current.Relay.Observe(elapsed, data.Length, video, current.DecodeMs) :
+                RelayDepth(current.Pipeline, elapsed, data.Length);
             int missing = depth - current.Requested.Count;
             var route = current.Lan;
             for (int i = 0; i < missing && call == current && route == current.Lan; ++i)
@@ -780,13 +813,29 @@ public partial class MainWindow
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);
         }
+        if (!current.Direct && current.Pipeline && !current.RelayReady && input == DesktopInput.RelayOptions)
+        {
+            current.RelayReady = true;
+            _ = SendPacket(current, [RelayVideo.Ready]);
+        }
+        if (!current.Direct && current.RelayReady && input.X == RelayVideo.Feedback)
+        {
+            current.VideoRequested = input.Y != ushort.MaxValue;
+            if (current.VideoRequested)
+            {
+                int profile = input.Y >> 8;
+                if (profile >= RelayVideo.Profiles.Length) throw new InvalidDataException();
+                current.RelayProfile = profile;
+            }
+        }
         if (current.Modern && current.Direct && input.X == 0x4D56 && input.Y <= 256)
         {
             current.VideoRequested = input.Y < 256;
             current.DecodeMs = input.Y;
         }
         current.Activity = Environment.TickCount64;
-        if (++current.Credits > (current.Direct || current.Pipeline ? 2 : 1)) throw new InvalidDataException();
+        int limit = current.Direct ? 2 : current.RelayReady ? RelayVideo.MaxRequests : current.Pipeline ? 2 : 1;
+        if (++current.Credits > limit) throw new InvalidDataException();
         if (!current.Processing) _ = RenderFrames(current);
     }
 
@@ -821,6 +870,22 @@ public partial class MainWindow
         return false;
     }
 
+    private async Task SendRelayFrame(Call current, byte[] frame)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (frame.Length <= RelayVideo.Chunk) await SendPacket(current, frame);
+        else
+        {
+            if (!current.RelayReady) throw new InvalidDataException();
+            foreach (var part in RelayVideo.Split(frame))
+            {
+                if (call != current || current.Direct) return;
+                await SendPacket(current, part);
+            }
+        }
+        if (frame.Length > 1) current.WriteMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    }
+
     private async Task RenderFrames(Call current)
     {
         current.Processing = true;
@@ -832,6 +897,16 @@ public partial class MainWindow
                 current.Credits--;
                 bool direct = current.Direct;
                 int epoch = current.RouteEpoch;
+                var codec = current.Codec;
+                if (current.EncoderEpoch != epoch)
+                {
+                    // A dropped TCP write can leave an unsent reference frame.
+                    // Restart with a keyframe on the new route.
+                    codec.Dispose();
+                    current.EncoderEpoch = epoch;
+                    if (direct) codec.Rate.Start(current.Lan!.Selected.Mbps);
+                }
+                if (!direct) codec.Rate.Relay(current.RelayProfile);
                 // Pace from the start of capture, not after each round trip.
                 // Wake immediately on input, even if the desktop had been idle.
                 // A 24/30 fps player routinely produces no new frame between
@@ -853,7 +928,7 @@ public partial class MainWindow
                 if (delay > 0)
                 {
                     current.Wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (direct) await FrameDelay.Wait((int)delay, current.Wake.Task);
+                    if (direct || paced) await FrameDelay.Wait((int)delay, current.Wake.Task);
                     else await Task.WhenAny(Task.Delay((int)delay), current.Wake.Task);
                     current.Wake = null;
                 }
@@ -874,11 +949,10 @@ public partial class MainWindow
                 bool virtualDisplay = display != null;
                 bool highBandwidth = direct && current.Lan!.Selected.Mbps >= 1000 &&
                     current.LastCapture >= current.CongestedUntil;
-                var codec = current.Codec;
-                codec.Enabled = direct && current.VideoRequested && mode == CaptureMode.WGC;
+                codec.Enabled = (direct || current.RelayReady) && current.VideoRequested && mode == CaptureMode.WGC;
                 codec.WriteMs = current.WriteMs;
                 // An unchanged frame carries no fresh decode or send timing.
-                if (current.Streaming && current.DecodeMs > 0)
+                if (direct && current.Streaming && current.DecodeMs > 0)
                 {
                     codec.Rate.Observe(current.DecodeMs, current.WriteMs);
                     current.DecodeMs = 0;
@@ -887,8 +961,8 @@ public partial class MainWindow
                 current.Capture = Task.Run(() => current.Surface!.Capture(direct, mode, virtualDisplay, highBandwidth, codec));
                 var image = await current.Capture;
                 current.Capture = null;
-                // On LAN the second request can capture while TCP drains the
-                // first image. Never queue another write or cross a path switch.
+                // Capture while the preceding frame is being sent. Only one
+                // video write can be pending, leaving room for sound and input.
                 await previousWrite;
                 if (call != current) return;
                 if (epoch != current.RouteEpoch) continue;
@@ -928,15 +1002,16 @@ public partial class MainWindow
                     _ = SendPacket(current, [DesktopLan.CaptureStatus, (byte)mode, (byte)current.Reported.Value]);
                 }
                 // Interdependent access units must always be delivered in order.
-                if (image.Length != 0) current.Streaming = direct && DesktopVideo.IsVideo(image);
+                if (image.Length != 0) current.Streaming = DesktopVideo.IsVideo(image);
                 bool unchanged = current.Presented &&
                     (image.Length == 0 || (!current.Streaming && image.AsSpan().SequenceEqual(current.Previous)));
                 if (image.Length != 0) current.Previous = current.Streaming ? null : image;
                 current.Presented = true;
                 current.Unchanged = unchanged;
                 if (!unchanged) current.LastChange = Environment.TickCount64;
-                previousWrite = SendInputPacket(current, unchanged ? [0] : image);
-                if (!direct || current.Credits == 0) await previousWrite;
+                byte[] payload = unchanged ? [0] : image;
+                previousWrite = direct ? SendLocal(current, payload) : SendRelayFrame(current, payload);
+                if (current.Credits == 0 || (!direct && !current.RelayReady)) await previousWrite;
             }
         }
         catch { if (call == current) EndDesktop(message: "無法分享桌面，已停止連線。"); }

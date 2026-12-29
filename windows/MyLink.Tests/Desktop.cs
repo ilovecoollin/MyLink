@@ -386,6 +386,8 @@ internal static partial class Program
         public int DirectFrames;
         public int CloudFrames;
         public volatile int CloudDelay;
+        public int NetworkDelay, DownloadKbps;
+        public volatile Func<DesktopVideo, byte[]>? RelayStream;
         public TestOutput? Audio;
         public bool NoOutput;
         public volatile Func<byte[]>? Pattern;
@@ -418,6 +420,7 @@ internal static partial class Program
                 return [];
             }
             CapturedOutput = primary;
+            if (!direct && RelayStream is { } relay && video != null) return relay(video);
             if (direct && Stream is { } stream && video != null) return stream(video);
             if (direct && Pattern is { } pattern) return pattern();
             if (!direct && CloudDelay > 0) Thread.Sleep(CloudDelay);
@@ -558,6 +561,7 @@ internal static partial class Program
         Expect(routes.Length == 2 && routes[0].Local.Equals(lan.Address) && routes[1].Peer.Equals(IPAddress.Parse("10.8.1.10")),
             "Invalid LAN route priority or scope");
         VideoPolicy();
+        RelayPolicy();
         Expect(MainWindow.CaptureGap(true, true, 50) <= 16 && MainWindow.CaptureGap(true, true, 500) >= 40,
             "Video gaps confused with idle desktop");
         Expect(MainWindow.RelayDepth(true, 120, 50000) == 2 &&
@@ -590,6 +594,7 @@ internal static partial class Program
             {
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
+                RelayReceiver = receiver => DelayRelay(receiver, fake),
                 CreateAudio = () => fake.Audio = new TestOutput(fake.NoOutput),
                 LocalNetworks = () => loopback ? [new LanAddress(IPAddress.Loopback, 32, 1000)] : []
             };
@@ -980,6 +985,8 @@ internal static partial class Program
                 right.Releases == beforeRelease + 1, "Relay reconnected or retained old output");
             await VerifyButtons(relayedWindow, right);
             Console.WriteLine("PASS relay input after same-size monitor replacement during capture");
+            if (Environment.GetEnvironmentVariable("MYLINK_RELAY_CHECK") == "1")
+                await CompareRelay(c, third, right);
             await VerifySound(c, b, third, right);
             DoubleClick(a, "Code only");
             await Until(() => a.RemoteWindow == null, "Busy client accepted second call");

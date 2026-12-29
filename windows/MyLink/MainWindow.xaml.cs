@@ -348,6 +348,8 @@ public partial class MainWindow : Window
         _ = Observe(target, live.Token);
     }
 
+    internal Func<Action<byte[], bool>, Action<byte[], bool>>? RelayReceiver { get; init; }
+
     private async Task Observe(Profile profile, CancellationToken ct)
     {
         try
@@ -365,7 +367,7 @@ public partial class MainWindow : Window
                 if (ct.IsCancellationRequested) return;
                 Connection("正在重連");
                 RenderRows(directory!.Devices);
-            }, ct, DesktopMessage);
+            }, ct, RelayReceiver?.Invoke(DesktopMessage) ?? DesktopMessage);
         }
         catch (Exception ex)
         {

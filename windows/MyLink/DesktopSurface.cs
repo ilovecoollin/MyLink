@@ -24,6 +24,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     internal static readonly DesktopInput Reset = new(DesktopAction.Release, 0x4D4C, 7);
     internal static readonly DesktopInput KeyboardOptions = new(DesktopAction.Frame, 0x4D4C, 8);
     internal static readonly DesktopInput SoundOptions = new(DesktopAction.Frame, 0x4D4C, 9);
+    internal static readonly DesktopInput RelayOptions = new(DesktopAction.Frame, 0x4D4C, 10);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -190,7 +191,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         if (screen is not { Disconnected: false }) return DropSource();
         bool changed = captured == null || screen != source || virtualDisplay != sourceVirtual;
         // Only the capture worker switches and disposes sources, never the UI thread.
-        if (mode != requested || changed || (video is { Running: true } && (!direct || !video.Enabled)))
+        if (mode != requested || changed || video is { Running: true, Enabled: false })
         {
             video?.Dispose();
             CloseSource();

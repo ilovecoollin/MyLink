@@ -41,10 +41,15 @@ internal sealed class VideoRate
     private static readonly int[] Rates = [48, 32, 20, 12, 8, 5];
     private static readonly int[] Speeds = [60, 60, 60, 50, 40, 30];
     private int level, best, pressure, good, slowDecoder;
-    internal int Mbps => Rates[level];
-    internal int Fps => Speeds[level];
+    private int relay = -1;
+    internal int Mbps => relay < 0 ? Rates[level] : RelayVideo.Profiles[relay].Mbps;
+    internal int Fps => relay < 0 ? Speeds[level] : RelayVideo.Profiles[relay].Fps;
+    // The MF transform consumes 60 Hz timestamps even for a paced relay.
+    internal int EncoderBps => (int)(Mbps * 60_000_000L / Fps);
+    internal void Relay(int profile) => relay = profile;
     internal void Start(int link)
     {
+        relay = -1;
         best = level = link >= 1000 ? 0 : link >= 100 ? 1 : 3;
         pressure = good = slowDecoder = 0;
     }
@@ -113,7 +118,7 @@ internal sealed class DesktopVideo : IDisposable
         var start = Stopwatch.GetTimestamp();
         try
         {
-            int bps = Rate.Mbps * 1_000_000;
+            int bps = Rate.EncoderBps;
             stream ??= VideoHandle.Open(true, w, h, bps, device);
             storage ??= new byte[Limit];
             int length;

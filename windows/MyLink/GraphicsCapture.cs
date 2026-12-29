@@ -72,7 +72,7 @@ internal sealed class GraphicsCapture : IDisposable
     public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null, bool highBandwidth = false,
         DesktopVideo? video = null)
     {
-        var encoder = direct && video?.CanEncode == true && DesktopVideo.Supported(area.Width, area.Height)
+        var encoder = video?.CanEncode == true && DesktopVideo.Supported(area.Width, area.Height)
             ? video : null;
         if (fastCapture != (encoder != null))
         {

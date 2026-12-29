@@ -10,6 +10,16 @@ namespace MyLink;
 
 internal sealed class DesktopWindow : Window
 {
+    private bool bottom;
+    internal void HostDisplay(bool active, string name)
+    {
+        status.Text = (active ? "MyLink  ·  虛擬顯示器控制中    " : "MyLink  ·  正在控制本機    ") + name;
+        // Keep the stop button reachable after unplugging a high-DPI monitor.
+        var area = SystemParameters.WorkArea;
+        Width = Math.Min(540, area.Width);
+        Left = area.Left + (area.Width - Width) / 2;
+        Top = bottom ? area.Bottom - ActualHeight : area.Top;
+    }
     private readonly TextBlock status = new() { Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock protectedVideo = new()
     {
@@ -152,7 +162,6 @@ internal sealed class DesktopWindow : Window
             };
             DockPanel.SetDock(position, Dock.Right);
             bar.Children.Insert(1, position);
-            bool bottom = false;
             position.Click += (_, _) =>
             {
                 bottom = !bottom;

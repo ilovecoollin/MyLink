@@ -49,6 +49,7 @@ public partial class MainWindow
         bool enrolled = directory!.Devices.Single(d => d.Id == directory.Current).DesktopEnrolled;
         AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && enrolled);
         AllowDesktop.IsChecked = enrolled && !target!.PauseDesktop;
+        ConfigureDisplay();
         DesktopTip.Text = !service.SupportsDesktop ? "使用遠端桌面前，請先更新個人雲端服務。" :
             enrolled ? "雙擊另一台電腦的圖示，即可開啟遠端桌面。" :
             "本機目前只同步裝置清單，尚無遠端控制權限。";
@@ -63,7 +64,7 @@ public partial class MainWindow
         {
             var profile = target with { PauseDesktop = pause };
             store.Save(profile);
-            saved = profile;
+            target = saved = profile;
             Notice(pause ? "已停止接受遠端控制。你仍可控制其他已授權的電腦。" : "已授權的電腦可以操作本機。");
         }
         catch { Notice("無法儲存設定。此變更只在本次執行有效。", true); }
@@ -116,11 +117,17 @@ public partial class MainWindow
         };
         OpeningDesktop?.Invoke(window);
         window.Show();
+        RefreshDisplay();
         SystemEvents.SessionSwitch += DesktopSessionChanged;
         SystemEvents.PowerModeChanged += DesktopPowerChanged;
         current.Timer.Tick += (_, _) =>
         {
             if (call != current) return;
+            if (!viewer && current.Ready && CanShare(current))
+            {
+                display?.Renew();
+                RefreshDisplay();
+            }
             long now = Environment.TickCount64;
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 !window.IsVisible || (!viewer && window.WindowState == WindowState.Minimized) ||
@@ -152,6 +159,8 @@ public partial class MainWindow
     {
         if (call is not { } current) return;
         call = null;
+        display?.Release();
+        RefreshDisplay();
         current.Timer.Stop();
         SystemEvents.SessionSwitch -= DesktopSessionChanged;
         SystemEvents.PowerModeChanged -= DesktopPowerChanged;
@@ -206,7 +215,7 @@ public partial class MainWindow
             if (msg.Type == "offer")
             {
                 var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.DeviceControl && d.Online);
-                if (call != null || busy || !CanUseDesktop || AllowDesktop.IsChecked != true ||
+                if (call != null || busy || configuringDisplay || !CanUseDesktop || AllowDesktop.IsChecked != true ||
                     peer == null || peer.Id == directory!.Current || msg.Key == null)
                 {
                     _ = Signal("end", msg.Id);
@@ -231,6 +240,7 @@ public partial class MainWindow
             if (!CanUseDesktop || current.Ready || current.Peer.Id != msg.Peer) throw new InvalidDataException();
             if (current.Viewer) current.Cipher.Connect(msg.Key!);
             current.Ready = true;
+            if (!current.Viewer && CanShare(current)) display?.Renew();
             if (current.Viewer)
             {
                 current.Window.SetPath(false);
@@ -477,6 +487,17 @@ public partial class MainWindow
         current.Processing = true;
         try
         {
+            if (!current.Presented && display is { } link && MonitorState.Read() is { Physical: false, Virtual: false })
+            {
+                // Allow the first real output to appear before opening WGC on a phantom desktop.
+                for (int i = 0; i < 40 && call == current && !link.Active && !link.Failed; ++i)
+                {
+                    await Task.Delay(100);
+                    if (call != current) return;
+                    if (!CanShare(current)) { EndDesktop(); return; }
+                    if (MonitorState.Read().Physical) break;
+                }
+            }
             while (call == current && current.Credits > 0)
             {
                 current.Credits--;

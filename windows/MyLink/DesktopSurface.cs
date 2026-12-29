@@ -100,6 +100,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     private PlayerCapture? player;
     private CaptureMode requested;
     private bool graphicsFailed;
+    private string? sourceName;
+    private Rectangle sourceBounds;
     public CaptureMode ActiveMode { get; private set; }
     public bool ProtectedContent => duplication?.ProtectedContent ?? false;
     public VideoStatus Video => player?.Status ?? VideoStatus.Normal;
@@ -137,12 +139,16 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     public byte[] Capture(bool direct, CaptureMode mode)
     {
         if (!Available) throw new InvalidOperationException();
-        var area = Screen.PrimaryScreen!.Bounds;
+        var screen = Screen.PrimaryScreen ?? throw new InvalidOperationException();
+        var area = screen.Bounds;
+        bool changed = screen.DeviceName != sourceName || area != sourceBounds;
         // Only the capture worker switches and disposes sources, never the UI thread.
-        if (mode != requested)
+        if (mode != requested || changed)
         {
             CloseSource();
             requested = mode;
+            sourceName = screen.DeviceName;
+            sourceBounds = area;
             graphicsFailed = false;
             retryAt = 0;
         }

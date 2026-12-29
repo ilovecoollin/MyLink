@@ -34,7 +34,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,3));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,4));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -157,6 +157,9 @@ internal static partial class Program
             new string('b', 43), new string('a', 43));
         store.Save(profile);
         Expect(store.Read() == profile, "DPAPI round trip");
+        Expect(!profile.VirtualDisplay, "Display enabled by default");
+        store.Save(profile with { VirtualDisplay = true, PauseDesktop = true });
+        Expect(store.Read() is { VirtualDisplay: true, PauseDesktop: true }, "Lost local display or pause setting");
         var bytes = File.ReadAllBytes(file);
         Expect(!Encoding.UTF8.GetString(bytes).Contains(profile.Session!), "Plaintext session");
         bytes[^1] ^= 1;

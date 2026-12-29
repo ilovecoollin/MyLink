@@ -3,6 +3,19 @@ using System.Windows;
 
 namespace MyLink;
 
+internal static class Launcher
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        // Do not initialize WPF or load the user's profile in the display helper.
+        if (args is ["--display-helper", ..]) return DisplayLink.Run(args);
+        var app = new App();
+        app.InitializeComponent();
+        return app.Run();
+    }
+}
+
 public partial class App : Application
 {
     private Mutex? single;
@@ -18,7 +31,8 @@ public partial class App : Application
             // Exercise the packaged WPF resources without loading any saved profile.
             var window = new MainWindow();
             ((FrameworkElement)window.Content).Measure(new Size(944, 672));
-            Shutdown(window.InspectButton.IsEnabled && window.AddressBox.Text.Length == 0 ? 0 : 1);
+            Shutdown(window.InspectButton.IsEnabled && window.AddressBox.Text.Length == 0 &&
+                VirtualMonitor.DisplayBridgeVersion() == 1 ? 0 : 1);
             return;
         }
         single = new Mutex(true, @"Local\MyLink.Personal.Client", out bool first);

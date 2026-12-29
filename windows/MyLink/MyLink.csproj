@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <StartupObject>MyLink.Launcher</StartupObject>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.4</Version>
+    <Version>0.2.5</Version>
     <Product>MyLink Personal</Product>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -20,5 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <Content Condition="'$(IncludeDisplay)' == 'true'" Include="../../artifacts/display-native/MyLinkDisplay.dll"
+             Link="MyLinkDisplay.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

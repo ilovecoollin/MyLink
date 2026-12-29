@@ -156,6 +156,7 @@ public partial class MainWindow : Window
     private void Stop()
     {
         EndDesktop();
+        StopDisplay();
         ResetCollaboration();
         live?.Cancel();
         live?.Dispose();

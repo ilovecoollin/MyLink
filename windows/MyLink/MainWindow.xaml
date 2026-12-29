@@ -247,6 +247,11 @@
                 </DockPanel>
                 <TextBlock x:Name="DesktopTip" Style="{StaticResource Note}" Margin="0,12,0,6"/>
                 <CheckBox x:Name="AllowDesktop" Content="允許我的裝置操作本機" Click="ToggleDesktop" Margin="0,3,0,0" Visibility="Collapsed"/>
+                <StackPanel x:Name="DisplayOptions" Visibility="Collapsed" Margin="0,8,0,2">
+                  <CheckBox x:Name="UseVirtualDisplay" Content="分享時若沒有螢幕，自動使用虛擬顯示器" Click="ToggleDisplay"
+                            ToolTip="在被控端啟用，可讓切走螢幕後的 K-Lite 繼續顯示影片。"/>
+                  <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}" Margin="19,3,0,0" FontSize="12"/>
+                </StackPanel>
                 <Border x:Name="PairCard" Style="{StaticResource Card}" Visibility="Collapsed">
                   <StackPanel>
                     <TextBlock Text="在自己的另一台電腦輸入相同網址與配對碼。請勿將配對碼提供給同事。" Style="{StaticResource Note}"/>

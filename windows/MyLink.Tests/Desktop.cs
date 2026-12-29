@@ -262,8 +262,57 @@ internal static partial class Program
         Console.WriteLine("PASS black plane detection and region-only composite");
     }
 
+    private sealed class TestMonitor : IDisposable
+    {
+        public int Releases;
+        public void Dispose() => Releases++;
+    }
+
+    private static void TestDisplay()
+    {
+        var devices = new List<TestMonitor>();
+        int modes = 0;
+        using var lease = new DisplayLease(() =>
+        {
+            var device = new TestMonitor();
+            devices.Add(device);
+            return device;
+        }, () => modes++);
+        MonitorState real = new(true, false, false), vdd = new(false, true, true);
+        lease.Update(false, default, 0);
+        lease.Update(true, real, 1000);
+        lease.Update(true, default, 1100);
+        lease.Update(true, real, 1400);
+        lease.Update(true, vdd, 2000);
+        lease.Update(true, default, 2500);
+        Expect(devices.Count == 0, "Touched a real screen, existing display or short disconnect");
+        lease.Update(true, default, 3000);
+        lease.Update(true, default, 3100);
+        Expect(lease.Update(true, vdd, 3500) == DisplayStatus.Active, "Display did not come online");
+        lease.Update(true, vdd, 3800);
+        Expect(devices.Count == 1 && modes == 1, "Duplicate display or repeated mode change");
+        lease.Update(true, real with { Virtual = true }, 4000);
+        Expect(devices.Single().Releases == 1, "Display not released on reconnect");
+        lease.Update(true, default, 5000);
+        lease.Update(true, default, 5600);
+        lease.Update(false, default, 5650);
+        Expect(devices.Count == 2 && devices[1].Releases == 1, "Leaked pending display after hangup");
+        lease.Update(true, default, 6000);
+        lease.Update(true, default, 6500);
+        Expect(lease.Update(true, new(false, true, false), 15000) == DisplayStatus.Failed, "Non-primary claimed as ready");
+        lease.Update(true, default, 16000);
+        Expect(devices.Count == 3 && devices.All(d => d.Releases == 1), "Display timeout loop");
+        using var denied = new DisplayLease(() => throw new UnauthorizedAccessException(), () => modes++);
+        denied.Update(true, default, 0);
+        Expect(denied.Update(true, default, 500) == DisplayStatus.Failed, "Driver error was not handled");
+        try { DisplayDriver.Unpack([0], ""); throw new Exception("Bad driver accepted"); }
+        catch (InvalidDataException) { }
+        Console.WriteLine("PASS virtual display lifecycle, reconnect, ownership, startup failure and invalid package");
+    }
+
     private static async Task Desktop()
     {
+        TestDisplay();
         TestPatch();
         var lan = new LanAddress(IPAddress.Parse("192.168.5.8"), 24);
         Expect(lan.Contains(IPAddress.Parse("192.168.5.45")) &&
@@ -352,6 +401,7 @@ internal static partial class Program
                 new DesktopInput(DesktopAction.KeyUp, Value: 65)
             }), "Key events missing or reordered");
             Expect(to.RemoteWindow!.Topmost, "No visible stop indicator");
+            Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
             var ime = FindVisual<TextBox>(viewer, _ => true)!;
             var composition = new TextComposition(InputManager.Current, ime, "中文測試，𠀀。");
             ime.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, composition)
@@ -380,6 +430,8 @@ internal static partial class Program
             await b.ResumeProfile(previous);
             await Until(() => b.Status.Text == "即時同步", "Original peer did not resume");
             Expect(b.AllowDesktop.IsChecked == true, "Original peer required opt-in");
+            Expect(b.DisplayOptions.IsVisible && b.UseVirtualDisplay.IsChecked == false &&
+                b.UseVirtualDisplay.IsEnabled, "Display settings should be local and opt-in");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.DeviceControl) == 2, "Missing verified clients");
             var third = new FakeSurface();
             var c = Open(third, false);

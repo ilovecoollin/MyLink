@@ -7,6 +7,13 @@ using System.Text.Json;
 
 namespace MyLink;
 
+internal enum RouteStatus : byte
+{
+    Checking, NoLocal, NoRemote, DifferentNetwork, InvalidPort, TimedOut, Denied, Unreachable, Failed, Lost, Connected
+}
+
+internal enum InputStatus : byte { Ready, Mouse, Keyboard, Reset, Failed }
+
 // Never discover peers by scanning or broadcasting. Exchange candidates only
 // inside the authenticated, encrypted call. Bind to the selected interface.
 internal readonly record struct LanAddress(IPAddress Address, int Prefix)
@@ -41,7 +48,9 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
     // All control messages including both ephemeral keys travel on the existing relay.
     internal const byte Hello = 0xE0, Invite = 0xE1, Offer = 0xE2, Switch = 0xE3, Back = 0xE4, Lease = 0xE5,
         Protection = 0xE6, CaptureChoice = 0xE7, CaptureStatus = 0xE8,
-        VideoReport = 0xE9, ShowPlayer = 0xEA, ReversePort = 0xEB, Pipeline = 0xEC;
+        VideoReport = 0xE9, ShowPlayer = 0xEA, ReversePort = 0xEB, Pipeline = 0xEC,
+        RouteReport = 0xED, InputReport = 0xEE;
+    internal RouteStatus Status { get; private set; } = RouteStatus.Failed;
     // The original fields stay compatible with v0.2.2–6. An old peer omits
     // Attempt and always dials from the viewer to the host.
     private sealed record Introduction(string[] Addresses, string Key, int Port, int Attempt = 0, string? Target = null);
@@ -80,6 +89,29 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
 
     internal async Task<bool> Connect(byte[] message, Func<byte[], Task> relay)
     {
+        try
+        {
+            if (!await TryConnect(message, relay)) return false;
+            Status = RouteStatus.Connected;
+            return true;
+        }
+        catch (OperationCanceledException) { Status = RouteStatus.TimedOut; return false; }
+        catch (SocketException e)
+        {
+            Status = e.SocketErrorCode switch
+            {
+                SocketError.AccessDenied => RouteStatus.Denied,
+                SocketError.TimedOut => RouteStatus.TimedOut,
+                SocketError.NetworkUnreachable or SocketError.HostUnreachable or SocketError.ConnectionRefused
+                    => RouteStatus.Unreachable,
+                _ => RouteStatus.Failed
+            };
+            return false;
+        }
+    }
+
+    private async Task<bool> TryConnect(byte[] message, Func<byte[], Task> relay)
+    {
         if (message.Length is < 2 or > 1024 || message[0] != (viewer ? Offer : Invite)) return false;
         var intro = JsonSerializer.Deserialize<Introduction>(message.AsSpan(1));
         if (intro?.Addresses is not { Length: >= 1 and <= 6 } || intro.Key is not { Length: 124 } ||
@@ -90,7 +122,11 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
         if (viewer && (backwards ? intro.Port != 0 : intro.Port is < 49152 or > 65535)) return false;
         var routes = Routes(addresses, intro.Addresses)
             .Where(pair => !viewer || !SupportsRetry || pair.Local.ToString() == intro.Target).ToArray();
-        if (routes.Length == 0) return false;
+        if (routes.Length == 0)
+        {
+            Status = addresses.Length == 0 ? RouteStatus.NoRemote : RouteStatus.DifferentNetwork;
+            return false;
+        }
         // Give each matching pair a chance in both directions. Never open
         // a wildcard listener or accept an address outside the selected pair.
         var (local, remote) = routes[viewer || !SupportsRetry ? 0 : ((intro.Attempt - 1) / 2) % routes.Length];
@@ -117,7 +153,7 @@ internal sealed class DesktopLan(Guid instance, Guid id, bool viewer, LanAddress
             using var listener = new TcpListener(local, 0) { ExclusiveAddressUse = true };
             listener.Start(1);
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            if (port < 49152) return false;
+            if (port < 49152) { Status = RouteStatus.InvalidPort; return false; }
             if (backwards)
             {
                 byte[] response = new byte[7];

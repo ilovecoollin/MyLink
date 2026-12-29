@@ -21,6 +21,8 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     internal static readonly DesktopInput CaptureOptions = new(DesktopAction.Frame, 0x4D4C, 3);
     internal static readonly DesktopInput VideoOptions = new(DesktopAction.Frame, 0x4D4C, 4);
     internal static readonly DesktopInput StreamOptions = new(DesktopAction.Frame, 0x4D4C, 5);
+    internal static readonly DesktopInput Diagnostics = new(DesktopAction.Frame, 0x4D4C, 6);
+    internal static readonly DesktopInput Reset = new(DesktopAction.Release, 0x4D4C, 7);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -90,8 +92,8 @@ internal interface IDesktopSurface
     VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
     byte[] Capture(bool direct, CaptureMode mode);
-    void Apply(DesktopInput input);
-    void Release();
+    bool Apply(DesktopInput input);
+    bool Release();
 }
 
 // Only used for a live, visibly indicated share of the current interactive desktop.
@@ -110,6 +112,10 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     public VideoStatus Video => player?.Status ?? VideoStatus.Normal;
     private long retryAt;
     private readonly HashSet<short> keys = [], buttons = [];
+    internal delegate uint Insert(uint count, ref Input first, int size);
+    private readonly Insert insert;
+    public WindowsSurface() : this(SendInput) { }
+    internal WindowsSurface(Insert insert) => this.insert = insert;
     private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
     public bool Available
     {
@@ -261,7 +267,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return true;
     }
 
-    public void Apply(DesktopInput input)
+    public bool Apply(DesktopInput input)
     {
         if (!Available) throw new InvalidOperationException();
         var (action, x, y, value, _) = input;
@@ -269,20 +275,19 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         {
             // Send only committed UTF-16 units. No clipboard changes or IME replay.
             var batch = UnicodeKeys(input.Text!);
-            if (SendInput((uint)batch.Length, ref batch[0], Marshal.SizeOf<Input>()) != batch.Length)
-                throw new InvalidOperationException();
-            return;
+            return insert((uint)batch.Length, ref batch[0], Marshal.SizeOf<Input>()) == batch.Length;
         }
-        if (action == DesktopAction.Release) { Release(); return; }
+        if (action == DesktopAction.Release) return Release();
         if (action is DesktopAction.KeyDown or DesktopAction.KeyUp)
         {
-            if (action == DesktopAction.KeyDown) keys.Add(value);
-            else if (!keys.Remove(value)) return;
-            Key(value, action == DesktopAction.KeyUp);
-            return;
+            bool up = action == DesktopAction.KeyUp;
+            if (up && !keys.Contains(value)) return true;
+            if (!Key(value, up)) return false;
+            if (up) keys.Remove(value);
+            else keys.Add(value);
+            return true;
         }
-        if (action == DesktopAction.Down) buttons.Add(value);
-        if (action == DesktopAction.Up && !buttons.Remove(value)) return;
+        if (action == DesktopAction.Up && !buttons.Contains(value)) return true;
         var flags = action switch
         {
             DesktopAction.Down => 2u << (2 * value),
@@ -290,23 +295,34 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             DesktopAction.Wheel => 0x800u,
             _ => 0u
         };
-        Send(new Input { Mouse = new MouseInput { X = x, Y = y, Flags = flags | 0x8001u,
-            Data = action == DesktopAction.Wheel ? value : 0 } });
+        // A movement sample may have been coalesced. Position first, then
+        // deliver the button or wheel transition in the same ordered batch.
+        var position = new Input { Mouse = new MouseInput { X = x, Y = y, Flags = 0x8001u } };
+        if (action == DesktopAction.Move) return Send(position);
+        Span<Input> batchMouse = stackalloc Input[2];
+        batchMouse[0] = position;
+        batchMouse[1] = new Input { Mouse = new MouseInput { Flags = flags,
+            Data = action == DesktopAction.Wheel ? value : 0 } };
+        if (insert(2, ref batchMouse[0], Marshal.SizeOf<Input>()) != 2) return false;
+        if (action == DesktopAction.Down) buttons.Add(value);
+        if (action == DesktopAction.Up) buttons.Remove(value);
+        return true;
     }
 
-    public void Release()
+    public bool Release()
     {
-        foreach (var value in keys) Key(value, true);
-        foreach (var value in buttons)
-            Send(new Input { Mouse = new MouseInput { Flags = 4u << (2 * value) } });
-        keys.Clear();
-        buttons.Clear();
+        // Only release keys this session successfully pressed. Keep failed
+        // releases available for an explicit reset, never replay a click.
+        keys.RemoveWhere(value => Key(value, true));
+        buttons.RemoveWhere(value =>
+            Send(new Input { Mouse = new MouseInput { Flags = 4u << (2 * value) } }));
+        return keys.Count == 0 && buttons.Count == 0;
     }
 
-    private static void Key(short value, bool up)
+    private bool Key(short value, bool up)
     {
         bool extended = value is >= 33 and <= 40 or 45 or 46 or 111 or 163 or 165;
-        Send(new Input { Type = 1, Keyboard = new KeyboardInput { VirtualKey = (ushort)value,
+        return Send(new Input { Type = 1, Keyboard = new KeyboardInput { VirtualKey = (ushort)value,
             Flags = (up ? 2u : 0u) | (extended ? 1u : 0u) } });
     }
 
@@ -319,20 +335,20 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         return batch;
     }
 
-    private static void Send(Input input) => SendInput(1, ref input, Marshal.SizeOf<Input>());
+    private bool Send(Input input) => insert(1, ref input, Marshal.SizeOf<Input>()) == 1;
 
     // MyLink ships for Windows x64. INPUT's union starts at the 8-byte alignment boundary.
     [StructLayout(LayoutKind.Explicit)]
-    private struct Input
+    internal struct Input
     {
         [FieldOffset(0)] public uint Type;
         [FieldOffset(8)] public MouseInput Mouse;
         [FieldOffset(8)] public KeyboardInput Keyboard;
     }
     [StructLayout(LayoutKind.Sequential)]
-    private struct MouseInput { public int X, Y, Data; public uint Flags, Time; public nuint Extra; }
+    internal struct MouseInput { public int X, Y, Data; public uint Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)]
-    private struct KeyboardInput { public ushort VirtualKey, Scan; public uint Flags, Time; public nuint Extra; }
+    internal struct KeyboardInput { public ushort VirtualKey, Scan; public uint Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorInfo { public int Size, Flags; public nint Icon; public int X, Y; }
 

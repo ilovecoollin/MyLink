@@ -138,8 +138,41 @@ internal static partial class Program
         finally { patch.Close(); }
     }
 
+    private static void CheckInputBatches()
+    {
+        // Never send test input to the workstation. Substitute the Win32 boundary.
+        var events = new List<WindowsSurface.Input>();
+        uint accepted = 2;
+        uint Record(uint count, ref WindowsSurface.Input first, int size)
+        {
+            Expect(size == 40, "Unexpected Windows x64 INPUT layout");
+            var batch = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref first, (int)count);
+            events.AddRange(batch.ToArray());
+            return Math.Min(count, accepted);
+        }
+        using var surface = new WindowsSurface(Record);
+        var down = new DesktopInput(DesktopAction.Down, 50000, 11000);
+        var up = down with { Action = DesktopAction.Up };
+        accepted = 1;
+        Expect(!surface.Apply(down) && surface.Apply(up) && surface.Release() && events.Count == 2,
+            "Partial click counted as a pressed button");
+        Expect(events[0].Mouse is { X: 50000, Y: 11000, Flags: 0x8001 } && events[1].Mouse.Flags == 2,
+            "Absolute motion must precede the click");
+        accepted = 2;
+        Expect(surface.Apply(down) && surface.Apply(new(DesktopAction.KeyDown, Value: 160)), "Press rejected");
+        accepted = 0;
+        Expect(!surface.Apply(up) && !surface.Release(), "Blocked release lost");
+        accepted = 2;
+        events.Clear();
+        Expect(surface.Apply(DesktopInput.Reset) && surface.Release() && events.Count == 2 &&
+            events[0].Keyboard is { VirtualKey: 160, Flags: 2 } && events[1].Mouse.Flags == 4,
+            "Reset must release each held key or button exactly once");
+        Console.WriteLine("PASS Windows click positioning, partial input, failed release and reset");
+    }
+
     private static async Task Transport()
     {
+        CheckInputBatches();
         var phrase = new string('中', 319) + "𠀀。\t" + new string('文', 500);
         var committed = DesktopInput.Commit(phrase).Select(i => DesktopInput.Decode(i.Encode()).Text);
         Expect(string.Concat(committed) == phrase.Replace("\t", ""), "Long text split or invalid control");
@@ -184,6 +217,14 @@ internal static partial class Program
             Expect((await shared.Read(1025)).SequenceEqual(DesktopInput.Next), "Control lost after negotiation");
         }
         Console.WriteLine("PASS legacy, reverse and new LAN handshakes with two-way payloads");
+        using (var separate = new DesktopLan(instance, id, false, [new(IPAddress.Parse("10.0.0.6"), 24)]))
+        using (var noAddress = new DesktopLan(instance, id, false, []))
+        {
+            Expect(!await separate.Connect(viewer.Invitation(), _ => throw new Exception("Unexpected offer")) &&
+                separate.Status == RouteStatus.DifferentNetwork, "Missing subnet diagnosis");
+            Expect(!await noAddress.Connect(viewer.Invitation(), _ => throw new Exception("Unexpected offer")) &&
+                noAddress.Status == RouteStatus.NoRemote, "Missing interface diagnosis");
+        }
         using (var source = new System.Drawing.Bitmap(3840, 2160, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
         {
             using (var canvas = System.Drawing.Graphics.FromImage(source))
@@ -232,12 +273,15 @@ internal static partial class Program
         public int CloudFrames;
         public volatile int CloudDelay;
         public volatile Func<byte[]>? Pattern;
-        public void Release() => Releases++;
+        public bool Release() { Releases++; return true; }
+        public bool BlockInput;
         public long LastMove;
-        public void Apply(DesktopInput input)
+        public bool Apply(DesktopInput input)
         {
+            if (BlockInput) return false;
             if (input.Action == DesktopAction.Move) LastMove = System.Diagnostics.Stopwatch.GetTimestamp();
             Inputs.Add(input);
+            return true;
         }
         public CaptureMode ActiveMode { get; private set; }
         public byte[] Capture(bool direct, CaptureMode mode)
@@ -449,22 +493,45 @@ internal static partial class Program
             // The first decoded frame can precede WPF's first layout of the Image.
             viewer.UpdateLayout();
             Expect(screen.ActualWidth > 0 && screen.ActualHeight > 0, "Remote image has no input area");
-            fake.Inputs.Clear();
-            foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
-                screen.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(screen)!, 0, Key.A)
+            Expect(!InputMethod.GetIsInputMethodEnabled(screen), "Local IME intercepts remote keys");
+            var ime = FindVisual<TextBox>(viewer, _ => true)!;
+            Expect(InputMethod.GetIsInputMethodEnabled(ime), "Explicit local composition disabled");
+            void Hover(RoutedEvent routed) => screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
                 { RoutedEvent = routed });
+            void Stroke(Key key)
+            {
+                foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
+                    screen.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(screen)!, 0, key)
+                        { RoutedEvent = routed });
+            }
+            fake.Inputs.Clear();
+            Hover(UIElement.MouseEnterEvent);
+            Key[] remoteKeys = [Key.A, Key.D1, Key.OemComma, Key.Space, Key.Down, Key.Enter, Key.LeftShift];
+            foreach (var key in remoteKeys) Stroke(key);
+            Hover(UIElement.MouseLeaveEvent);
+            Stroke(Key.Z);
+            Hover(UIElement.MouseEnterEvent);
+            var lateCommit = new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, ime, "遲到的選字"))
+                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+            ime.RaiseEvent(lateCommit);
+            Expect(lateCommit.Handled, "Stale local IME commit escaped after pointer reentry");
+            Stroke(Key.B);
             var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent };
             screen.RaiseEvent(wheel);
             Expect(wheel.Handled, "Viewer ignored wheel input");
             await Until(() => fake.Inputs.Any(i => i.Action == DesktopAction.Wheel && i.Value == 120),
                 "Wheel did not reach " + name);
-            Expect(fake.Inputs.Take(2).SequenceEqual(new[] {
-                new DesktopInput(DesktopAction.KeyDown, Value: 65),
-                new DesktopInput(DesktopAction.KeyUp, Value: 65)
-            }), "Key events missing or reordered");
+            var strokes = fake.Inputs.Where(i => i.Action is DesktopAction.KeyDown or DesktopAction.KeyUp or DesktopAction.Text);
+            Expect(strokes.SequenceEqual(remoteKeys.Append(Key.B).SelectMany(key => new[] {
+                new DesktopInput(DesktopAction.KeyDown, Value: (short)KeyInterop.VirtualKeyFromKey(key)),
+                new DesktopInput(DesktopAction.KeyUp, Value: (short)KeyInterop.VirtualKeyFromKey(key))
+            })), "Remote IME key lost, reordered, committed locally or sent outside the image");
+            Console.WriteLine($"PASS remote IME keys, candidate selection and pointer boundary, direct={viewer.Direct}");
             Expect(to.RemoteWindow!.Topmost, "No visible stop indicator");
             Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
-            var ime = FindVisual<TextBox>(viewer, _ => true)!;
+            Hover(UIElement.MouseLeaveEvent);
+            fake.Inputs.Clear();
             var composition = new TextComposition(InputManager.Current, ime, "中文測試，𠀀。");
             ime.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, composition)
                 { RoutedEvent = TextCompositionManager.PreviewTextInputStartEvent });
@@ -476,6 +543,29 @@ internal static partial class Program
             Expect(fake.Inputs.Count(i => i.Action == DesktopAction.Text) == 1 &&
                 fake.Inputs.Last(i => i.Action == DesktopAction.Text).Text == "中文測試，𠀀。" &&
                 !fake.Inputs.Any(i => i.Action == DesktopAction.KeyDown && i.Value == 32), "Preedit leaked or duplicate text");
+            await VerifyButtons(viewer, fake);
+        }
+
+        async Task VerifyButtons(DesktopWindow viewer, FakeSurface fake)
+        {
+            var screen = FindVisual<Image>(viewer, i => i.Source != null)!;
+            fake.Inputs.Clear();
+            foreach (var button in new[] { MouseButton.Left, MouseButton.Right })
+            {
+                screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseMoveEvent });
+                foreach (var routed in new[] { UIElement.MouseDownEvent, UIElement.MouseUpEvent })
+                {
+                    var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, button) { RoutedEvent = routed };
+                    screen.RaiseEvent(args);
+                    Expect(args.Handled, "Dropped viewer click");
+                }
+            }
+            await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.Up) >= 2, "Button up lost");
+            var clicks = fake.Inputs.Where(i => i.Action is DesktopAction.Down or DesktopAction.Up).ToArray();
+            Expect(clicks.Select(i => (i.Action, (int)i.Value)).SequenceEqual(new[] {
+                (DesktopAction.Down, 0), (DesktopAction.Up, 0), (DesktopAction.Down, 1), (DesktopAction.Up, 1)
+            }), "Wrong click sequence");
+            Console.WriteLine($"PASS left and right buttons, direct={viewer.Direct}");
         }
 
         try
@@ -513,6 +603,17 @@ internal static partial class Program
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
             var remote = a.RemoteWindow!;
+            await Until(() => remote.LastInput != null, "No diagnostics negotiation");
+            var control = FindVisual<Image>(remote, i => i.Source != null)!;
+            right.BlockInput = true;
+            control.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent });
+            await Until(() => remote.LastInput == InputStatus.Failed, "Blocked mouse not reported");
+            right.BlockInput = false;
+            await Click(a, remote.ResetInput);
+            await Until(() => remote.LastInput == InputStatus.Reset, "No reset feedback");
+            await VerifyButtons(remote, right);
+            await Until(() => remote.LastInput == InputStatus.Mouse, "Missing click confirmation");
+            Console.WriteLine("PASS failed input reported, reset, mouse recovered in same session");
             await Until(() => remote.ActiveMode == CaptureMode.WGC && remote.SourcePicker.IsVisible,
                 "Capture mode not advertised");
             await Until(() => remote.OpenPlayer.IsVisible, "No video capabilities reply");
@@ -544,8 +645,27 @@ internal static partial class Program
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;
             a.DropLocalRoute();
-            await Until(() => a.RemoteWindow is { Direct: false } && right.CloudFrames >= relayed + 3, "Relay failover stalled");
+            await Until(() => a.RemoteWindow == null || b.RemoteWindow == null ||
+                (!remote.Direct && right.CloudFrames >= relayed + 3), "Relay failover stalled");
+            Expect(a.RemoteWindow == remote && b.RemoteWindow != null,
+                $"Disconnected on failover: {a.Message.Text} / {b.Message.Text}");
             await Until(() => !remote.Direct && a.PendingFrames == 2, "No pipelining on a delayed relay");
+            await VerifyButtons(remote, right);
+            right.BlockInput = true;
+            // The real pointer is always outside these offscreen test windows
+            // after releasing mouse capture. Simulate moving back onto the image.
+            control.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+            var pressed = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(control)!, 0, Key.A)
+                { RoutedEvent = UIElement.PreviewKeyDownEvent };
+            control.RaiseEvent(pressed);
+            Expect(pressed.Handled, "Key ignored after pointer reentry");
+            await Until(() => remote.LastInput == InputStatus.Failed, "Blocked relay keyboard not reported");
+            right.BlockInput = false;
+            foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
+                control.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(control)!, 0, Key.A)
+                    { RoutedEvent = routed });
+            await Until(() => remote.LastInput == InputStatus.Keyboard, "No relay keyboard confirmation");
+            Console.WriteLine("PASS relay input refusal and recovery");
             right.CloudDelay = 0;
             remote.SourcePicker.SelectedIndex = (int)CaptureMode.DXGI;
             await Until(() => a.RemoteWindow == null || remote.Direct ||

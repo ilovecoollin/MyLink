@@ -21,6 +21,87 @@ internal sealed class DesktopWindow : Window
         Top = bottom ? area.Bottom - ActualHeight : area.Top;
     }
     private readonly TextBlock status = new() { Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock inputState = new()
+    {
+        Text = "點選遠端畫面後操作", Foreground = Brushes.LightSteelBlue, VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 12, 0), TextTrimming = TextTrimming.CharacterEllipsis
+    };
+    private readonly TextBlock routeState = new()
+    {
+        Foreground = Brushes.LightSteelBlue, VerticalAlignment = VerticalAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 12, 0)
+    };
+    internal Button ResetInput { get; } = new()
+    {
+        Content = "重設鍵鼠", IsEnabled = false, Focusable = false,
+        Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromRgb(42, 83, 130)),
+        BorderThickness = new Thickness(0), Padding = new Thickness(10, 3, 10, 3),
+        ToolTip = "釋放本次控制按住的按鍵和滑鼠鍵，並將焦點移回遠端畫面。"
+    };
+    internal InputStatus? LastInput { get; private set; }
+    internal RouteStatus? Route { get; private set; }
+    private long waitingSince, lastReply, checkingSince;
+
+    internal void ReportRoute(RouteStatus result)
+    {
+        Route = result;
+        if (result == RouteStatus.Checking) checkingSince = Environment.TickCount64;
+        routeState.Text = result switch
+        {
+            RouteStatus.NoLocal => "本機沒有可用的私有 IPv4 位址",
+            RouteStatus.NoRemote => "對方沒有可用的私有 IPv4 位址",
+            RouteStatus.DifferentNetwork => "兩端找不到相同的私有 IPv4 子網",
+            RouteStatus.InvalidPort => "區網連接埠不在允許範圍",
+            RouteStatus.TimedOut => "區網連線逾時，將自動重試",
+            RouteStatus.Denied => "系統拒絕區網連線",
+            RouteStatus.Unreachable => "區網無法連到對方",
+            RouteStatus.Lost => "直連中斷，已切回雲端",
+            RouteStatus.Connected => "已建立加密直連",
+            RouteStatus.Checking => "正在確認區網路徑",
+            _ => "區網協商未完成"
+        };
+        routeState.ToolTip = routeState.Text;
+    }
+
+    internal void ReportInput(InputStatus result)
+    {
+        LastInput = result;
+        waitingSince = 0;
+        lastReply = Environment.TickCount64;
+        inputState.Foreground = result == InputStatus.Failed ? Brushes.Gold : Brushes.LightSteelBlue;
+        inputState.Text = result switch
+        {
+            InputStatus.Mouse => "被控端已接收滑鼠操作",
+            InputStatus.Keyboard => "被控端已接收鍵盤操作",
+            InputStatus.Reset => "已重設，請再點選遠端畫面",
+            InputStatus.Failed => "被控端無法套用輸入，請在對方電腦切回一般視窗",
+            _ => "鍵鼠已就緒"
+        };
+        inputState.ToolTip = inputState.Text;
+    }
+
+    internal void ExpectInput(DesktopInput input)
+    {
+        if (LastInput == null || waitingSince != 0) return;
+        if (input != DesktopInput.Reset && (Environment.TickCount64 - lastReply < 1200 ||
+            input.Action is not (DesktopAction.Down or DesktopAction.Wheel or DesktopAction.KeyDown or DesktopAction.Text)))
+            return;
+        waitingSince = Environment.TickCount64;
+    }
+
+    internal void CheckInput(long now)
+    {
+        if (Route == RouteStatus.Checking && now - checkingSince >= 5000)
+        {
+            routeState.Text = "尚未收到直連結果，請確認兩端版本";
+            routeState.ToolTip = routeState.Text;
+        }
+        if (waitingSince == 0 || now - waitingSince < 3000) return;
+        waitingSince = 0;
+        inputState.Foreground = Brushes.Gold;
+        inputState.Text = "未收到鍵鼠回應，請重設鍵鼠或重新連線";
+        inputState.ToolTip = inputState.Text;
+    }
     private readonly TextBlock protectedVideo = new()
     {
         Text = "Windows 已遮蔽部分受保護的畫面。", Foreground = Brushes.Gold,
@@ -91,9 +172,9 @@ internal sealed class DesktopWindow : Window
     {
         FontSize = 15, Padding = new Thickness(10, 4, 10, 4), IsUndoEnabled = false,
         BorderThickness = new Thickness(0), Visibility = Visibility.Collapsed,
-        ToolTip = "在遠端文件點選輸入位置，使用本機輸入法。選字後自動送出。"
+        ToolTip = "若需本機選字，先點遠端文件，再點此欄輸入。選字後自動送出。"
     };
-    private bool composing;
+    private bool composing, pointerInside;
     private long sampledAt = Environment.TickCount64;
     private int frames;
     private long receivedBytes, lastMove;
@@ -180,6 +261,24 @@ internal sealed class DesktopWindow : Window
         var root = new DockPanel();
         DockPanel.SetDock(bar, Dock.Top);
         root.Children.Add(bar);
+        var diagnostics = new DockPanel { Margin = new Thickness(14, 0, 12, 6) };
+        DockPanel.SetDock(diagnostics, Dock.Top);
+        DockPanel.SetDock(ResetInput, Dock.Right);
+        diagnostics.Children.Add(ResetInput);
+        diagnostics.Children.Add(inputState);
+        diagnostics.Children.Add(routeState);
+        root.Children.Add(diagnostics);
+        ResetInput.Click += (_, _) =>
+        {
+            if (!HasFrame) return;
+            move = null;
+            moves.Stop();
+            composing = false;
+            ime.Clear();
+            if (screen.IsMouseCaptured) screen.ReleaseMouseCapture();
+            if (IsActive) screen.Focus();
+            Control?.Invoke(DesktopInput.Reset);
+        };
         DockPanel.SetDock(protectedVideo, Dock.Top);
         root.Children.Add(protectedVideo);
         var typing = new Grid { Background = Brushes.White };
@@ -187,7 +286,7 @@ internal sealed class DesktopWindow : Window
         typing.Children.Add(ime);
         typing.Children.Add(new TextBlock
         {
-            Text = "本機輸入法　·　點選遠端文件後直接打字，選字完成即送出",
+            Text = "畫面內使用被控端輸入法　·　如需本機選字，請點此欄",
             Margin = new Thickness(12, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
             Foreground = Brushes.SlateGray, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -204,7 +303,10 @@ internal sealed class DesktopWindow : Window
         ime.PreviewTextInput += (_, e) =>
         {
             composing = false;
-            if (HasFrame && !string.IsNullOrEmpty(e.Text))
+            // Changing focus can cause TSF to finish a pending local composition.
+            // Never deliver that text on top of the remote key stream.
+            if (pointerInside) e.Handled = true;
+            else if (HasFrame && !string.IsNullOrEmpty(e.Text))
             {
                 e.Handled = true;
                 foreach (var packet in DesktopInput.Commit(e.Text)) Control?.Invoke(packet);
@@ -226,9 +328,28 @@ internal sealed class DesktopWindow : Window
         Content = root;
         screen.HorizontalAlignment = HorizontalAlignment.Center;
         screen.VerticalAlignment = VerticalAlignment.Center;
+        // The remote image is a key target, never a local IME text store.
+        // Only an explicit click in the separate text box opts into local composition.
+        InputMethod.SetIsInputMethodEnabled(screen, false);
+        screen.MouseEnter += (_, _) =>
+        {
+            pointerInside = true;
+            if (HasFrame && IsActive && !SourcePicker.IsDropDownOpen) FocusInput();
+        };
+        screen.MouseLeave += (_, _) =>
+        {
+            pointerInside = false;
+            if (!screen.IsMouseCaptured && screen.IsKeyboardFocused) Release();
+        };
+        Activated += (_, _) =>
+        {
+            pointerInside = screen.IsMouseOver;
+            if (HasFrame && pointerInside && !SourcePicker.IsDropDownOpen) FocusInput();
+        };
         screen.MouseDown += (_, e) =>
         {
             if (!HasFrame || ButtonId(e.ChangedButton) is not short id) return;
+            pointerInside = true;
             FocusInput();
             screen.CaptureMouse();
             Pointer(e, DesktopAction.Down, id);
@@ -260,7 +381,7 @@ internal sealed class DesktopWindow : Window
         screen.PreviewKeyDown += KeyboardEvent;
         screen.PreviewKeyUp += KeyboardEvent;
         screen.LostKeyboardFocus += (_, _) => Release();
-        Deactivated += (_, _) => Release();
+        Deactivated += (_, _) => { pointerInside = false; Release(); };
         Closed += (_, _) => { moves.Stop(); screen.Source = null; };
     }
 
@@ -271,8 +392,7 @@ internal sealed class DesktopWindow : Window
 
     private void FocusInput()
     {
-        if (Modern) ime.Focus();
-        else screen.Focus();
+        if (pointerInside) screen.Focus();
     }
 
     private static short? ButtonId(MouseButton button) => button switch
@@ -289,8 +409,16 @@ internal sealed class DesktopWindow : Window
 
     private void KeyboardEvent(object sender, KeyEventArgs e)
     {
-        if (!HasFrame || composing || e.Key is Key.ImeProcessed or Key.DeadCharProcessed) return;
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (!HasFrame) return;
+        if (sender == screen && !pointerInside) return;
+        if (sender == ime && (pointerInside || composing || e.Key is Key.ImeProcessed or Key.DeadCharProcessed)) return;
+        var key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            Key.DeadCharProcessed => e.DeadCharProcessedKey,
+            _ => e.Key
+        };
         var input = new DesktopInput(e.RoutedEvent == PreviewKeyDownEvent ? DesktopAction.KeyDown : DesktopAction.KeyUp,
             Value: (short)KeyInterop.VirtualKeyFromKey(key));
         if (!input.Valid) return;
@@ -345,6 +473,7 @@ internal sealed class DesktopWindow : Window
     internal void SetPath(bool direct)
     {
         Direct = direct;
+        ReportRoute(direct ? RouteStatus.Connected : RouteStatus.Checking);
         receivedBytes = lastMove = 0;
         sampledAt = Environment.TickCount64;
         frames = response = 0;
@@ -360,7 +489,11 @@ internal sealed class DesktopWindow : Window
             screen.Source = frame;
             frames++;
             receivedBytes += bytes;
-            if (first && IsActive) FocusInput();
+            if (first)
+            {
+                ResetInput.IsEnabled = true;
+                if (IsActive) FocusInput();
+            }
         }
         response = (int)(response == 0 ? elapsed : .8 * response + .2 * elapsed);
         var now = Environment.TickCount64;

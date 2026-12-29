@@ -27,6 +27,10 @@ public partial class MainWindow
         public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Unchanged, Protected;
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
+        public bool Diagnostics;
+        public InputStatus? LastInput;
+        public RouteStatus? LastRoute;
+        public long InputReportAt;
         public byte[]? PendingRelay;
         public VideoStatus? ReportedVideo;
         public CaptureMode Mode;
@@ -108,7 +112,10 @@ public partial class MainWindow
         window.Control += input =>
         {
             if (call == current && current.Viewer && current.Ready && window.HasFrame)
+            {
+                window.ExpectInput(input);
                 _ = SendInputPacket(current, input.Encode());
+            }
         };
         window.SelectSource += mode =>
         {
@@ -134,6 +141,7 @@ public partial class MainWindow
                 RefreshDisplay();
             }
             long now = Environment.TickCount64;
+            if (viewer) window.CheckInput(now);
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 !window.IsVisible || (!viewer && window.WindowState == WindowState.Minimized) ||
                 current.Surface?.Available == false)
@@ -266,6 +274,19 @@ public partial class MainWindow
     {
         current.LastRelay = Environment.TickCount64;
         if (data is [DesktopLan.Lease]) return;
+        if (current.Viewer && current.Diagnostics)
+        {
+            if (data is [DesktopLan.InputReport, var result] && result <= (byte)InputStatus.Failed)
+            {
+                current.Window.ReportInput((InputStatus)result);
+                return;
+            }
+            if (data is [DesktopLan.RouteReport, var reason] && reason <= (byte)RouteStatus.Lost)
+            {
+                if (!current.Direct) current.Window.ReportRoute((RouteStatus)reason);
+                return;
+            }
+        }
         if (current.Viewer && current.StreamOptions && data is [DesktopLan.Pipeline])
         {
             current.Pipeline = true;
@@ -369,12 +390,12 @@ public partial class MainWindow
         try
         {
             var addresses = LocalNetworks();
-            if (addresses.Length == 0) return;
+            if (addresses.Length == 0) { current.Window.ReportRoute(RouteStatus.NoLocal); return; }
             current.Lan = new DesktopLan(target!.Instance, current.Id, true, addresses, ++current.LanAttempt);
             if (current.LanAttempt <= 4) current.RetryAt = Environment.TickCount64 + 5000;
             _ = SendPacket(current, current.Lan.Invitation());
         }
-        catch { current.Lan?.Dispose(); current.Lan = null; }
+        catch { current.Lan?.Dispose(); current.Lan = null; current.Window.ReportRoute(RouteStatus.Failed); }
     }
 
     private async Task NegotiateLan(Call current, byte[] intro)
@@ -399,6 +420,12 @@ public partial class MainWindow
         }
         catch { /* Network isolation, firewall and timeouts leave the relay intact. */ }
         current.Negotiating = false;
+        if (call == current)
+        {
+            current.LastRoute = current.Lan?.Status ?? RouteStatus.Failed;
+            if (current.Viewer) current.Window.ReportRoute(current.LastRoute.Value);
+            else if (current.Diagnostics) _ = SendPacket(current, [DesktopLan.RouteReport, (byte)current.LastRoute.Value]);
+        }
         if (current.Viewer && current.Lan != null && !current.Lan.SupportsRetry)
             current.RetryAt = long.MaxValue;
         current.Lan?.Dispose();
@@ -409,6 +436,7 @@ public partial class MainWindow
     private void ActivateLan(Call current)
     {
         current.Direct = true;
+        current.LastRoute = null;
         current.LastCapture = 0;
         current.LastChange = Environment.TickCount64;
         current.Previous = null;
@@ -448,6 +476,7 @@ public partial class MainWindow
         if (current.Viewer)
         {
             current.Window.SetPath(false);
+            current.Window.ReportRoute(RouteStatus.Lost);
             current.Requested.Clear();
             RequestFrame(current);
         }
@@ -485,6 +514,12 @@ public partial class MainWindow
         {
             current.StreamOptions = true;
             _ = SendInputPacket(current, DesktopInput.StreamOptions.Encode());
+        }
+        else if (current.Modern && !current.Diagnostics)
+        {
+            // Old peers treat this capability request as a regular frame.
+            current.Diagnostics = true;
+            _ = SendInputPacket(current, DesktopInput.Diagnostics.Encode());
         }
         else _ = SendInputPacket(current, DesktopInput.Next);
     }
@@ -534,7 +569,26 @@ public partial class MainWindow
         if (input.Action != DesktopAction.Frame)
         {
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
-            current.Surface!.Apply(input);
+            bool accepted = current.Surface!.Apply(input);
+            if (current.Diagnostics)
+            {
+                // Send only the result and device class, never a key or position.
+                InputStatus? status = !accepted ? InputStatus.Failed : input == DesktopInput.Reset ? InputStatus.Reset :
+                    input.Action switch
+                    {
+                        DesktopAction.Down or DesktopAction.Wheel => InputStatus.Mouse,
+                        DesktopAction.KeyDown or DesktopAction.Text => InputStatus.Keyboard,
+                        _ => null
+                    };
+                long now = Environment.TickCount64;
+                if (status is { } result && (result != current.LastInput || now - current.InputReportAt >= 1000 ||
+                    input == DesktopInput.Reset))
+                {
+                    current.LastInput = result;
+                    current.InputReportAt = now;
+                    _ = SendPacket(current, [DesktopLan.InputReport, (byte)result]);
+                }
+            }
             current.LastCapture = 0;
             current.LastChange = Environment.TickCount64;
             current.Wake?.TrySetResult();
@@ -551,6 +605,13 @@ public partial class MainWindow
         {
             current.Pipeline = true;
             _ = SendPacket(current, [DesktopLan.Pipeline]);
+        }
+        if (current.Modern && !current.Diagnostics && input == DesktopInput.Diagnostics)
+        {
+            current.Diagnostics = true;
+            _ = SendPacket(current, [DesktopLan.InputReport, (byte)InputStatus.Ready]);
+            if (!current.Direct && current.LastRoute is { } reason)
+                _ = SendPacket(current, [DesktopLan.RouteReport, (byte)reason]);
         }
         current.Activity = Environment.TickCount64;
         if (++current.Credits > (current.Direct || current.Pipeline ? 2 : 1)) throw new InvalidDataException();

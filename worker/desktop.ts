@@ -1,0 +1,126 @@
+// A desktop session binds two specific, already authenticated Windows sockets.
+// Keep only routing metadata in the hibernation attachment. No screen or input
+// data is written to the registry, nor is it broadcast to directory subscribers.
+type Route = { id: string; peer: string; viewer: boolean; active: boolean; until: number }
+export type DesktopLink = {
+  id: string
+  space: string
+  expires: number
+  sessionHash?: string
+  desktop?: boolean
+  account?: string
+  lastRequest?: number
+  route?: Route
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const key = /^[A-Za-z0-9+/]{122}==$/
+const state = (ws: WebSocket): DesktopLink => ws.deserializeAttachment()
+function send(ws: WebSocket, type: string, id: string, extra = {}) {
+  if (ws.readyState === WebSocket.OPEN) ws.send("desk:" + JSON.stringify({ type, id, ...extra }))
+}
+
+export class DesktopRelay {
+  constructor(private ctx: DurableObjectState, private account?: string) {}
+
+  private sockets(id: string) {
+    return this.ctx.getWebSockets("d:" + id).filter((w) => w.readyState === WebSocket.OPEN)
+  }
+
+  private other(link: DesktopLink) {
+    const route = link.route!
+    return this.sockets(route.peer).find((ws) => {
+      const peer = state(ws)
+      return !!this.account && peer.account === this.account && peer.space === link.space && peer.route?.id === route.id &&
+        peer.route.peer === link.id && peer.route.viewer !== route.viewer
+    })
+  }
+
+  stop(ws: WebSocket, reason = "ended") {
+    const link = state(ws)
+    if (!link.route) return
+    const id = link.route.id
+    const other = this.other(link)
+    if (other) {
+      const peer = state(other)
+      delete peer.route
+      other.serializeAttachment(peer)
+      send(other, reason, id)
+    }
+    if (ws.readyState === WebSocket.OPEN) {
+      delete link.route
+      ws.serializeAttachment(link)
+      send(ws, reason, id)
+    }
+  }
+
+  expire(ws: WebSocket, now: number) {
+    if ((state(ws).route?.until ?? Infinity) <= now) this.stop(ws, "expired")
+  }
+
+  message(ws: WebSocket, raw: string | ArrayBuffer) {
+    const now = Date.now()
+    this.expire(ws, now)
+    const me = state(ws)
+    if (!this.account || me.account !== this.account || !me.desktop || !me.sessionHash || me.expires <= now || ws.readyState !== WebSocket.OPEN)
+      return ws.close(4001, "desktop unavailable")
+
+    if (typeof raw !== "string") {
+      const route = me.route
+      if (!route?.active) return
+      if (raw.byteLength < 61 || raw.byteLength > (route.viewer ? 4096 : 256 * 1024))
+        return this.stop(ws)
+      // Session id + sequence + encrypted payload + authentication tag.
+      if (new TextDecoder().decode(raw.slice(0, 36)) !== route.id) return
+      const peer = this.other(me)
+      if (!peer || !state(peer).route?.active) return this.stop(ws)
+      peer.send(raw)
+      return
+    }
+    if (raw.length > 512) return ws.close(1008, "invalid signal")
+    let msg
+    try {
+      msg = JSON.parse(raw.slice(5))
+    } catch {
+      return ws.close(1008, "invalid signal")
+    }
+    if (typeof msg?.id !== "string" || !uuid.test(msg.id)) return ws.close(1008, "bad id")
+    const { id, peer, type } = msg
+    if (type === "end" && me.route?.id === id) return this.stop(ws)
+    if (typeof msg.key !== "string" || !key.test(msg.key)) return send(ws, "unavailable", id)
+    if (type === "request") {
+      if (typeof peer !== "string" || !uuid.test(peer) || peer === me.id ||
+          now - (me.lastRequest ?? 0) < 3000) return send(ws, "unavailable", id)
+      me.lastRequest = now
+      ws.serializeAttachment(me)
+      const source = this.sockets(me.id)
+      const targets = this.sockets(peer)
+      for (const s of [...source, ...targets]) this.expire(s, now)
+      const target = targets.find((s) => {
+        const p = state(s)
+        return p.account === me.account && p.desktop && p.space === me.space && p.expires > now
+      })
+      if (!target || [...source, ...targets].some((s) => !!state(s).route))
+        return send(ws, "unavailable", id)
+      const receiver = state(target)
+      const until = Math.min(now + 45000, me.expires, receiver.expires)
+      me.route = { id, peer, viewer: true, active: false, until }
+      receiver.route = { id, peer: me.id, viewer: false, active: false, until }
+      ws.serializeAttachment(me)
+      target.serializeAttachment(receiver)
+      send(target, "offer", id, { peer: me.id, key: msg.key })
+      return
+    }
+    if (type !== "accept" || !me.route || me.route.id !== id || me.route.viewer || me.route.active)
+      return send(ws, "unavailable", id)
+    const target = this.other(me)
+    if (!target) return this.stop(ws)
+    const viewer = state(target)
+    const until = Math.min(now + 30 * 60_000, me.expires, viewer.expires)
+    me.route = { ...me.route, active: true, until }
+    viewer.route = { ...viewer.route!, active: true, until }
+    ws.serializeAttachment(me)
+    target.serializeAttachment(viewer)
+    send(target, "ready", id, { peer: me.id, key: msg.key })
+    send(ws, "ready", id, { peer: viewer.id })
+  }
+}

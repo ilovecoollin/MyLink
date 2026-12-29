@@ -23,6 +23,7 @@ type Pending = {
   kind: string
   expires: number
   approved: number
+  desktop: number
 }
 
 const encoder = new TextEncoder()
@@ -58,11 +59,13 @@ export class MailLogin {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS email_requests (claimant TEXT PRIMARY KEY,proof TEXT UNIQUE,account TEXT,space TEXT,name TEXT,kind TEXT,expires INTEGER,approved INTEGER)",
     )
+    if (!sql.exec<{ name: string }>("PRAGMA table_info(email_requests)").toArray().some(c => c.name === "desktop"))
+      sql.exec("ALTER TABLE email_requests ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
     sql.exec(
       "CREATE TABLE IF NOT EXISTS email_limit (slot INTEGER PRIMARY KEY, start INTEGER, sent INTEGER, last INTEGER)",
     )
   }
-  async start(email: unknown, space: string, name: string, kind: string) {
+  async start(email: unknown, space: string, name: string, kind: string, desktop: boolean) {
     const { PERSONAL_INSTANCE, LOGIN_HOST, LOGIN_EMAIL_HASH, OWNER_MAIL } = this.env
     if (!mailEnabled(this.env)) throw new MailError("此服務尚未設定 Email 登入。", 503)
     const to = typeof email === "string" ? email.trim().toLowerCase() : ""
@@ -92,7 +95,7 @@ export class MailLogin {
       now,
     )
     this.sql.exec(
-      "INSERT INTO email_requests VALUES(?,?,?,?,?,?,?,0)",
+      "INSERT INTO email_requests VALUES(?,?,?,?,?,?,?,0,?)",
       claimant,
       proof,
       account,
@@ -100,6 +103,7 @@ export class MailLogin {
       name,
       kind,
       expires,
+      Number(desktop),
     )
     const url = "https://" + LOGIN_HOST + "/#approve=" + approval
     try {
@@ -110,6 +114,7 @@ export class MailLogin {
         text: [
           "請在 10 分鐘內開啟以下連結，核對電腦名稱並確認登入。",
           "",
+          ...(desktop ? ["核准後，這台電腦與同一信箱驗證的 Windows 電腦可互相查看桌面及操作鍵盤、滑鼠，連線時不再詢問。", ""] : []),
           url,
           "",
           "只有你正在新增自己的電腦時才請核准。若沒有提出要求，請忽略這封信，切勿轉寄連結。",
@@ -157,7 +162,7 @@ export class MailLogin {
       return { ok: true }
     }
     if (row.approved) return expired()
-    if (action === "preview") return { name: row.name, kind: row.kind, expires: row.expires }
+    if (action === "preview") return { name: row.name, kind: row.kind, expires: row.expires, desktop: !!row.desktop }
     if (action === "approve") this.sql.exec("UPDATE email_requests SET approved=1 WHERE proof=?", key)
     else if (action === "reject") this.sql.exec("DELETE FROM email_requests WHERE proof=?", key)
     else return expired()

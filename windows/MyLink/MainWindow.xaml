@@ -246,6 +246,8 @@
                   </StackPanel>
                 </DockPanel>
                 <TextBlock x:Name="EmailTip" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,12,0,6" Text="新電腦輸入相同服務網址，選「Email 登入」並在信箱確認即可加入。"/>
+                <Button x:Name="VerifyDesktopButton" Content="用 Email 啟用遠端桌面" Click="VerifyDesktop" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                <CheckBox x:Name="AllowDesktop" Content="允許同信箱的電腦操作本機" Click="ToggleDesktop" Margin="0,3,0,0" Visibility="Collapsed"/>
                 <Border x:Name="PairCard" Style="{StaticResource Card}" Visibility="Collapsed">
                   <StackPanel>
                     <TextBlock Text="在自己的另一台電腦輸入相同網址與配對碼。請勿將配對碼提供給同事。" Style="{StaticResource Note}"/>
@@ -273,10 +275,35 @@
                     <DataTemplate>
                       <Border Width="244" Margin="0,0,12,14" BorderBrush="#DFE7F4" BorderThickness="1" CornerRadius="13">
                         <StackPanel>
-                          <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="100">
+                          <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="100"
+                                  Focusable="{Binding CanConnect}" MouseLeftButtonDown="DesktopMouseDown"
+                                  KeyDown="DesktopKeyDown" AutomationProperties.Name="{Binding Title}">
+                            <Border.Style>
+                              <Style TargetType="Border">
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding CanConnect}" Value="True">
+                                    <Setter Property="Cursor" Value="Hand"/>
+                                    <Setter Property="ToolTip" Value="雙擊圖示或按 Enter 開啟遠端桌面"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </Border.Style>
                             <Grid>
                               <TextBlock Text="{Binding Badge}" Margin="12,9" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
                               <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="White" FontSize="43" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                              <TextBlock Text="雙擊開啟遠端桌面" Foreground="White" FontSize="12"
+                                         HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,6">
+                                <TextBlock.Style>
+                                  <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding CanConnect}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </TextBlock.Style>
+                              </TextBlock>
                             </Grid>
                           </Border>
                           <StackPanel Margin="14,10,10,10">

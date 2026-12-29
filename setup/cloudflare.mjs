@@ -339,6 +339,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
           config.quality === 1 &&
           config.liveRename === true &&
           config.nameEvents === true &&
+          config.desktop === 1 &&
           (!plan.update || config.registration === false)
         ) {
           const page = await request(plan.url + "/", { redirect: "error", signal: AbortSignal.timeout(5500) })

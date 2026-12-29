@@ -399,7 +399,7 @@ onBeforeUnmount(() => {
                     : "登入並註冊本機"
           }}<ArrowRight />
         </button>
-        <div class="note"><ShieldCheck />只同步裝置狀態，不會擷取螢幕。</div>
+        <div class="note"><ShieldCheck />網頁版只同步裝置狀態，不會擷取螢幕。</div>
       </form>
     </section>
   </main>

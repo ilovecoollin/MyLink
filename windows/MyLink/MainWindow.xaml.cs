@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -136,6 +137,7 @@ public partial class MainWindow : Window
 
     private void Page(StackPanel panel)
     {
+        if (panel != DevicesPage) EndDesktop();
         foreach (var page in new[] { AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
         AccountActions.Visibility = VisibleIf(panel == DevicesPage);
@@ -148,10 +150,12 @@ public partial class MainWindow : Window
         Status.Text = text;
         Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
         synced = connected;
+        if (!connected) EndDesktop(false);
     }
 
     private void Stop()
     {
+        EndDesktop();
         ResetCollaboration();
         live?.Cancel();
         live?.Dispose();
@@ -257,7 +261,8 @@ public partial class MainWindow : Window
         EmailBox.Visibility = VisibleIf(Mode == Entry.Email);
         (SecretLabel.Text, Hint.Text, EnterButton.Content) = Mode switch
         {
-            Entry.Email => ("Cloudflare 登入 Email", "請輸入部署服務時使用的信箱。點開信中連結核准後，這台電腦就會自動加入。", "寄送登入連結"),
+            Entry.Email => ("Cloudflare 登入 Email", service.SupportsDesktop ?
+                "核准登入後，同一信箱驗證的電腦可互相查看桌面、操作鍵盤和滑鼠，連線時不再詢問。請只在自己的電腦上登入。" : "請輸入部署服務時使用的信箱。點開信中連結核准後，這台電腦就會自動加入。", "寄送登入連結"),
             Entry.Create => ("一次性啟用碼", "貼上部署精靈產生的 mlp_ 啟用碼。", "建立帳號並啟用"),
             Entry.Login => ("管理者登入金鑰", "貼上首次建立帳號時保存的 ml1_ 金鑰。", "登入並註冊本機"),
             _ => ("五分鐘配對碼", emailEnabled ? "請在管理者裝置按「備用配對碼」取得 16 碼。" : "請在管理者裝置按「新增裝置」取得 16 碼。", "配對這台電腦")
@@ -333,6 +338,12 @@ public partial class MainWindow : Window
         SideTitle.Text = state.Workspace;
         SideNote.Text = target!.Address;
         EmailTip.Visibility = VisibleIf(emailEnabled);
+        VerifyDesktopButton.Visibility = VisibleIf(service.SupportsDesktop && !target.DesktopLogin);
+        AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && target.DesktopLogin);
+        AllowDesktop.IsChecked = !target.PauseDesktop;
+        EmailTip.Text = !service.SupportsDesktop ? "要使用遠端桌面，請先透過部署精靈更新現有服務。" :
+            target.DesktopLogin ? "雙擊已用同一信箱登入的電腦圖示，即可遠端控制。" :
+            "用同一信箱驗證後，兩台電腦就能互相控制。將保留本機的名稱和身分。";
         PairButton.Content = emailEnabled ? "備用配對碼" : "＋  新增裝置";
         PairButton.Visibility = VisibleIf(state.Owner);
         Connection("連線中");
@@ -358,7 +369,7 @@ public partial class MainWindow : Window
                 if (ct.IsCancellationRequested) return;
                 Connection("正在重連");
                 RenderRows(directory!.Devices);
-            }, ct);
+            }, ct, DesktopMessage);
         }
         catch (Exception ex)
         {
@@ -416,7 +427,7 @@ public partial class MainWindow : Window
 
     private void Expired(string message)
     {
-        var profile = target! with { Session = null };
+        var profile = target! with { Session = null, DesktopLogin = false };
         Stop();
         target = profile;
         Auth(false, true);
@@ -452,6 +463,30 @@ public partial class MainWindow : Window
             Settings();
         }
         catch (Exception ex) { Notice(Explain(ex), true); }
+    }
+
+    private void DesktopMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || e.ChangedButton != MouseButton.Left) return;
+        e.Handled = true;
+        OpenDesktop((FrameworkElement)sender);
+    }
+
+    private void DesktopKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || e.IsRepeat) return;
+        e.Handled = true;
+        OpenDesktop((FrameworkElement)sender);
+    }
+
+    private void OpenDesktop(FrameworkElement tile)
+    {
+        if (busy || !synced || directory == null || target == null ||
+            DevicesPage.Visibility != Visibility.Visible ||
+            tile.DataContext is not DeviceCard { CanConnect: true } card ||
+            card.Device.Id == directory.Current || !Rows.Items.Contains(card)) return;
+        var device = directory.Devices.FirstOrDefault(d => d.Id == card.Device.Id && d.Online);
+        if (device != null) RequestDesktop(device);
     }
 
     private async void DeviceAction(object sender, RoutedEventArgs e)

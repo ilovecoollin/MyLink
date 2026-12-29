@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers"
+import { DesktopRelay, type DesktopLink } from "./desktop"
 import type { Session, Device } from "../shared/model"
 import { Invitations, InviteError } from "./invites"
 import { MailError, MailLogin, mailEnabled, type MailEnv } from "./mail"
@@ -13,7 +14,7 @@ interface Env extends MailEnv {
 }
 type Input = Record<string, unknown>
 type User = { id: string; space: string; owner: number; expires: number }
-type Link = User & { connected: number; kbps?: number; measured?: number; sessionHash?: string }
+type Link = User & DesktopLink & { connected: number; kbps?: number; measured?: number; sessionHash?: string }
 const DAY = 86_400_000
 const PAIR_MS = 5 * 60_000
 const IDLE_MS = 100_000
@@ -133,6 +134,7 @@ export default {
 
 export class Registry extends DurableObject<Env> {
   private sql = this.ctx.storage.sql
+  private desktops = new DesktopRelay(this.ctx, this.env.LOGIN_EMAIL_HASH)
   private nameListeners = new Map<string, Set<() => void>>()
   private mail = new MailLogin(this.sql, this.env)
   private invites = new Invitations(this.ctx.storage, (id) =>
@@ -149,6 +151,9 @@ export class Registry extends DurableObject<Env> {
         id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id), name TEXT NOT NULL,
         kind TEXT NOT NULL, browser TEXT NOT NULL, owner INTEGER NOT NULL, lastSeen INTEGER NOT NULL,
         session TEXT UNIQUE, expires INTEGER NOT NULL, UNIQUE(space, browser)
+      );
+      CREATE TABLE IF NOT EXISTS desktop_sessions (
+        device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, session TEXT NOT NULL, account TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS pairs (
         space TEXT PRIMARY KEY REFERENCES spaces(id), code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
@@ -174,6 +179,7 @@ export class Registry extends DurableObject<Env> {
           quality: 1,
           liveRename: true,
           nameEvents: true,
+          desktop: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -197,6 +203,7 @@ export class Registry extends DurableObject<Env> {
             owner[0].id,
             label(body.name),
             body.kind === "laptop" ? "laptop" : "desktop",
+            body.desktop === true,
           )
           const alarm = await this.ctx.storage.getAlarm()
           if (!alarm) await this.ctx.storage.setAlarm(Date.now() + 60_000)
@@ -242,9 +249,11 @@ export class Registry extends DurableObject<Env> {
         case "name-events":
           return await this.nameEvents(me, hash, body, request.signal)
         case "live":
-          return this.open(me, hash)
+          return this.open(me, hash, !!this.env.PERSONAL_INSTANCE &&
+            request.headers.get("X-MyLink-Desktop") === this.env.PERSONAL_INSTANCE)
         case "logout": {
           this.sql.exec("UPDATE devices SET session=NULL, expires=0,lastSeen=? WHERE id=?", Date.now(), me.id)
+          this.sql.exec("DELETE FROM desktop_sessions WHERE device=?", me.id)
           if (me.owner) this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
           this.disconnect(me.id)
           this.publish(me.space)
@@ -394,6 +403,9 @@ export class Registry extends DurableObject<Env> {
         sessionHash,
         expires,
       )
+      this.sql.exec("DELETE FROM desktop_sessions WHERE device=?", id)
+      if (email?.desktop && email.account === this.env.LOGIN_EMAIL_HASH)
+        this.sql.exec("INSERT INTO desktop_sessions VALUES(?,?,?)", id, sessionHash, email.account)
       return { id, space, owner, expires }
     })
     this.disconnect(me.id)
@@ -406,7 +418,10 @@ export class Registry extends DurableObject<Env> {
 
   private disconnect(id: string) {
     this.invites.disconnect(id)
-    for (const ws of this.ctx.getWebSockets("d:" + id)) ws.close(4001, "signed out")
+    for (const ws of this.ctx.getWebSockets("d:" + id)) {
+      this.desktops.stop(ws)
+      ws.close(4001, "signed out")
+    }
   }
 
   private revision(space: string) {
@@ -503,6 +518,7 @@ export class Registry extends DurableObject<Env> {
           nameRevision: space.revision,
           owner: Boolean(row.owner),
           online: !!link,
+          desktop: !!link?.desktop,
           kbps: link?.measured && Date.now() - link.measured < 420_000 ? link.kbps : undefined,
         }
       }),
@@ -522,16 +538,22 @@ export class Registry extends DurableObject<Env> {
       }
     }
   }
-  private open(me: User, sessionHash: string) {
+  private open(me: User, sessionHash: string, desktop: boolean) {
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server, ["s:" + me.space, "d:" + me.id])
-    server.serializeAttachment({ ...me, connected: Date.now(), sessionHash })
+    const account = desktop && mailEnabled(this.env) && this.sql.exec(
+      "SELECT 1 FROM desktop_sessions WHERE device=? AND session=? AND account=?",
+      me.id, sessionHash, this.env.LOGIN_EMAIL_HASH!,
+    ).toArray().length ? this.env.LOGIN_EMAIL_HASH : undefined
+    server.serializeAttachment({ ...me, connected: Date.now(), sessionHash, desktop: !!account, account })
     if (this.ctx.getWebSockets().length === 1)
       this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 60_000))
     this.publish(me.space)
     return new Response(null, { status: 101, webSocket: client })
   }
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    if (typeof message !== "string" || message.startsWith("desk:"))
+      return this.desktops.message(ws, message)
     // Only the authenticated socket's own device may be renamed. Recheck the exact
     // session on write, including after hibernation, sign-out or re-registration.
     if (typeof message === "string" && message.startsWith("rename:")) {
@@ -584,6 +606,7 @@ export class Registry extends DurableObject<Env> {
     this.offline(ws)
   }
   private offline(ws: WebSocket) {
+    this.desktops.stop(ws)
     const me = ws.deserializeAttachment() as Link
     if (
       this.ctx
@@ -600,6 +623,7 @@ export class Registry extends DurableObject<Env> {
     this.invites.prune(now)
     this.mail.prune(now)
     for (const ws of this.ctx.getWebSockets()) {
+      this.desktops.expire(ws, now)
       const me = ws.deserializeAttachment() as Link
       const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? me.connected
       if (me.expires <= now || now - last > IDLE_MS) {

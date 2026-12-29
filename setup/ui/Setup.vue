@@ -161,7 +161,7 @@ onMounted(() => act("state"))
               <ShieldCheck />
               <div>
                 <b>獨立的裝置清單</b>
-                <p>資料保存在你的 Cloudflare 帳號。此版本不啟用付費方案或影像中繼。</p>
+                <p>裝置資料保存在你的 Cloudflare 帳號。遠端控制會透過你的 Worker 中繼加密的畫面和操作資料，使用帳號額度。</p>
               </div>
             </div>
           </div>
@@ -248,7 +248,7 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "確認更新至 v0.1.8"
+                  ? "確認更新至 v0.2.0"
                   : "確認並保存啟用碼"
                 : failed
                   ? "尚未確認服務狀態"
@@ -301,13 +301,14 @@ onMounted(() => act("state"))
             </template>
           </div>
           <template v-if="step === 3">
+            <p class="notice">Windows 版用同一信箱驗證後，電腦可互相控制。遠端連線會使用此帳號的 Worker 流量與請求額度。</p>
             <p v-if="data.plan.createDomain" class="notice">
               將為此 Cloudflare 帳號建立 {{ data.plan.subdomain }}.workers.dev 子網域。
             </p>
             <label class="consent"
               ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
                 data.plan.update
-                  ? "我已核對原服務，同意以 v0.1.8 更新此網站和 Worker。"
+                  ? "我已核對原服務，同意以 v0.2.0 更新此網站和 Worker。"
                   : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
               }}</label
             >
@@ -350,5 +351,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · v0.1.8 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · v0.2.0 <span>雲端部署精靈</span></footer>
 </template>

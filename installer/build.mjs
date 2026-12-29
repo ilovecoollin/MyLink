@@ -119,6 +119,7 @@ for (const file of [
   "setup/isolated.env",
   "public/mark.svg",
   "worker/index.ts",
+  "worker/desktop.ts",
   "worker/mail.ts",
   "worker/invites.ts",
   "shared/model.ts",

@@ -1,0 +1,179 @@
+using System.Buffers.Binary;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace MyLink;
+
+internal enum DesktopAction : byte { Frame = 1, Move, Down, Up, Wheel, KeyDown, KeyUp, Release }
+
+internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0, ushort Y = 0, short Value = 0)
+{
+    public byte[] Encode()
+    {
+        byte[] data = new byte[7];
+        data[0] = (byte)Action;
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(1), X);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(3), Y);
+        BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(5), Value);
+        return data;
+    }
+
+    public static DesktopInput Decode(byte[] data)
+    {
+        if (data.Length != 7) throw new InvalidDataException();
+        var action = (DesktopAction)data[0];
+        short value = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(5));
+        var input = new DesktopInput(action, BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(1)),
+            BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(3)), value);
+        return input.Valid ? input : throw new InvalidDataException();
+    }
+
+    public bool Valid => Action switch
+        {
+            DesktopAction.Frame or DesktopAction.Move or DesktopAction.Release => Value == 0,
+            DesktopAction.Down or DesktopAction.Up => Value is >= 0 and <= 2,
+            DesktopAction.Wheel => Value is >= -1200 and <= 1200,
+            DesktopAction.KeyDown or DesktopAction.KeyUp => Value is 8 or 9 or 13 or 16 or 17 or 18 or 20 or 27
+                or >= 32 and <= 40 or 45 or 46 or >= 48 and <= 57 or >= 65 and <= 90 or >= 96 and <= 123
+                or >= 160 and <= 165 or >= 186 and <= 192 or >= 219 and <= 222,
+            _ => false
+        };
+}
+
+internal interface IDesktopSurface
+{
+    bool Available { get; }
+    byte[] Capture();
+    void Apply(DesktopInput input);
+    void Release();
+}
+
+// Only used for a live, visibly indicated share of the current interactive desktop.
+// Never switch desktops, elevate privileges, or open a locked/secure desktop.
+internal sealed class WindowsSurface : IDesktopSurface
+{
+    private readonly HashSet<short> keys = [], buttons = [];
+    private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
+    public bool Available
+    {
+        get
+        {
+            var input = OpenInputDesktop(0, false, 1);
+            if (input == 0) return false;
+            try
+            {
+                var name = new StringBuilder(64);
+                return GetUserObjectInformation(input, 2, name, name.Capacity * 2, out _) &&
+                    name.ToString().Equals("Default", StringComparison.OrdinalIgnoreCase);
+            }
+            finally { CloseDesktop(input); }
+        }
+    }
+
+    public byte[] Capture()
+    {
+        if (!Available) throw new InvalidOperationException();
+        var area = Screen.PrimaryScreen!.Bounds;
+        using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(full))
+        {
+            g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+            var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+            if (GetCursorInfo(ref cursor) && cursor.Flags == 1)
+            {
+                var dc = g.GetHdc();
+                try { DrawIconEx(dc, cursor.X - area.Left, cursor.Y - area.Top, cursor.Icon, 0, 0, 0, 0, 3); }
+                finally { g.ReleaseHdc(dc); }
+            }
+        }
+        return Encode(full);
+    }
+
+    internal static byte[] Encode(Bitmap full)
+    {
+        double ratio = Math.Min(1, Math.Min(1440d / full.Width, 900d / full.Height));
+        foreach (long quality in new long[] { 60, 42, 30 })
+        {
+            using var scaled = new Bitmap(Math.Max(1, (int)(full.Width * ratio)), Math.Max(1, (int)(full.Height * ratio)));
+            using (var g = Graphics.FromImage(scaled)) g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+            using var stream = new MemoryStream();
+            using var options = new EncoderParameters(1);
+            options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+            scaled.Save(stream, Jpeg, options);
+            if (stream.Length <= 255 * 1024) return stream.ToArray();
+            ratio *= .72;
+        }
+        throw new InvalidDataException();
+    }
+
+    public void Apply(DesktopInput input)
+    {
+        if (!Available) throw new InvalidOperationException();
+        var (action, x, y, value) = input;
+        if (action == DesktopAction.Release) { Release(); return; }
+        if (action is DesktopAction.KeyDown or DesktopAction.KeyUp)
+        {
+            if (action == DesktopAction.KeyDown) keys.Add(value);
+            else if (!keys.Remove(value)) return;
+            Key(value, action == DesktopAction.KeyUp);
+            return;
+        }
+        if (action == DesktopAction.Down) buttons.Add(value);
+        if (action == DesktopAction.Up && !buttons.Remove(value)) return;
+        var flags = action switch
+        {
+            DesktopAction.Down => 2u << (2 * value),
+            DesktopAction.Up => 4u << (2 * value),
+            DesktopAction.Wheel => 0x800u,
+            _ => 0u
+        };
+        Send(new Input { Mouse = new MouseInput { X = x, Y = y, Flags = flags | 0x8001u,
+            Data = action == DesktopAction.Wheel ? value : 0 } });
+    }
+
+    public void Release()
+    {
+        foreach (var value in keys) Key(value, true);
+        foreach (var value in buttons)
+            Send(new Input { Mouse = new MouseInput { Flags = 4u << (2 * value) } });
+        keys.Clear();
+        buttons.Clear();
+    }
+
+    private static void Key(short value, bool up)
+    {
+        bool extended = value is >= 33 and <= 40 or 45 or 46 or 111 or 163 or 165;
+        Send(new Input { Type = 1, Keyboard = new KeyboardInput { VirtualKey = (ushort)value,
+            Flags = (up ? 2u : 0u) | (extended ? 1u : 0u) } });
+    }
+
+    private static void Send(Input input) => SendInput(1, ref input, Marshal.SizeOf<Input>());
+
+    // MyLink ships for Windows x64. INPUT's union starts at the 8-byte alignment boundary.
+    [StructLayout(LayoutKind.Explicit)]
+    private struct Input
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public MouseInput Mouse;
+        [FieldOffset(8)] public KeyboardInput Keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput { public int X, Y, Data; public uint Flags, Time; public nuint Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput { public ushort VirtualKey, Scan; public uint Flags, Time; public nuint Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorInfo { public int Size, Flags; public nint Icon; public int X, Y; }
+
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, ref Input input, int size);
+    [DllImport("user32.dll")] private static extern nint OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(nint handle, int index, StringBuilder name, int size, out int needed);
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CursorInfo cursor);
+    [DllImport("user32.dll")] private static extern bool DrawIconEx(nint dc, int x, int y, nint icon,
+        int width, int height, uint step, nint brush, uint flags);
+}

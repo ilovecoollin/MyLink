@@ -19,6 +19,7 @@ public partial class MainWindow
             (Device.Owner ? "管理者" : Device.Kind == "laptop" ? "筆記型電腦" : "桌上型電腦");
         public string Command => local ? "重新命名" : "移除";
         public Visibility Action => VisibleIf(local || owner);
+        public bool CanConnect { get; private set; } = !local && synced && device.Online;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -29,6 +30,7 @@ public partial class MainWindow
             var color = Lamp(next, connected);
             if (Device == next && Title == title && Detail == detail && Color == color) return;
             Device = next;
+            CanConnect = !local && connected && next.Online;
             Title = title;
             Detail = detail;
             Color = color;

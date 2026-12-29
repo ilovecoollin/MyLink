@@ -27,10 +27,12 @@ internal sealed partial class PersonalService
         private bool hasPeer;
         private long revision = -1;
 
-        public async Task Send(string text, CancellationToken ct)
+        public Task Send(string text, CancellationToken ct) => Send(Encoding.UTF8.GetBytes(text), false, ct);
+
+        public async Task Send(byte[] data, bool binary, CancellationToken ct)
         {
             await writes.WaitAsync(ct);
-            try { await socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, ct); }
+            try { await socket.SendAsync(data.AsMemory(), binary ? WebSocketMessageType.Binary : WebSocketMessageType.Text, true, ct); }
             finally { writes.Release(); }
         }
 
@@ -155,7 +157,15 @@ internal sealed partial class PersonalService
         }
     }
 
-    private static async Task<byte[]> Receive(ClientWebSocket socket, CancellationToken ct)
+    internal async Task DesktopSend(Profile profile, byte[] data, bool binary)
+    {
+        if (!profile.DesktopLogin || !connections.TryGetValue(profile, out var connection))
+            throw new WebSocketException();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        await connection.Send(data, binary, timeout.Token);
+    }
+
+    private static async Task<(byte[], bool)> Receive(ClientWebSocket socket, CancellationToken ct)
     {
         var buffer = new byte[8192];
         using var data = new MemoryStream();
@@ -166,14 +176,15 @@ internal sealed partial class PersonalService
             var frame = await socket.ReceiveAsync(buffer.AsMemory(), deadline.Token);
             if (frame.MessageType == WebSocketMessageType.Close && (int?)socket.CloseStatus == 4001)
                 throw new ClientError("已登出或裝置已移除，請重新登入或配對。", 401);
-            if (frame.MessageType != WebSocketMessageType.Text || data.Length + frame.Count > 256 * 1024)
+            if (frame.MessageType == WebSocketMessageType.Close || data.Length + frame.Count > 256 * 1024)
                 throw new WebSocketException();
             data.Write(buffer, 0, frame.Count);
-            if (frame.EndOfMessage) return data.ToArray();
+            if (frame.EndOfMessage) return (data.ToArray(), frame.MessageType == WebSocketMessageType.Binary);
         }
     }
 
-    public async Task Watch(Profile profile, Action<Device[]> update, Action interrupted, CancellationToken ct)
+    public async Task Watch(Profile profile, Action<Device[]> update, Action interrupted, CancellationToken ct,
+        Action<byte[], bool>? desktop = null)
     {
         int seconds = 1;
         while (!ct.IsCancellationRequested)
@@ -183,6 +194,8 @@ internal sealed partial class PersonalService
                 var state = await Me(profile, ct); // Re-check both instance and revocation before each reconnect.
                 using var socket = new ClientWebSocket();
                 socket.Options.SetRequestHeader("Origin", Address);
+                bool share = desktop != null && profile.DesktopLogin && SupportsDesktop;
+                if (share) socket.Options.SetRequestHeader("X-MyLink-Desktop", profile.Instance.ToString("D"));
                 socket.Options.SetRequestHeader("Cookie", SessionCookie(profile));
                 var uri = new UriBuilder(origin) { Scheme = origin.Scheme == "https" ? "wss" : "ws", Path = "/api/live" };
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -192,7 +205,7 @@ internal sealed partial class PersonalService
                 }
                 using var stream = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var connection = new LiveConnection(socket, profile.Instance, state.Current, update);
-                if (supportsLiveRename) connections[profile] = connection;
+                if (supportsLiveRename || share) connections[profile] = connection;
                 var heartbeat = KeepAlive(socket, connection, profile, false, stream.Token);
                 var speed = supportsSpeed ? KeepAlive(socket, connection, profile, true, stream.Token) : Task.CompletedTask;
                 var names = supportsNameEvents ? connection.FollowNames(this, profile, stream.Token) : Task.CompletedTask;
@@ -200,7 +213,13 @@ internal sealed partial class PersonalService
                 {
                     while (!ct.IsCancellationRequested)
                     {
-                        var data = await Receive(socket, ct);
+                        var (data, binary) = await Receive(socket, ct);
+                        if (ct.IsCancellationRequested) return;
+                        if (binary || data.AsSpan().StartsWith("desk:"u8))
+                        {
+                            if (share) desktop!(data, binary);
+                            continue;
+                        }
                         if (data.AsSpan().SequenceEqual("pong"u8)) continue;
                         var devices = JsonSerializer.Deserialize<Device[]>(data, JsonSerializerOptions.Web) ?? throw new JsonException();
                         if (!ct.IsCancellationRequested) connection.Received(devices);

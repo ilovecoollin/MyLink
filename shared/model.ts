@@ -5,6 +5,7 @@ export interface Device {
   kind: "desktop" | "laptop"
   lastSeen: number
   online: boolean
+  desktop?: boolean
   kbps?: number
   owner: boolean
 }

@@ -70,6 +70,7 @@ function fakeApi(options = {}) {
         quality: 1,
         liveRename: true,
         nameEvents: true,
+        desktop: 1,
       })
     }
     return new Response('<div id="app"></div>')
@@ -133,7 +134,7 @@ test("精靈的更新頁顯示原服務且不提供新的啟用碼", async (t) =
   await button("登入 Cloudflare").click()
   await button("讀取帳號子網域").click()
   await button("檢查既有服務更新").click()
-  await page.getByText("確認更新至 v0.1.8").waitFor()
+  await page.getByText("確認更新至 v0.2.0").waitFor()
   assert.equal(await page.getByText("一次性啟用碼", { exact: true }).count(), 0)
   assert.equal(await button("確認更新").isEnabled(), false)
   assert.ok(!calls.some((c) => c.args?.[0] === "deploy"))

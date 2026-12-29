@@ -5,7 +5,7 @@ import { api, ApiError } from "./client"
 
 const props = defineProps<{ token: string }>()
 const host = location.host
-const device = ref<{ name: string; kind: string }>()
+const device = ref<{ name: string; kind: string; desktop?: boolean }>()
 const busy = ref(false)
 const message = ref("正在檢查這次登入…")
 let instance = ""
@@ -44,6 +44,7 @@ onMounted(() => act("preview"))
     <p role="status">{{ message }}</p>
     <template v-if="device">
       <h2><Laptop v-if="device.kind === 'laptop'" /><Monitor v-else /> {{ device.name }}</h2>
+      <p v-if="device.desktop"><strong>包含雙向遠端控制</strong><br />這台電腦與同一信箱驗證的 Windows 電腦可以互相查看桌面、操作鍵盤和滑鼠。連線時不會再次詢問。請勿在共用電腦上啟用。</p>
       <button class="primary wide" :disabled="busy" @click="act('approve')">確認登入</button>
       <button class="wide" :disabled="busy" @click="act('reject')">拒絕登入</button>
     </template>

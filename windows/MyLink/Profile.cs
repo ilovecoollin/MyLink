@@ -10,7 +10,8 @@ internal sealed class ClientError(string message, int status = 0) : Exception(me
     public int Status { get; } = status;
 }
 
-internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null)
+internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null,
+    bool DesktopLogin = false, bool PauseDesktop = false)
 {
     private const string Label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 

@@ -3,6 +3,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 
 test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重用", async ({ page, browser, request, baseURL }) => {
+  test.setTimeout(90000)
   const headers = { Origin: baseURL! }
   const { instance, emailLogin, quality, nameEvents } = await (await request.get("/api/config")).json()
   expect(nameEvents).toBe(true)
@@ -79,6 +80,7 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
       await expect.poll(mail).toHaveLength(43)
       await inbox.goto("/#approve=" + (await mail()))
       await expect(inbox.getByRole("heading", { name: "測試筆電" })).toBeVisible()
+      await expect(inbox.getByText("包含雙向遠端控制")).toBeVisible()
       await inbox.getByRole("button", { name: "確認登入" }).click()
       expect(await desktop).toContain("PASS Windows email login and sync")
       await expect(page.locator("article")).toHaveCount(3)
@@ -105,6 +107,23 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect((await request.post("/api/remove", { headers, data: { id: member.current } })).ok()).toBeTruthy()
     expect((await pending).status()).toBe(401)
+    if (process.platform === "win32") {
+      const { cookies } = await request.storageState()
+      const { stdout } = await promisify(execFile)(
+        "dotnet",
+        ["windows/MyLink.Tests/bin/Release/net10.0-windows/MyLink.Tests.dll", "--desktop"],
+        {
+          timeout: 45000,
+          env: {
+            ...process.env,
+            FIXTURE_OWNER_BROWSER: cookies.find(c => c.name === "ml_browser")?.value,
+            FIXTURE_OWNER_SESSION: cookies.find(c => c.name === "ml_session")?.value,
+          },
+        },
+      )
+      console.log(stdout)
+      expect(stdout).toContain("PASS two-way desktop")
+    }
   } finally {
     await inbox.close()
   }

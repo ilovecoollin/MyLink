@@ -25,11 +25,12 @@ internal static partial class Program
                 if (args is ["--installed", var folder]) await Installed(folder);
                 else if (args is ["--rename-cloud"]) await RenameCloud();
                 else if (args is ["--receiver", var receiver]) await VerifyReceiver(int.Parse(receiver));
+                else if (args is ["--desktop"]) await Desktop();
                 else if (args is ["--email"]) await Email();
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,1,7));
+                    var release = await SoftwareUpdate.Check(new Version(0,1,8));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");

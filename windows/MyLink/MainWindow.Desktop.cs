@@ -29,7 +29,7 @@ public partial class MainWindow
         public bool Modern, Negotiating, Connected, SwitchRequested, Direct, Unchanged, Protected;
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
-        public bool Diagnostics;
+        public bool Diagnostics, KeyboardOptions;
         public InputStatus? LastInput;
         public RouteStatus? LastRoute;
         public long InputReportAt;
@@ -279,6 +279,11 @@ public partial class MainWindow
         if (data is [DesktopLan.Lease]) return;
         if (current.Viewer && current.Diagnostics)
         {
+            if (current.KeyboardOptions && data is [DesktopLan.KeyboardReady])
+            {
+                current.Window.EnableShortcuts();
+                return;
+            }
             if (data is [DesktopLan.InputReport, var result] && result <= (byte)InputStatus.Failed)
             {
                 current.Window.ReportInput((InputStatus)result);
@@ -584,6 +589,11 @@ public partial class MainWindow
             current.Diagnostics = true;
             _ = SendInputPacket(current, DesktopInput.Diagnostics.Encode());
         }
+        else if (current.Modern && !current.KeyboardOptions)
+        {
+            current.KeyboardOptions = true;
+            _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
+        }
         else _ = SendInputPacket(current, DesktopInput.Next);
     }
 
@@ -632,6 +642,7 @@ public partial class MainWindow
         if (input.Action != DesktopAction.Frame)
         {
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
+            if (input.ExtendedKey && !current.KeyboardOptions) return;
             var surface = current.Surface!;
             bool accepted = input.Action == DesktopAction.Release ? surface.Apply(input) :
                 !current.WaitingForDisplay && current.PresentedOutput == surface.CapturedOutput && surface.Apply(input);
@@ -674,6 +685,11 @@ public partial class MainWindow
         {
             current.Pipeline = true;
             _ = SendPacket(current, [DesktopLan.Pipeline]);
+        }
+        if (current.Modern && input == DesktopInput.KeyboardOptions)
+        {
+            current.KeyboardOptions = true;
+            _ = SendPacket(current, [DesktopLan.KeyboardReady]);
         }
         if (current.Modern && !current.Diagnostics && input == DesktopInput.Diagnostics)
         {

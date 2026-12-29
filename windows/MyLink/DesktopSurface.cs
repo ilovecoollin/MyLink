@@ -22,6 +22,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
     internal static readonly DesktopInput StreamOptions = new(DesktopAction.Frame, 0x4D4C, 5);
     internal static readonly DesktopInput Diagnostics = new(DesktopAction.Frame, 0x4D4C, 6);
     internal static readonly DesktopInput Reset = new(DesktopAction.Release, 0x4D4C, 7);
+    internal static readonly DesktopInput KeyboardOptions = new(DesktopAction.Frame, 0x4D4C, 8);
     internal static readonly byte[] Next = new DesktopInput(DesktopAction.Frame).Encode();
 
     internal static IEnumerable<DesktopInput> Commit(string text)
@@ -68,6 +69,14 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
         return input.Valid ? input : throw new InvalidDataException();
     }
 
+    // Older receivers reject an unknown virtual key by closing the session.
+    internal bool ExtendedKey => Action is DesktopAction.KeyDown or DesktopAction.KeyUp &&
+        Value is 19 or 44 or 91 or 92 or 93 or >= 124 and <= 135 or 144 or 145 or 226;
+
+    internal static bool Modifier(short value) => value is 16 or 17 or 18 or 91 or 92 or >= 160 and <= 165;
+    internal static bool SecureAttention(IEnumerable<short> held, short value) => value == 46 &&
+        held.Any(k => k is 17 or 162 or 163) && held.Any(k => k is 18 or 164 or 165);
+
     public bool Valid => Action switch
         {
             DesktopAction.Text => Text is { Length: > 0 and <= 512 } && !Text.Any(char.IsControl) &&
@@ -75,7 +84,7 @@ internal readonly record struct DesktopInput(DesktopAction Action, ushort X = 0,
             DesktopAction.Frame or DesktopAction.Move or DesktopAction.Release => Value == 0,
             DesktopAction.Down or DesktopAction.Up => Value is >= 0 and <= 2,
             DesktopAction.Wheel => Value is >= -1200 and <= 1200,
-            DesktopAction.KeyDown or DesktopAction.KeyUp => Value is 8 or 9 or 13 or 16 or 17 or 18 or 20 or 27
+            DesktopAction.KeyDown or DesktopAction.KeyUp => ExtendedKey || Value is 8 or 9 or 13 or 16 or 17 or 18 or 20 or 27
                 or >= 32 and <= 40 or 45 or 46 or >= 48 and <= 57 or >= 65 and <= 90 or >= 96 and <= 123
                 or >= 160 and <= 165 or >= 186 and <= 192 or >= 219 and <= 222,
             _ => false
@@ -336,6 +345,9 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         {
             bool up = action == DesktopAction.KeyUp;
             if (up && !keys.Contains(value)) return true;
+            if (!up && DesktopInput.SecureAttention(keys, value)) return false;
+            // Auto-repeat belongs to the character/function key, not the modifier.
+            if (!up && DesktopInput.Modifier(value) && keys.Contains(value)) return true;
             if (!Key(value, up)) return false;
             if (up) keys.Remove(value);
             else keys.Add(value);
@@ -376,9 +388,24 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 
     private bool Key(short value, bool up)
     {
-        bool extended = value is >= 33 and <= 40 or 45 or 46 or 111 or 163 or 165;
+        // Microsoft Bopomofo ignores a Shift tap with a zero scan code.
+        // Use physical left/right modifiers on both press and release.
+        ushort scan = value switch
+        {
+            16 or 160 => 0x2A, 161 => 0x36,
+            17 or 162 or 163 => 0x1D,
+            18 or 164 or 165 => 0x38,
+            91 => 0x5B, 92 => 0x5C,
+            _ => 0
+        };
+        uint release = up ? 2u : 0u;
+        if (scan != 0)
+            return Send(new Input { Type = 1, Keyboard = new KeyboardInput { Scan = scan,
+                Flags = 8u | release | (value is 91 or 92 or 163 or 165 ? 1u : 0u) } });
+        bool extended = value is >= 33 and <= 40 or >= 44 and <= 46 or 93 or 111 or 144;
         return Send(new Input { Type = 1, Keyboard = new KeyboardInput { VirtualKey = (ushort)value,
-            Flags = (up ? 2u : 0u) | (extended ? 1u : 0u) } });
+            Scan = (ushort)(MapVirtualKeyW((uint)value, 0) & 0xff),
+            Flags = release | (extended ? 1u : 0u) } });
     }
 
     private static Input[] UnicodeKeys(string text)
@@ -407,6 +434,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorInfo { public int Size, Flags; public nint Icon; public int X, Y; }
 
+    [DllImport("user32.dll")] private static extern uint MapVirtualKeyW(uint code, uint mapType);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, ref Input input, int size);
     [DllImport("user32.dll")] private static extern nint OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] private static extern bool CloseDesktop(nint desktop);

@@ -40,6 +40,15 @@ internal sealed class DesktopWindow : Window
     };
     internal InputStatus? LastInput { get; private set; }
     internal RouteStatus? Route { get; private set; }
+    internal Button Shortcuts { get; } = new()
+    {
+        Content = "傳送組合鍵", Visibility = Visibility.Collapsed, Focusable = false,
+        Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromRgb(42, 83, 130)),
+        BorderThickness = new Thickness(0), Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 8, 0),
+        ToolTip = "將本機 Windows 優先處理的組合鍵送到被控端。Ctrl + Alt + Del 除外。"
+    };
+    private readonly HashSet<short> held = [];
+    internal void EnableShortcuts() => Shortcuts.Visibility = Visibility.Visible;
     private long waitingSince, lastReply, checkingSince;
 
     internal void ReportRoute(RouteStatus result)
@@ -265,13 +274,24 @@ internal sealed class DesktopWindow : Window
         DockPanel.SetDock(diagnostics, Dock.Top);
         DockPanel.SetDock(ResetInput, Dock.Right);
         diagnostics.Children.Add(ResetInput);
+        DockPanel.SetDock(Shortcuts, Dock.Right);
+        diagnostics.Children.Add(Shortcuts);
         diagnostics.Children.Add(inputState);
         diagnostics.Children.Add(routeState);
         root.Children.Add(diagnostics);
+        var shortcuts = new RemoteShortcuts(SendShortcut);
+        DockPanel.SetDock(shortcuts, Dock.Top);
+        root.Children.Add(shortcuts);
+        Shortcuts.Click += (_, _) =>
+        {
+            if (!HasFrame) return;
+            shortcuts.Visibility = shortcuts.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+        };
         ResetInput.Click += (_, _) =>
         {
             if (!HasFrame) return;
             move = null;
+            held.Clear();
             moves.Stop();
             composing = false;
             ime.Clear();
@@ -286,7 +306,7 @@ internal sealed class DesktopWindow : Window
         typing.Children.Add(ime);
         typing.Children.Add(new TextBlock
         {
-            Text = "畫面內使用被控端輸入法　·　如需本機選字，請點此欄",
+            Text = "畫面內使用被控端輸入法　·　按 Shift 切換微軟注音中英模式　·　本機選字請點此欄",
             Margin = new Thickness(12, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
             Foreground = Brushes.SlateGray, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -359,7 +379,11 @@ internal sealed class DesktopWindow : Window
             if (ButtonId(e.ChangedButton) is not short id) return;
             Pointer(e, DesktopAction.Up, id);
             if (e.LeftButton == MouseButtonState.Released && e.RightButton == MouseButtonState.Released &&
-                e.MiddleButton == MouseButtonState.Released) screen.ReleaseMouseCapture();
+                e.MiddleButton == MouseButtonState.Released)
+            {
+                screen.ReleaseMouseCapture();
+                if (!pointerInside && held.Count > 0) Release();
+            }
         };
         screen.MouseWheel += (_, e) => Pointer(e, DesktopAction.Wheel, (short)Math.Clamp(e.Delta, -1200, 1200));
         screen.MouseMove += (_, e) => Pointer(e, DesktopAction.Move, 0);
@@ -403,8 +427,20 @@ internal sealed class DesktopWindow : Window
     private void Release()
     {
         move = null;
+        held.Clear();
         if (screen.IsMouseCaptured) screen.ReleaseMouseCapture();
         if (HasFrame) Control?.Invoke(new(DesktopAction.Release));
+    }
+
+    private void SendShortcut(short[] codes)
+    {
+        if (!HasFrame || Shortcuts.Visibility != Visibility.Visible || codes.Length == 0 ||
+            DesktopInput.SecureAttention(codes, codes[^1])) return;
+        // A toolbar command must never combine with a previous held key.
+        Release();
+        foreach (short code in codes) Control?.Invoke(new(DesktopAction.KeyDown, Value: code));
+        for (int i = codes.Length - 1; i >= 0; --i)
+            Control?.Invoke(new(DesktopAction.KeyUp, Value: codes[i]));
     }
 
     private void KeyboardEvent(object sender, KeyEventArgs e)
@@ -421,12 +457,25 @@ internal sealed class DesktopWindow : Window
         };
         var input = new DesktopInput(e.RoutedEvent == PreviewKeyDownEvent ? DesktopAction.KeyDown : DesktopAction.KeyUp,
             Value: (short)KeyInterop.VirtualKeyFromKey(key));
-        if (!input.Valid) return;
-        // A real WPF text store lets TSF handle composition and candidate selection.
-        // Keep shortcuts, navigation and ordinary English keyboard operation intact.
-        if (sender == ime && InputLanguageManager.Current.CurrentInputLanguage.TwoLetterISOLanguageName is "zh" or "ja" or "ko"
-            && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == 0
-            && input.Value is 32 or >= 48 and <= 90 or >= 96 and <= 111 or >= 186 and <= 222)
+        if (!input.Valid || (input.ExtendedKey && Shortcuts.Visibility != Visibility.Visible)) return;
+        if (sender == screen)
+        {
+            e.Handled = true;
+            if (input.Action == DesktopAction.KeyDown)
+            {
+                if (DesktopInput.SecureAttention(held, input.Value)) return;
+                if (!held.Add(input.Value) && DesktopInput.Modifier(input.Value)) return;
+            }
+            else if (!held.Remove(input.Value)) return;
+            Control?.Invoke(input);
+            return;
+        }
+        // Local composition owns Shift taps. Do not also toggle the host IME.
+        if (input.Value is 16 or 160 or 161) return;
+        // Let the local text store commit printable text, including uppercase
+        // English. Forward shortcuts and navigation separately.
+        if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == 0
+            && input.Value is 32 or >= 48 and <= 90 or >= 96 and <= 111 or >= 186 and <= 222 or 226)
             return;
         e.Handled = true;
         Control?.Invoke(input);

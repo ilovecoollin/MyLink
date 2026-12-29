@@ -174,8 +174,27 @@ internal static partial class Program
         accepted = 2;
         events.Clear();
         Expect(surface.Apply(DesktopInput.Reset) && surface.Release() && events.Count == 2 &&
-            events[0].Keyboard is { VirtualKey: 160, Flags: 2 } && events[1].Mouse.Flags == 4,
+            events[0].Keyboard is { VirtualKey: 0, Scan: 0x2A, Flags: 10 } && events[1].Mouse.Flags == 4,
             "Reset must release each held key or button exactly once");
+        foreach (var (code, scan, flags) in new[] { (160, 0x2A, 8), (161, 0x36, 8), (162, 0x1D, 8),
+            (163, 0x1D, 9), (164, 0x38, 8), (165, 0x38, 9), (91, 0x5B, 9), (92, 0x5C, 9) })
+        {
+            events.Clear();
+            var press = new DesktopInput(DesktopAction.KeyDown, Value: (short)code);
+            var lift = press with { Action = DesktopAction.KeyUp };
+            Expect(surface.Apply(press) && surface.Apply(press) && surface.Apply(lift) && surface.Apply(lift),
+                "Modifier tap rejected");
+            Expect(events.Count == 2 && events.All(e => e.Type == 1 && e.Keyboard.VirtualKey == 0 &&
+                e.Keyboard.Scan == scan) && events[0].Keyboard.Flags == flags && events[1].Keyboard.Flags == (flags | 2),
+                "Missing physical modifier scan or repeated key " + code);
+        }
+        events.Clear();
+        Expect(surface.Apply(new(DesktopAction.KeyDown, Value: 163)) &&
+            surface.Apply(new(DesktopAction.KeyDown, Value: 164)) &&
+            !surface.Apply(new(DesktopAction.KeyDown, Value: 46)) &&
+            surface.Apply(new(DesktopAction.KeyUp, Value: 46)) && surface.Release() &&
+            events.Count == 4 && events.All(e => e.Keyboard.VirtualKey != 46), "Secure attention forwarded");
+        Console.WriteLine("PASS physical left/right Shift, Ctrl, Alt, Win, repeat suppression and secure attention rejection");
         events.Clear();
         live = live with { Monitor = 2 };
         Expect(!surface.Apply(down) && events.Count == 0, "Input on unseen replacement monitor");
@@ -260,6 +279,29 @@ internal static partial class Program
         await host.Write(frame);
         var decoded = DesktopWindow.Decode(await pending, true);
         Expect(decoded.PixelWidth == 1920, "Bad size");
+        var legacy = new DesktopWindow("Legacy", true)
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000, Top = -20000, Opacity = 0
+        };
+        try
+        {
+            legacy.Show();
+            legacy.EnableText();
+            legacy.Display(decoded, 1, frame.Length);
+            var image = FindVisual<Image>(legacy, i => i.Source != null)!;
+            var events = new List<DesktopInput>();
+            legacy.Control += events.Add;
+            image.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+            foreach (Key k in new[] { Key.LWin, Key.F24, Key.LeftShift })
+                foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
+                    image.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(image)!, 0, k)
+                        { RoutedEvent = routed });
+            Expect(!legacy.Shortcuts.IsVisible && events is [{ Value: 160, Action: DesktopAction.KeyDown },
+                { Value: 160, Action: DesktopAction.KeyUp }], "Sent newer key codes before host support");
+            Console.WriteLine("PASS older host receives Shift but no unsupported shortcut packets");
+        }
+        finally { legacy.Close(); }
         Console.WriteLine($"PASS Direct IPC {decoded.Width} DIP, {decoded.PixelWidth} pixels");
         foreach (int attempt in new[] { 0, 2, 3 })
         {
@@ -601,7 +643,7 @@ internal static partial class Program
             }
             fake.Inputs.Clear();
             Hover(UIElement.MouseEnterEvent);
-            Key[] remoteKeys = [Key.A, Key.D1, Key.OemComma, Key.Space, Key.Down, Key.Enter, Key.LeftShift];
+            Key[] remoteKeys = [Key.A, Key.D1, Key.OemComma, Key.Space, Key.Down, Key.Enter, Key.LeftShift, Key.RightShift];
             foreach (var key in remoteKeys) Stroke(key);
             Hover(UIElement.MouseLeaveEvent);
             Stroke(Key.Z);
@@ -623,6 +665,8 @@ internal static partial class Program
                 new DesktopInput(DesktopAction.KeyUp, Value: (short)KeyInterop.VirtualKeyFromKey(key))
             })), "Remote IME key lost, reordered, committed locally or sent outside the image");
             Console.WriteLine($"PASS remote IME keys, candidate selection and pointer boundary, direct={viewer.Direct}");
+            await Until(() => viewer.Shortcuts.IsVisible, "Missing shortcut capability");
+            await CheckShortcuts(viewer, screen, fake);
             Expect(to.RemoteWindow!.Topmost, "No visible stop indicator");
             Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
             Hover(UIElement.MouseLeaveEvent);
@@ -639,6 +683,58 @@ internal static partial class Program
                 fake.Inputs.Last(i => i.Action == DesktopAction.Text).Text == "中文測試，𠀀。" &&
                 !fake.Inputs.Any(i => i.Action == DesktopAction.KeyDown && i.Value == 32), "Preedit leaked or duplicate text");
             await VerifyButtons(viewer, fake);
+        }
+
+        async Task CheckShortcuts(DesktopWindow viewer, Image screen, FakeSurface fake)
+        {
+            void KeyEvent(Key key, RoutedEvent action) => screen.RaiseEvent(new KeyEventArgs(
+                Keyboard.PrimaryDevice, PresentationSource.FromVisual(screen)!, 0, key) { RoutedEvent = action });
+
+            async Task Verify(params short[] codes)
+            {
+                await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyUp) >= codes.Length, "Lost chord");
+                var received = fake.Inputs.Where(i => i.Action is DesktopAction.KeyDown or DesktopAction.KeyUp)
+                    .Select(i => i.Action == DesktopAction.KeyDown ? i.Value : -i.Value);
+                Expect(received.SequenceEqual(codes.Select(c => (int)c).Concat(codes.Reverse().Select(c => -c))),
+                    "Wrong chord order, duplicate modifier or reserved Delete");
+                fake.Inputs.Clear();
+            }
+            fake.Inputs.Clear();
+            foreach (Key[] chord in new Key[][] {
+                [Key.LeftCtrl, Key.C], [Key.RightCtrl, Key.V], [Key.LeftShift, Key.A],
+                [Key.LeftCtrl, Key.RightShift, Key.Escape], [Key.LeftAlt, Key.F4],
+                [Key.RightAlt, Key.Left], [Key.LWin, Key.Space], [Key.LeftCtrl, Key.F24] })
+            {
+                KeyEvent(chord[0], UIElement.PreviewKeyDownEvent);
+                foreach (var k in chord) KeyEvent(k, UIElement.PreviewKeyDownEvent);
+                foreach (var k in chord.Reverse()) KeyEvent(k, UIElement.PreviewKeyUpEvent);
+                await Verify(chord.Select(k => (short)KeyInterop.VirtualKeyFromKey(k)).ToArray());
+            }
+            KeyEvent(Key.LeftCtrl, UIElement.PreviewKeyDownEvent);
+            KeyEvent(Key.RightAlt, UIElement.PreviewKeyDownEvent);
+            KeyEvent(Key.Delete, UIElement.PreviewKeyDownEvent);
+            KeyEvent(Key.Delete, UIElement.PreviewKeyUpEvent);
+            KeyEvent(Key.RightAlt, UIElement.PreviewKeyUpEvent);
+            KeyEvent(Key.LeftCtrl, UIElement.PreviewKeyUpEvent);
+            await Verify(162, 165);
+            viewer.Shortcuts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            viewer.UpdateLayout();
+            var bar = FindVisual<RemoteShortcuts>(viewer, s => s.IsVisible)!;
+            var tab = bar.Children.OfType<Button>().Single(b => Equals(b.Content, "Alt + Tab"));
+            tab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Verify(164, 9);
+            var custom = bar.Children.OfType<Button>().Single(b => Equals(b.Content, "送出"));
+            var key = bar.Children.OfType<ComboBox>().Single();
+            foreach (var box in bar.Children.OfType<CheckBox>()) box.IsChecked = true;
+            key.SelectedValue = (short)46;
+            Expect(!custom.IsEnabled, "Allowed Ctrl + Alt + Delete in shortcut bar");
+            key.SelectedValue = (short)75;
+            Expect(custom.IsEnabled, "Custom shortcut disabled");
+            custom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Verify(162, 164, 160, 91, 75);
+            viewer.Shortcuts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            viewer.UpdateLayout();
+            Console.WriteLine($"PASS chords, repeated modifiers, reserved Delete and custom shortcuts, direct={viewer.Direct}");
         }
 
         async Task VerifyButtons(DesktopWindow viewer, FakeSurface fake)

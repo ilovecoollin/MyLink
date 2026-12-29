@@ -154,6 +154,7 @@ internal sealed partial class DesktopWindow : Window
     {
         changingSource = true;
         ActiveMode = actual;
+        UpdateHelp();
         SourcePicker.SelectedIndex = (int)requested;
         SourcePicker.Visibility = Visibility.Visible;
         SourcePicker.IsEnabled = protectedVideo.Visibility != Visibility.Visible;
@@ -293,13 +294,13 @@ internal sealed partial class DesktopWindow : Window
         screen.MouseEnter += (_, _) =>
         {
             pointerInside = true;
-            if (HasFrame && IsActive && !SourcePicker.IsDropDownOpen) FocusInput();
+            if (HasFrame && IsActive && !PickerOpen) FocusInput();
         };
         screen.MouseLeave += (_, _) => LeaveImage();
         Activated += (_, _) =>
         {
             pointerInside = screen.IsMouseOver;
-            if (HasFrame && pointerInside && !SourcePicker.IsDropDownOpen) FocusInput();
+            if (HasFrame && pointerInside && !PickerOpen) FocusInput();
         };
         screen.MouseDown += (_, e) =>
         {
@@ -362,7 +363,7 @@ internal sealed partial class DesktopWindow : Window
 
     private void FocusInput()
     {
-        if (!pointerInside) return;
+        if (!pointerInside || PickerOpen) return;
         screen.Focus();
         RefreshModifiers();
     }
@@ -395,7 +396,7 @@ internal sealed partial class DesktopWindow : Window
 
     private bool Eligible() => ShortcutsReady && HasFrame && IsActive && IsVisible &&
         WindowState != WindowState.Minimized && pointerInside && screen.IsMouseOver &&
-        screen.IsKeyboardFocused && !SourcePicker.IsDropDownOpen && !toolbar.IsMouseOver;
+        screen.IsKeyboardFocused && !PickerOpen && !toolbar.IsMouseOver;
 
     private void RefreshModifiers()
     {
@@ -497,17 +498,20 @@ internal sealed partial class DesktopWindow : Window
         TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
     private int samples, targetFps, targetRate;
     private double captureTime, encodeTime, writeTime, decodeTime, copyTime;
-    private bool hardware;
+    private bool hardware, hevc;
+    internal bool HevcDecodeFailed { get; set; }
+    internal string ActualCodec => hardware ? (hevc ? "H.265" : "H.264") : "JPEG";
     internal bool RelayVideoAvailable { get; set; }
     internal bool VideoDecodeFailed { get; set; }
 
     private string RelayHint()
     {
-        if (!RelayVideoAvailable) return "雲端 H.264 需要兩端都更新至 v0.2.15 以上。";
-        if (ActiveMode != CaptureMode.WGC) return "雲端 H.264 需要 WGC 擷取。";
+        if (Selection.Codec == VideoCodec.Jpeg) return "已選擇 JPEG 相容模式。";
+        if (!Direct && !RelayVideoAvailable) return "雲端 H.264 需要兩端都更新至 v0.2.15 以上。";
+        if (ActiveMode != CaptureMode.WGC) return "硬體編碼需要 WGC 擷取。";
         if (VideoDecodeFailed) return "本機 H.264 解碼未成功，本次連線使用 JPEG。";
         if (Video == VideoStatus.Restored) return "影片補圖期間使用 JPEG。";
-        return "H.264 需要雙方硬體支援，且被控端螢幕為 16:9、至少 1920 × 1080。";
+        return "硬體編碼需要雙方硬體支援，且被控端螢幕為 16:9、至少 1920 × 1080。";
     }
     internal event Action<byte[], byte[], double, double>? VideoPresented;
     private double lastDecode, lastCopy;
@@ -528,7 +532,9 @@ internal sealed partial class DesktopWindow : Window
 
     internal void MeasureVideo(byte[]? data, double decode, long start)
     {
-        if (hardware != (data != null)) ClearTimings();
+        bool nextHevc = data != null && DesktopVideo.IsHevc(data);
+        if (hardware != (data != null) || hevc != nextHevc) ClearTimings();
+        hevc = nextHevc;
         hardware = data != null;
         samples++;
         decodeTime += decode;
@@ -597,13 +603,15 @@ internal sealed partial class DesktopWindow : Window
             VideoStatus.Black => "  ·  影片全黑，可試相容播放",
             _ => ""
         };
-        summary.Text = $"{path} · {fps:0.#} FPS" + (Direct ? "" : hardware ? " · H.264" : " · JPEG");
+        summary.Text = $"{path} · {fps:0.#} FPS · {ActualCodec}";
         if (samples > 0)
         {
             timings.Text = hardware ?
-                $"H.264 硬體加速 · 1080p · 目標 {targetFps} FPS / {targetRate} Mbps\n" +
+                $"{ActualCodec} 硬體加速 · 1080p · 目標 {targetFps} FPS / {targetRate} Mbps\n" +
                 $"平均耗時 (ms)  擷取 {captureTime/samples:0.0} · 編碼 {encodeTime/samples:0.0} · 寫出 {writeTime/samples:0.0} · 解碼 {decodeTime/samples:0.0} · 更新 {copyTime/samples:0.0}" :
-                $"JPEG · 平均解碼 {decodeTime/samples:0.0} ms" + (Direct ? "" : "\n" + RelayHint());
+                $"JPEG · 平均解碼 {decodeTime/samples:0.0} ms\n" + RelayHint();
+            if (hardware && !hevc && videoSettings.IsEnabled && Selection.Codec is VideoCodec.Auto or VideoCodec.Hevc)
+                timings.Text += HevcDecodeFailed ? "\n本機無法解碼 H.265，已改用 H.264。" : "\n遠端未使用 H.265，目前使用 H.264。";
             timings.ToolTip = "擷取含等待新畫面，寫出含加密和傳送佇列，更新是寫入顯示緩衝區的時間。";
             ClearTimings();
         }

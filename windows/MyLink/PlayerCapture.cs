@@ -29,7 +29,8 @@ internal sealed class PlayerCapture : IDisposable
         failed = hasFrame = patched = false;
     }
 
-    internal byte[] Encode(Bitmap desktop, Rectangle display, bool direct, bool updated, bool highBandwidth = false)
+    internal byte[] Encode(Bitmap desktop, Rectangle display, bool direct, bool updated, bool highBandwidth = false,
+        VideoQuality preference = VideoQuality.Auto)
     {
         bool previous = patched;
         patched = false;
@@ -53,9 +54,9 @@ internal sealed class PlayerCapture : IDisposable
                             var source = window.RelativeTo(window.Bounds);
                             // Check z-order, sharing bounds and display affinity again after readback.
                             if (Black(pixels, source) || PlayerWindow.Find(display) != window)
-                                return WindowsSurface.Encode(desktop, direct, highBandwidth: highBandwidth);
+                                return WindowsSurface.Encode(desktop, direct, highBandwidth: highBandwidth, preference: preference);
                             patched = true;
-                            return WindowsSurface.Encode(desktop, direct, patch: new(pixels, source, dest), highBandwidth: highBandwidth);
+                            return WindowsSurface.Encode(desktop, direct, patch: new(pixels, source, dest), highBandwidth: highBandwidth, preference: preference);
                         });
                     }
                     if (!updated && !fresh) { patched = previous; return []; }
@@ -69,7 +70,7 @@ internal sealed class PlayerCapture : IDisposable
             Reset(candidate);
             failed = true;
         }
-        return updated || previous ? WindowsSurface.Encode(desktop, direct, highBandwidth: highBandwidth) : [];
+        return updated || previous ? WindowsSurface.Encode(desktop, direct, highBandwidth: highBandwidth, preference: preference) : [];
     }
 
     internal static bool Black(Bitmap bitmap, Rectangle rect)

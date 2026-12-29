@@ -757,6 +757,12 @@ internal static partial class Program
             Expect(viewer.Pinned && viewer.ToolsVisible, "Pinned tools hidden");
             Press(Tool("顯示與擷取"));
             await Until(() => viewer.SourcePicker.IsVisible && viewer.OpenPlayer.IsVisible, "Capture menu missing");
+            viewer.UpdateLayout();
+            Expect(viewer.CodecPicker.IsVisible && viewer.CodecPicker.Items.Count == 4 &&
+                viewer.QualityPicker.IsVisible && viewer.QualityPicker.Items.Count == 3 &&
+                viewer.FpsPicker.IsVisible && viewer.FpsPicker.Items.Count == 4 &&
+                viewer.FpsPicker.TranslatePoint(new Point(0, viewer.FpsPicker.ActualHeight), viewer).Y <= viewer.ActualHeight,
+                "Video settings missing or clipped");
             Press(Tool("鍵盤與滑鼠"));
             viewer.UpdateLayout();
             Expect(viewer.ResetInput.IsVisible && !viewer.SourcePicker.IsVisible, "Keyboard tools missing");
@@ -892,7 +898,11 @@ internal static partial class Program
                 await MeasureVideo(remote, right);
             await VerifySound(a, b, left, right);
             if (Environment.GetEnvironmentVariable("MYLINK_H264_CHECK") == "1")
+            {
+                remote.CodecPicker.SelectedIndex = (int)VideoCodec.Avc;
+                await Task.Delay(250);
                 await MeasureStream(remote, right, left);
+            }
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;
             a.DropLocalRoute();

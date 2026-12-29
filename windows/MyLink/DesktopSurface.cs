@@ -240,7 +240,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 duplication ??= DesktopDuplication.Open(area, screen.Monitor);
                 ActiveMode = CaptureMode.DXGI;
-                return duplication.Read(area, direct, highBandwidth);
+                return duplication.Read(area, direct, highBandwidth, video?.Rate.Settings?.Quality ?? VideoQuality.Auto);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -253,7 +253,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         ActiveMode = CaptureMode.GDI;
         using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
-        return Encode(full, direct, true, highBandwidth: highBandwidth);
+        return Encode(full, direct, true, highBandwidth: highBandwidth, preference: video?.Rate.Settings?.Quality ?? VideoQuality.Auto);
     }
 
     // A headless indirect display may expose a DXGI output that never
@@ -262,10 +262,15 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         mode == CaptureMode.DXGI || (mode == CaptureMode.WGC && !virtualDisplay);
 
     internal static byte[] Encode(Bitmap full, bool direct = false, bool cursorVisible = false,
-        PlayerPatch? patch = null, bool highBandwidth = false)
+        PlayerPatch? patch = null, bool highBandwidth = false, VideoQuality preference = VideoQuality.Auto)
     {
         double ratio = Math.Min(1, Math.Min((direct ? 1920d : 1440d) / full.Width, (direct ? 1080d : 900d) / full.Height));
-        ReadOnlySpan<long> qualities = !direct ? [60, 42, 30] : highBandwidth ? [94, 88, 72, 52] : [88, 72, 52];
+        ReadOnlySpan<long> qualities = preference switch
+        {
+            VideoQuality.Smooth => direct ? [72, 60, 45] : [45, 32, 24],
+            VideoQuality.Clear => direct ? [96, 90, 80, 65] : [80, 65, 48, 30],
+            _ => !direct ? [60, 42, 30] : highBandwidth ? [94, 88, 72, 52] : [88, 72, 52]
+        };
         foreach (long quality in qualities)
         {
             // WGC already contains the cursor. Encode its read-only pixels directly

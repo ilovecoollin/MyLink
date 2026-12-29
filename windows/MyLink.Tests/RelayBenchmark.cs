@@ -1,12 +1,44 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Windows;
+using System.Windows.Input;
 using MyLink;
 
 internal static partial class Program
 {
     private static void RelayPolicy()
     {
+        foreach (var codec in Enum.GetValues<VideoCodec>())
+        foreach (var quality in Enum.GetValues<VideoQuality>())
+        foreach (var fps in Enum.GetValues<FrameTarget>())
+        {
+            var options = new VideoSettings(codec, quality, fps);
+            var packet = options.Request(5, 255);
+            Expect(VideoSettings.Parse(packet) == options && packet.Y == 0x5ff, "Video options round trip");
+            for (int l = 0; l < RelayVideo.Levels; ++l)
+                Expect(options.RelayTarget(l, codec == VideoCodec.Hevc).Fps <= options.MaxFps, "FPS cap ignored");
+        }
+        foreach (var bad in new[] { new DesktopInput(DesktopAction.Frame, VideoSettings.Marker | 12, 0),
+            new DesktopInput(DesktopAction.Frame, VideoSettings.Marker | 64, 0),
+            new DesktopInput(DesktopAction.Frame, VideoSettings.Marker, RelayVideo.Levels << 8) })
+        {
+            try
+            {
+                VideoSettings.Parse(bad);
+                throw new InvalidOperationException("Invalid video feedback accepted");
+            }
+            catch (System.IO.InvalidDataException) { }
+        }
+        var extended = new RelayVideo();
+        int pipeline = 0;
+        for (int i = 0; i < 240; ++i)
+            pipeline = extended.ObserveStream(default, 165 + i % 70, 35 + i % 70, 4, true);
+        Expect(extended.Level == 0 && pipeline is >= 9 and <= RelayVideo.ExtendedLimit, "Steady 130 ms misclassified");
+        for (int i = 0; i < 150; ++i) extended.ObserveStream(default, 480, 12, 6, true);
+        Expect(extended.Level == RelayVideo.Levels - 1, "Relay ignored network queues");
+        for (int i = 0; i < 1000; ++i) extended.ObserveStream(default, 160, 30, 4, true);
+        Expect(extended.Level == 0, "Relay did not recover");
         var relay = new RelayVideo();
         var large = new byte[DesktopVideo.Limit];
         "MLV1"u8.CopyTo(large);
@@ -61,7 +93,15 @@ internal static partial class Program
         var window = viewer.RemoteWindow!;
         await Until(() => window.Speaker.IsEnabled, "Relay has no audio support");
         var sync = new object();
-        bool done = false, broken = false;
+        bool done = false, broken = false, breakHevc = false;
+        var samples = new List<(long At, int Id, bool Hevc, int Fps, int Mbps)>();
+        void Presented(byte[] packet, byte[] pixels, double decode, double copy)
+        {
+            int id = 0;
+            for (int bit = 0; bit < 12; ++bit)
+                if (pixels[(32 * 1920 + 48 + bit * 76) * 4] > 128) id |= 1 << bit;
+            samples.Add((Stopwatch.GetTimestamp(), id, DesktopVideo.IsHevc(packet), packet[5], packet[6]));
+        }
         int target = 0, jpeg = 0;
         long bytes = 0, videoFrames = 0;
         int index = 0;
@@ -79,13 +119,25 @@ internal static partial class Program
                     for (int i = 0; i < 48; ++i)
                         g.FillEllipse(i % 2 == 0 ? Brushes.CadetBlue : Brushes.White,
                             (index * 12 + 271 * i) % 1800, 20 + (i * 73) % 920, 96, 96);
+                    // Burn in a frame number. Count only distinct decoded images presented to WPF.
+                    g.FillRectangle(Brushes.Black, 0, 10, 950, 56);
+                    for (int bit = 0; bit < 12; ++bit)
+                        if ((index & (1 << bit)) != 0) g.FillRectangle(Brushes.White, 20 + bit * 76, 16, 56, 40);
                     ++index;
                 }
                 byte[]? payload = null;
                 if (codec.CanEncode)
                 {
                     if (broken) return "MLV1"u8.ToArray();
-                    Volatile.Write(ref target, codec.Rate.Mbps);
+                    if (breakHevc && codec.Hevc)
+                    {
+                        var truncated = new byte[DesktopVideo.Header];
+                        "MLV1"u8.CopyTo(truncated);
+                        truncated[7] = 1;
+                        return truncated;
+                    }
+                    if (Interlocked.Exchange(ref target, codec.Rate.Mbps) != codec.Rate.Mbps)
+                        Console.WriteLine($"WAN target {codec.Rate.Fps} FPS, {codec.Rate.Mbps} Mbps, HEVC={codec.Hevc}, frame {index}");
                     var p = frame.LockBits(new Rectangle(0,0,1920,1080), ImageLockMode.ReadOnly, frame.PixelFormat);
                     try { payload = codec.Encode(1920,1080,0,0,p.Scan0,p.Stride); }
                     finally { frame.UnlockBits(p); }
@@ -97,32 +149,70 @@ internal static partial class Program
                 return payload;
             }
         }
-        async Task<double> Sample(bool sound)
+        async Task Sample(bool sound, bool hevc = true)
         {
-            await Task.Delay(700);
-            var start = window.FramesPresented;
-            long before = Interlocked.Read(ref bytes), encoded = Interlocked.Read(ref videoFrames);
+            await Task.Delay(1400);
+            samples.Clear();
+            long before = Interlocked.Read(ref bytes), start = Stopwatch.GetTimestamp();
             var clock = Stopwatch.StartNew();
-            if (sound) await MeasureSound(peer.Audio!, local.Audio!.Sink!, clock, 5, "WAN");
+            if (sound)
+            {
+                var screen = FindVisual<System.Windows.Controls.Image>(window, i => i.Source != null)!;
+                screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
+                var audio = MeasureSound(peer.Audio!, local.Audio!.Sink!, clock, 30, "WAN");
+                var moves = new List<double>();
+                var keys = new List<double>();
+                while (clock.Elapsed.TotalSeconds < 29.5)
+                {
+                    await Task.Delay(220);
+                    long sent = Stopwatch.GetTimestamp();
+                    screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseMoveEvent });
+                    foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
+                        screen.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(screen)!, 0, Key.A)
+                            { RoutedEvent = routed });
+                    while (Math.Min(peer.LastMove, peer.LastKey) < sent && Stopwatch.GetElapsedTime(sent).TotalMilliseconds < 400)
+                        await Task.Delay(5);
+                    Expect(Math.Min(peer.LastMove, peer.LastKey) >= sent, "Lost input during relay video");
+                    moves.Add(Stopwatch.GetElapsedTime(sent, peer.LastMove).TotalMilliseconds);
+                    keys.Add(Stopwatch.GetElapsedTime(sent, peer.LastKey).TotalMilliseconds);
+                }
+                await audio;
+                double P95(List<double> times) => times.Order().ElementAt((int)(times.Count * .95));
+                Console.WriteLine($"WAN input one-way p95: mouse {P95(moves):F1} ms, key {P95(keys):F1} ms");
+            }
             else await Task.Delay(3200);
-            var seconds = clock.Elapsed.TotalSeconds;
-            double fps = (window.FramesPresented - start) / seconds;
-            Console.WriteLine($"Relay 130 ms RTT, audio={sound}: {fps:F2} displayed FPS, " +
-                $"{(Interlocked.Read(ref bytes) - before)*8e-6/seconds:F2} Mbps, H264 frames={videoFrames-encoded}");
-            Expect(viewer.RemoteWindow == window && !window.Direct, "Relay lost");
-            return fps;
+            double seconds = clock.Elapsed.TotalSeconds;
+            Expect(viewer.RemoteWindow == window && !window.Direct && samples.Count > 2, "Relay lost");
+            var gaps = samples.Zip(samples.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a.At, b.At).TotalMilliseconds)
+                .Order().ToArray();
+            var buckets = samples.GroupBy(s => (int)Stopwatch.GetElapsedTime(start, s.At).TotalSeconds)
+                .ToDictionary(g => g.Key, g => g.Select(s => s.Id).Distinct().Count());
+            int min = Enumerable.Range(0, (int)seconds).Min(i => buckets.GetValueOrDefault(i));
+            double fps = samples.Select(s => s.Id).Distinct().Count() / seconds;
+            Console.WriteLine($"Relay 130 ms RTT, audio={sound}, {window.ActualCodec}: {fps:F2} unique FPS, " +
+                $"1s min {min}, gap p95 {gaps[(int)(gaps.Length * .95)]:F1} p99 {gaps[(int)(gaps.Length * .99)]:F1} ms, " +
+                $"{(Interlocked.Read(ref bytes) - before)*8e-6/seconds:F2} Mbps, {samples.Count} frames in {seconds:F2} s");
+            Expect(samples.All(s => s.Hevc == hevc) && samples.Zip(samples.Skip(1)).All(pair => pair.First.Id < pair.Second.Id),
+                "Unexpected codec or duplicate/out-of-order images");
+            Expect(hevc ? fps >= 45 && min >= 45 : fps is >= 28 and <= 32, "WAN frame target missed");
         }
         try
         {
             local.NetworkDelay = peer.NetworkDelay = 65;
+            local.DownloadKbps = 12000;
             peer.RelayStream = Capture;
-            var muted = await Sample(false);
+            window.VideoPresented += Presented;
+            await Until(() => window.ActualCodec == "H.265", "Auto did not negotiate HEVC");
+            await Sample(false);
+            window.QualityPicker.SelectedIndex = (int)VideoQuality.Smooth;
+            window.FpsPicker.SelectedIndex = (int)FrameTarget.Fps60;
+            await Until(() => samples[^1].Fps == 60 && samples[^1].Mbps == 5, "Smooth 60 FPS target not applied");
             await Click(viewer, window.Speaker);
             await Until(() => window.SoundStatus.Contains("測試喇叭"), "Relay speaker failed");
-            var playing = await Sample(true);
+            await Sample(true);
             await Click(viewer, window.Speaker);
             await Until(() => peer.Audio!.Closed, "Relay audio still playing");
-            Expect(muted >= 27 && playing >= 27 && videoFrames > 200, "WAN video below 27 FPS");
+            Expect(videoFrames > 600, "WAN stream too short");
 
             local.DownloadKbps = 2500;
             var previous = window.FramesPresented;
@@ -131,6 +221,23 @@ internal static partial class Program
             Expect(window.FramesPresented > previous + 15, "Stalled at 2.5 Mbps");
             Console.WriteLine($"PASS 2.5 Mbps relay adapted to {target} Mbps");
             local.DownloadKbps = 0;
+            window.QualityPicker.SelectedIndex = (int)VideoQuality.Clear;
+            window.FpsPicker.SelectedIndex = (int)FrameTarget.Fps30;
+            window.CodecPicker.SelectedIndex = (int)VideoCodec.Avc;
+            await Until(() => window.ActualCodec == "H.264" && samples[^1].Fps == 30 && samples[^1].Mbps == 12,
+                "AVC 30 FPS / clear selection failed");
+            await Sample(false, false);
+            window.CodecPicker.SelectedIndex = (int)VideoCodec.Jpeg;
+            await Until(() => window.ActualCodec == "JPEG", "JPEG selection failed");
+            window.FpsPicker.SelectedIndex = (int)FrameTarget.Fps45;
+            window.QualityPicker.SelectedIndex = (int)VideoQuality.Smooth;
+            window.CodecPicker.SelectedIndex = (int)VideoCodec.Hevc;
+            await Until(() => window.ActualCodec == "H.265" && samples[^1].Fps == 45 && samples[^1].Mbps == 5,
+                "HEVC 45 FPS / smooth selection failed");
+            Console.WriteLine("PASS relay live AVC / JPEG / HEVC, 30 / 45 FPS and smooth / clear selection");
+            lock (sync) breakHevc = true;
+            await Until(() => window.HevcDecodeFailed && window.ActualCodec == "H.264", "No AVC after HEVC decoder error");
+            Console.WriteLine("PASS HEVC relay decoder failure falls back to AVC");
             int old = Volatile.Read(ref jpeg);
             lock (sync) broken = true;
             await Until(() => Volatile.Read(ref jpeg) > old + 4, "No JPEG after relay decoder error");
@@ -139,6 +246,7 @@ internal static partial class Program
         }
         finally
         {
+            window.VideoPresented -= Presented;
             peer.RelayStream = null;
             lock (sync) done = true;
             local.NetworkDelay = peer.NetworkDelay = local.DownloadKbps = 0;

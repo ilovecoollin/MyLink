@@ -115,7 +115,7 @@ public partial class MainWindow
                 await SendInputPacket(current, [SoundData, current.SoundId, .. data]);
             }
             finally { Interlocked.Decrement(ref current.PendingAudio); }
-        }, DispatcherPriority.Background);
+        }, DispatcherPriority.Input);
     }
 
     private static void ReceiveSoundData(Call current, byte[] packet)

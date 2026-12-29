@@ -18,7 +18,7 @@ internal sealed class VideoHandle : SafeHandleZeroOrMinusOneIsInvalid
     [DefaultDllImportSearchPaths(Search), DllImport(Library, ExactSpelling = true)]
     internal static extern int VideoBridgeVersion();
     [DefaultDllImportSearchPaths(Search), DllImport(Library, ExactSpelling = true)]
-    private static extern int VideoOpen(int encoding, int width, int height, int rate, nint device, out VideoHandle result);
+    private static extern int VideoOpenEx(int encoding, int hevc, int width, int height, int rate, nint device, out VideoHandle result);
     [DefaultDllImportSearchPaths(Search), DllImport(Library, ExactSpelling = true)]
     private static extern void VideoClose(nint stream);
     [DefaultDllImportSearchPaths(Search), DllImport(Library, ExactSpelling = true)]
@@ -27,9 +27,9 @@ internal sealed class VideoHandle : SafeHandleZeroOrMinusOneIsInvalid
     [DefaultDllImportSearchPaths(Search), DllImport(Library, ExactSpelling = true)]
     internal static extern unsafe int VideoDecode(VideoHandle stream, byte* data, int length, byte* pixels, int pitch);
 
-    internal static VideoHandle Open(bool encode, int w, int h, int rate = 0, nint device = 0)
+    internal static VideoHandle Open(bool encode, int w, int h, int rate = 0, nint device = 0, bool hevc = false)
     {
-        Marshal.ThrowExceptionForHR(VideoOpen(encode ? 1 : 0, w, h, rate, device, out var stream));
+        Marshal.ThrowExceptionForHR(VideoOpenEx(encode ? 1 : 0, hevc ? 1 : 0, w, h, rate, device, out var stream));
         return stream;
     }
 }
@@ -42,8 +42,22 @@ internal sealed class VideoRate
     private static readonly int[] Speeds = [60, 60, 60, 50, 40, 30];
     private int level, best, pressure, good, slowDecoder;
     private int relay = -1;
-    internal int Mbps => relay < 0 ? Rates[level] : RelayVideo.Profiles[relay].Mbps;
-    internal int Fps => relay < 0 ? Speeds[level] : RelayVideo.Profiles[relay].Fps;
+    internal VideoSettings? Settings;
+    internal bool Hevc;
+    private (int Fps, int Mbps) Profile
+    {
+        get
+        {
+            if (relay >= 0) return Settings?.RelayTarget(relay, Hevc) ?? RelayVideo.Profiles[relay];
+            int fps = Math.Min(Settings?.MaxFps ?? 60, Speeds[level]);
+            int mbps = Rates[level];
+            if (Settings?.Quality == VideoQuality.Smooth) mbps = Math.Max(2, mbps * 2 / 3);
+            if (Settings?.Quality == VideoQuality.Clear) mbps = Math.Min(60, mbps * 5 / 4);
+            return (fps, Math.Max(1, mbps * fps / Speeds[level]));
+        }
+    }
+    internal int Mbps => Profile.Mbps;
+    internal int Fps => Profile.Fps;
     // The MF transform consumes 60 Hz timestamps even for a paced relay.
     internal int EncoderBps => (int)(Mbps * 60_000_000L / Fps);
     internal void Relay(int profile) => relay = profile;
@@ -87,18 +101,33 @@ internal sealed class DesktopVideo : IDisposable
     internal const int Width = 1920, Height = 1080, Header = 16, Limit = 2 * 1024 * 1024;
     private VideoHandle? stream;
     private byte[]? storage;
-    private bool failed;
+    private bool failed, hevcFailed;
     private int frames;
     internal readonly VideoRate Rate = new();
     internal bool Enabled { get; set; }
+    internal bool Hevc { get => Rate.Hevc; private set => Rate.Hevc = value; }
+    internal bool HevcFailed => hevcFailed;
+
+    internal void Configure(VideoSettings? settings)
+    {
+        Rate.Settings = settings;
+        bool next = !hevcFailed && settings?.Codec is VideoCodec.Auto or VideoCodec.Hevc;
+        if (next == Hevc) return;
+        Dispose();
+        Hevc = next;
+    }
     internal int? Failure { get; private set; }
     internal bool Running => stream != null;
-    internal bool CanEncode => Enabled && !failed;
+    internal bool CanEncode => Enabled && (Hevc ? !hevcFailed : !failed);
     internal long CaptureStart;
     internal int Superseded;
     internal double WriteMs;
     internal static bool IsVideo(ReadOnlySpan<byte> data) => data.StartsWith("MLV1"u8);
+    internal static bool IsHevc(ReadOnlySpan<byte> data) => data.Length >= Header && data[7] == 1;
     internal static bool Supported(int w, int h) => w >= Width && w <= 7680 && h * 16L == w * 9L;
+    internal static int ServiceTime(byte[] packet) => BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(14));
+    internal static void SetServiceTime(byte[] packet, long ms) =>
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(14), (ushort)Math.Clamp(ms, 0, 65535));
     internal static double ReadMs(byte[] packet, int offset) =>
         BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(offset)) / 10d;
     private static void PutMs(byte[] packet, int offset, double ms) =>
@@ -119,7 +148,7 @@ internal sealed class DesktopVideo : IDisposable
         try
         {
             int bps = Rate.EncoderBps;
-            stream ??= VideoHandle.Open(true, w, h, bps, device);
+            stream ??= VideoHandle.Open(true, w, h, bps, device, Hevc);
             storage ??= new byte[Limit];
             int length;
             fixed (byte* dst = storage)
@@ -130,6 +159,7 @@ internal sealed class DesktopVideo : IDisposable
             storage[4] = (byte)(frames++ == 0 ? 1 : 0);
             storage[5] = (byte)Rate.Fps;
             storage[6] = (byte)Rate.Mbps;
+            storage[7] = Hevc ? (byte)1 : (byte)0;
             PutMs(storage, 8, Stopwatch.GetElapsedTime(CaptureStart, start).TotalMilliseconds);
             PutMs(storage, 10, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             PutMs(storage, 12, WriteMs);
@@ -138,8 +168,14 @@ internal sealed class DesktopVideo : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Failure = ex.HResult;
-            failed = true;
             Dispose();
+            if (Hevc)
+            {
+                hevcFailed = true;
+                Hevc = false;
+                return Encode(w, h, device, texture, pixels, pitch);
+            }
+            failed = true;
             return null;
         }
     }
@@ -148,14 +184,16 @@ internal sealed class DesktopVideo : IDisposable
     // before it hands this decoder another complete access unit.
     internal unsafe byte[]? Decode(byte[] packet)
     {
-        if (failed) return null;
+        bool hevc = IsHevc(packet);
+        if (hevc ? hevcFailed : failed) return null;
         try
         {
             if (packet.Length is <= Header + 4 or > Limit || !IsVideo(packet) || packet[4] > 1)
                 throw new InvalidOperationException();
-            if (packet[4] == 1) Dispose();
-            else if (stream == null) throw new InvalidOperationException();
-            stream ??= VideoHandle.Open(false, Width, Height);
+            if (packet[7] > 1) throw new InvalidOperationException();
+            if (packet[4] == 1) { Dispose(); Hevc = hevc; }
+            else if (stream == null || Hevc != hevc) throw new InvalidOperationException();
+            stream ??= VideoHandle.Open(false, Width, Height, hevc: hevc);
             storage ??= new byte[Width * Height * 4];
             fixed (byte* src = packet, dst = storage)
                 Marshal.ThrowExceptionForHR(VideoHandle.VideoDecode(stream, src + Header, packet.Length - Header,
@@ -165,7 +203,8 @@ internal sealed class DesktopVideo : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Failure = ex.HResult;
-            failed = true;
+            if (hevc) hevcFailed = true;
+            else failed = true;
             Dispose();
             return null;
         }

@@ -40,6 +40,9 @@ public partial class MainWindow
         public long InputReportAt;
         public readonly Queue<byte[]> PendingRelay = new();
         public bool RelayOffered, RelayReady;
+        public bool SettingsOffered, SettingsReady, DisableHevc;
+        public VideoSettings? Settings;
+        public int RelayLimit => SettingsReady ? RelayVideo.ExtendedLimit : RelayVideo.MaxRequests;
         public RelayVideo Relay = new();
         public int EncoderEpoch = -1, RelayProfile = RelayVideo.Initial;
         public VideoStatus? ReportedVideo;
@@ -50,7 +53,7 @@ public partial class MainWindow
         public long CongestedUntil;
         public long RetryAt = long.MaxValue;
         public readonly Queue<long> Requested = new();
-        public int Credits;
+        public readonly Queue<long> Credits = new();
         public long LastCapture, LastChange, LastRelay = Environment.TickCount64, LastLease;
         public TaskCompletionSource? Wake;
         public Task<byte[]>? Capture;
@@ -300,6 +303,12 @@ public partial class MainWindow
         current.LastRelay = Environment.TickCount64;
         if (data is [DesktopLan.Lease]) return;
         if (current.Modern && ReceiveSound(current, data)) return;
+        if (current.Viewer && current.SettingsOffered && data is [VideoSettings.Ready])
+        {
+            current.SettingsReady = true;
+            current.Window.EnableVideoSettings();
+            return;
+        }
         if (current.Viewer && current.RelayOffered && data is [RelayVideo.Ready])
         {
             current.RelayReady = true;
@@ -414,7 +423,7 @@ public partial class MainWindow
             data = frame;
         }
         if (!current.DecodingRelay) _ = DisplayRelay(current, data);
-        else if (current.Pipeline && current.PendingRelay.Count < (current.RelayReady ? RelayVideo.MaxRequests - 1 : 1))
+        else if (current.Pipeline && current.PendingRelay.Count < (current.RelayReady ? current.RelayLimit - 1 : 1))
             current.PendingRelay.Enqueue(data);
         else throw new InvalidDataException();
     }
@@ -574,7 +583,7 @@ public partial class MainWindow
             Environment.TickCount64 + (current.LanAttempt < 4 ? 3000 : 30000) : long.MaxValue;
         current.Lan?.Dispose();
         current.Lan = null;
-        current.Credits = 0;
+        current.Credits.Clear();
         current.Previous = null;
         current.Wake?.TrySetResult();
         current.Surface?.Release();
@@ -654,6 +663,20 @@ public partial class MainWindow
             current.RelayOffered = true;
             _ = SendPacket(current, DesktopInput.RelayOptions.Encode());
         }
+        else if (current.Modern && !current.SettingsOffered)
+        {
+            current.SettingsOffered = true;
+            _ = SendInputPacket(current, VideoSettings.Probe.Encode());
+        }
+        else if (current.SettingsReady && (current.Direct || current.RelayReady))
+        {
+            current.VideoRequested = true;
+            var settings = current.Window.Selection;
+            if (current.DisableVideo) settings = settings with { Codec = VideoCodec.Jpeg };
+            else if (current.DisableHevc && settings.Codec is VideoCodec.Hevc or VideoCodec.Auto)
+                settings = settings with { Codec = VideoCodec.Avc };
+            _ = SendInputPacket(current, settings.Request(current.Direct ? 0 : current.Relay.Level, current.DecodeMs).Encode());
+        }
         else if (!current.Direct && current.RelayReady)
         {
             current.VideoRequested = true;
@@ -681,11 +704,13 @@ public partial class MainWindow
             int epoch = current.RouteEpoch;
             var begin = Stopwatch.GetTimestamp();
             bool video = (direct || current.RelayReady) && current.VideoRequested && DesktopVideo.IsVideo(data);
+            bool hevc = video && DesktopVideo.IsHevc(data);
+            if (hevc && !current.SettingsReady) throw new InvalidDataException();
             byte[]? pixels = null;
             System.Windows.Media.Imaging.BitmapSource? frame = null;
             if (video)
             {
-                if (!current.DisableVideo)
+                if (!current.DisableVideo && !(hevc && current.DisableHevc))
                 {
                     current.Decode = Task.Run(() => current.Codec.Decode(data));
                     pixels = await current.Decode;
@@ -698,7 +723,11 @@ public partial class MainWindow
             current.Activity = Environment.TickCount64;
             long elapsed = current.Activity - requested;
             double decodeMs = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
-            if (video && pixels == null) current.Window.VideoDecodeFailed = current.DisableVideo = true;
+            if (video && pixels == null)
+            {
+                if (hevc) current.Window.HevcDecodeFailed = current.DisableHevc = true;
+                else current.Window.VideoDecodeFailed = current.DisableVideo = true;
+            }
             else
             {
                 current.DecodeMs = 0;
@@ -719,8 +748,10 @@ public partial class MainWindow
                 _ = SendPacket(current, [DesktopLan.Switch]);
                 ActivateLan(current);
             }
-            int depth = current.Direct ? 2 : current.RelayReady ?
-                current.Relay.Observe(elapsed, data.Length, video, current.DecodeMs) :
+            int depth = current.Direct ? 2 : current.SettingsReady && video && pixels != null ?
+                current.Relay.ObserveStream(current.Window.Selection, elapsed, DesktopVideo.ServiceTime(data), current.DecodeMs, hevc) :
+                current.RelayReady ?
+                current.Relay.Observe(elapsed, data.Length, video && !current.SettingsReady, current.DecodeMs) :
                 RelayDepth(current.Pipeline, elapsed, data.Length);
             int missing = depth - current.Requested.Count;
             var route = current.Lan;
@@ -813,6 +844,19 @@ public partial class MainWindow
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);
         }
+        if (current.Modern && input == VideoSettings.Probe)
+        {
+            current.SettingsReady = true;
+            _ = SendPacket(current, [VideoSettings.Ready]);
+        }
+        if (current.SettingsReady && (current.Direct || current.RelayReady) && (input.X & 0xff00) == VideoSettings.Marker)
+        {
+            var options = VideoSettings.Parse(input);
+            current.Settings = options;
+            current.VideoRequested = options.Codec != VideoCodec.Jpeg;
+            current.RelayProfile = input.Y >> 8;
+            current.DecodeMs = input.Y & 255;
+        }
         if (!current.Direct && current.Pipeline && !current.RelayReady && input == DesktopInput.RelayOptions)
         {
             current.RelayReady = true;
@@ -834,8 +878,9 @@ public partial class MainWindow
             current.DecodeMs = input.Y;
         }
         current.Activity = Environment.TickCount64;
-        int limit = current.Direct ? 2 : current.RelayReady ? RelayVideo.MaxRequests : current.Pipeline ? 2 : 1;
-        if (++current.Credits > limit) throw new InvalidDataException();
+        int limit = current.Direct ? 2 : current.RelayReady ? current.RelayLimit : current.Pipeline ? 2 : 1;
+        if (current.Credits.Count >= limit) throw new InvalidDataException();
+        current.Credits.Enqueue(Environment.TickCount64);
         if (!current.Processing) _ = RenderFrames(current);
     }
 
@@ -892,9 +937,8 @@ public partial class MainWindow
         try
         {
             Task previousWrite = Task.CompletedTask;
-            while (call == current && current.Credits > 0)
+            while (call == current && current.Credits.Count > 0)
             {
-                current.Credits--;
                 bool direct = current.Direct;
                 int epoch = current.RouteEpoch;
                 var codec = current.Codec;
@@ -906,6 +950,7 @@ public partial class MainWindow
                     current.EncoderEpoch = epoch;
                     if (direct) codec.Rate.Start(current.Lan!.Selected.Mbps);
                 }
+                codec.Configure(current.Settings);
                 if (!direct) codec.Rate.Relay(current.RelayProfile);
                 // Pace from the start of capture, not after each round trip.
                 // Wake immediately on input, even if the desktop had been idle.
@@ -913,6 +958,8 @@ public partial class MainWindow
                 // refreshes. Enter idle only after sustained inactivity.
                 var now = Environment.TickCount64;
                 int gap = CaptureGap(direct, current.Unchanged, now - current.LastChange);
+                if (!current.Streaming && current.Settings is { } jpeg)
+                    gap = Math.Max(gap, 1000 / jpeg.MaxFps);
                 var delay = gap - (now - current.LastCapture);
                 bool paced = current.Streaming && now - current.LastChange < 300;
                 if (paced)
@@ -974,7 +1021,6 @@ public partial class MainWindow
                     (current.WaitingForDisplay || output != current.PresentedOutput)))
                 {
                     PauseDisplay(current);
-                    current.Credits++;
                     continue;
                 }
                 if (current.PresentedOutput != output)
@@ -1010,8 +1056,11 @@ public partial class MainWindow
                 current.Unchanged = unchanged;
                 if (!unchanged) current.LastChange = Environment.TickCount64;
                 byte[] payload = unchanged ? [0] : image;
+                long arrived = current.Credits.Dequeue();
+                if (!direct && current.SettingsReady && current.Streaming && payload.Length >= DesktopVideo.Header)
+                    DesktopVideo.SetServiceTime(payload, Environment.TickCount64 - arrived);
                 previousWrite = direct ? SendLocal(current, payload) : SendRelayFrame(current, payload);
-                if (current.Credits == 0 || (!direct && !current.RelayReady)) await previousWrite;
+                if (current.Credits.Count == 0 || (!direct && !current.RelayReady)) await previousWrite;
             }
         }
         catch { if (call == current) EndDesktop(message: "無法分享桌面，已停止連線。"); }

@@ -12,7 +12,14 @@ internal static partial class Program
     {
         VideoPolicy();
         Console.WriteLine($"Worker primary resolution {DesktopOutput.Read()?.Area}");
+        foreach (var hevc in new[] { true, false }) HardwareCodec(hevc);
+    }
+
+    private static unsafe void HardwareCodec(bool hevc)
+    {
+        Console.WriteLine(hevc ? "Testing HEVC" : "Testing AVC");
         using var encoder = new DesktopVideo { Enabled = true };
+        encoder.Configure(new VideoSettings(hevc ? VideoCodec.Hevc : VideoCodec.Avc, VideoQuality.Auto, FrameTarget.Auto));
         using var decoder = new DesktopVideo();
         var input = new byte[1920 * 1080 * 4];
         for (int i = 0; i < 150; i++)
@@ -23,6 +30,7 @@ internal static partial class Program
             fixed (byte* p = input)
                 frame = encoder.Encode(1920, 1080, 0, 0, (nint)p, 7680)
                     ?? throw new InvalidOperationException($"Encode error {encoder.Failure:X8} at {i}");
+            Expect(DesktopVideo.IsHevc(frame) == hevc, $"Unexpected codec fallback {encoder.Failure:X8}");
             var output = decoder.Decode(frame) ?? throw new InvalidOperationException($"Decode error {decoder.Failure:X8} at {i}");
             Expect(Math.Abs(output[200] - input[200]) < 20 && output[^4] < 20, $"Wrong frame at {i}");
         }
@@ -144,6 +152,7 @@ internal static partial class Program
                 samples.Clear();
                 screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
                 double end = watch.Elapsed.TotalSeconds + (test == null ? 6 : 18);
+                Expect(viewer.ActualCodec == "H.264", "AVC selection did not reach the LAN encoder");
                 var audio = MeasureSound(host.Audio!, local.Audio!.Sink!, watch, end);
                 while (watch.Elapsed.TotalSeconds < end)
                 {

@@ -30,27 +30,33 @@ static HRESULT mediaType(GUID format, UINT bitrate, IMFMediaType** result) {
     CHECK(t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
     if (bitrate) {
         CHECK(t->SetUINT32(MF_MT_AVG_BITRATE, bitrate));
+    }
+    if (format == MFVideoFormat_HEVC) {
+        CHECK(t->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8));
+    } else if (bitrate) {
         CHECK(t->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main));
     }
     *result = t.Detach();
     return S_OK;
 }
 
-static HRESULT memorySample(DWORD size, IMFSample** result, const BYTE* src = nullptr) {
+static HRESULT memorySample(DWORD size, IMFSample** result, const BYTE* src = nullptr, bool hevc = false) {
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> buf;
     CHECK(MFCreateSample(&sample));
     // A trailing access unit delimiter lets the decoder release the final
     // desktop update even if the capture source stops producing frames.
-    static constexpr BYTE delimiter[] = {0, 0, 0, 1, 9, 0xf0};
-    CHECK(MFCreateMemoryBuffer(src ? size + 6 : size, &buf));
+    static constexpr BYTE avcDelimiter[] = {0, 0, 0, 1, 9, 0xf0};
+    static constexpr BYTE hevcDelimiter[] = {0, 0, 0, 1, 0x46, 1, 0x50};
+    DWORD extra = hevc ? sizeof(hevcDelimiter) : sizeof(avcDelimiter);
+    CHECK(MFCreateMemoryBuffer(src ? size + extra : size, &buf));
     if (src) {
         BYTE* addr = nullptr;
         CHECK(buf->Lock(&addr, nullptr, nullptr));
         memcpy(addr, src, size);
-        memcpy(addr + size, delimiter, sizeof(delimiter));
+        memcpy(addr + size, hevc ? hevcDelimiter : avcDelimiter, extra);
         CHECK(buf->Unlock());
-        CHECK(buf->SetCurrentLength(size + 6));
+        CHECK(buf->SetCurrentLength(size + extra));
     }
     CHECK(sample->AddBuffer(buf.Get()));
     *result = sample.Detach();
@@ -73,7 +79,7 @@ struct Notification final : Microsoft::WRL::RuntimeClass<
 };
 
 struct Stream {
-    bool started = false, encode = false;
+    bool started = false, encode = false, hevc = false;
     UINT width = 0, height = 0, rate = 0, requests = 0;
     LONGLONG time = 0;
     ComPtr<ID3D11Device> device;
@@ -124,7 +130,28 @@ struct Stream {
         return device->CreateTexture2D(&d, nullptr, dst);
     }
 
+    HRESULT findTransform(bool encoder, const GUID& format) {
+        MFT_REGISTER_TYPE_INFO raw = {MFMediaType_Video, MFVideoFormat_NV12};
+        MFT_REGISTER_TYPE_INFO compressed = {MFMediaType_Video, format};
+        IMFActivate** list = nullptr;
+        UINT count = 0;
+        // The system HEVC decoder is a synchronous DXVA transform. Require
+        // D3D11 NV12 output surfaces, just like the AVC decoder.
+        UINT flags = MFT_ENUM_FLAG_SORTANDFILTER;
+        if (encoder) flags |= MFT_ENUM_FLAG_HARDWARE;
+        else flags |= MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT;
+        CHECK(MFTEnumEx(encoder ? MFT_CATEGORY_VIDEO_ENCODER : MFT_CATEGORY_VIDEO_DECODER,
+            flags, encoder ? &raw : &compressed, encoder ? &compressed : &raw, &list, &count));
+        for (UINT i = 0; i < count; ++i) {
+            if (!mft && SUCCEEDED(list[i]->ActivateObject(IID_PPV_ARGS(&mft)))) activation = list[i];
+            list[i]->Release();
+        }
+        CoTaskMemFree(list);
+        return mft ? S_OK : MF_E_TOPO_CODEC_NOT_FOUND;
+    }
+
     HRESULT open(bool encoding, UINT w, UINT h, UINT bps, ID3D11Device* shared) {
+        const GUID& format = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
         encode = encoding;
         width = w; height = h; rate = bps;
         CHECK(MFStartup(MF_VERSION, MFSTARTUP_LITE));
@@ -163,25 +190,18 @@ struct Stream {
         else vctx->VideoProcessorSetStreamColorSpace(processor.Get(), 0, &yuv);
         if (!shared) CHECK(texture(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, &rgb));
         if (encode) {
-            MFT_REGISTER_TYPE_INFO in = {MFMediaType_Video, MFVideoFormat_NV12};
-            MFT_REGISTER_TYPE_INFO out = {MFMediaType_Video, MFVideoFormat_H264};
-            IMFActivate** list = nullptr;
-            UINT count = 0;
-            CHECK(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                &in, &out, &list, &count));
-            for (UINT i = 0; i < count; ++i) {
-                if (!mft && SUCCEEDED(list[i]->ActivateObject(IID_PPV_ARGS(&mft)))) activation = list[i];
-                list[i]->Release();
-            }
-            CoTaskMemFree(list);
-            if (!mft) return MF_E_TOPO_CODEC_NOT_FOUND;
+            CHECK(findTransform(true, format));
             notify = Microsoft::WRL::Make<Notification>();
             if (!notify || !notify->ready) return E_OUTOFMEMORY;
             CHECK(texture(W, H, DXGI_FORMAT_NV12, &nv12));
             CHECK(mft.As(&events));
         } else {
             CHECK(texture(W, H, DXGI_FORMAT_B8G8R8A8_UNORM, &readback, true));
-            CHECK(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)));
+            if (hevc) {
+                CHECK(findTransform(false, format));
+            } else {
+                CHECK(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)));
+            }
         }
         ComPtr<IMFAttributes> a;
         CHECK(mft->GetAttributes(&a));
@@ -190,8 +210,8 @@ struct Stream {
         CHECK(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager.Get())));
         mft.As(&settings);
         option(CODECAPI_AVLowLatencyMode, TRUE, true);
-        ComPtr<IMFMediaType> h264, inputType;
-        CHECK(mediaType(MFVideoFormat_H264, encode ? rate : 0, &h264));
+        ComPtr<IMFMediaType> compressed, inputType;
+        CHECK(mediaType(format, encode ? rate : 0, &compressed));
         if (encode) {
             option(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_LowDelayVBR);
             option(CODECAPI_AVEncCommonQualityVsSpeed, 10);
@@ -200,10 +220,10 @@ struct Stream {
             option(CODECAPI_AVEncMPVGOPSize, 120);
             option(CODECAPI_AVEncCommonRealTime, TRUE, true);
             CHECK(mediaType(MFVideoFormat_NV12, 0, &inputType));
-            CHECK(mft->SetOutputType(0, h264.Get(), 0));
+            CHECK(mft->SetOutputType(0, compressed.Get(), 0));
             CHECK(mft->SetInputType(0, inputType.Get(), 0));
         } else {
-            CHECK(mft->SetInputType(0, h264.Get(), 0));
+            CHECK(mft->SetInputType(0, compressed.Get(), 0));
             CHECK(decoderOutput());
         }
         CHECK(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
@@ -299,12 +319,13 @@ struct Stream {
     }
 };
 
-API int VideoBridgeVersion() { return 1; }
-API HRESULT VideoOpen(int encode, UINT width, UINT height, UINT rate, ID3D11Device* device, Stream** out) {
+API int VideoBridgeVersion() { return 2; }
+API HRESULT VideoOpenEx(int encode, int hevc, UINT width, UINT height, UINT rate, ID3D11Device* device, Stream** out) {
     if (!out || width < W || width > 7680 || height * UINT64(16) != width * UINT64(9) ||
         (!encode && width != W)) return E_INVALIDARG;
     auto state = std::unique_ptr<Stream>(new(std::nothrow) Stream());
     if (!state) return E_OUTOFMEMORY;
+    state->hevc = hevc != 0;
     CHECK(state->open(encode != 0, width, height, rate, device));
     *out = state.release();
     return S_OK;
@@ -350,7 +371,7 @@ API HRESULT VideoEncode(Stream* s, ID3D11Texture2D* source, const BYTE* pixels, 
 API HRESULT VideoDecode(Stream* s, const BYTE* src, DWORD size, BYTE* dest, UINT pitch) {
     if (!s || s->encode || !src || !size || size > 2097152 || !dest || pitch < W * 4) return E_INVALIDARG;
     ComPtr<IMFSample> input, output;
-    CHECK(memorySample(size, &input, src));
+    CHECK(memorySample(size, &input, src, s->hevc));
     CHECK(s->transform(input.Get(), &output));
     ComPtr<IMFMediaBuffer> buf;
     CHECK(output->GetBufferByIndex(0, &buf));

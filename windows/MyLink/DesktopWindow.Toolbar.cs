@@ -89,6 +89,50 @@ internal sealed partial class DesktopWindow
         PlaceHost();
     }
 
+    internal ComboBox CodecPicker { get; } = new();
+    internal ComboBox QualityPicker { get; } = new();
+    internal ComboBox FpsPicker { get; } = new();
+    private readonly StackPanel videoSettings = new() { IsEnabled = false, Width = 270 };
+    private readonly TextBlock videoHelp = new() { MaxWidth = 270, TextWrapping = TextWrapping.Wrap,
+        Foreground = Brushes.LightSteelBlue, FontSize = 12, Margin = new Thickness(0, 7, 0, 1),
+        Text = "編碼、畫質及幀率選項需要兩端都更新至 v0.2.16。" };
+    private bool PickerOpen => SourcePicker.IsDropDownOpen || CodecPicker.IsDropDownOpen ||
+        QualityPicker.IsDropDownOpen || FpsPicker.IsDropDownOpen;
+
+    internal VideoSettings Selection => new((VideoCodec)CodecPicker.SelectedIndex,
+        (VideoQuality)QualityPicker.SelectedIndex, (FrameTarget)FpsPicker.SelectedIndex);
+
+    internal void EnableVideoSettings()
+    {
+        videoSettings.IsEnabled = true;
+        UpdateHelp();
+    }
+
+    private void UpdateHelp()
+    {
+        if (!videoSettings.IsEnabled) return;
+        videoHelp.Text = Selection.Codec == VideoCodec.Jpeg ? "JPEG 相容模式，實際幀率受影像大小和網路限制。" :
+            ActiveMode != null && ActiveMode != CaptureMode.WGC ? "請選擇 WGC 以使用硬體編碼。" :
+            "設定只套用於本次連線。幀率為目標上限，網路壅塞時會自動調降。";
+    }
+
+    private void AddPicker(string title, ComboBox box, params string[] items)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+        row.Children.Add(new TextBlock { Text = title, Width = 76, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Brushes.White, FontSize = 13 });
+        box.FontSize = 13;
+        box.Padding = new Thickness(8, 5, 6, 5);
+        box.VerticalContentAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(box, title);
+        box.ItemsSource = items;
+        box.SelectedIndex = 0;
+        box.SelectionChanged += (_, _) => UpdateHelp();
+        box.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
+        row.Children.Add(box);
+        videoSettings.Children.Add(row);
+    }
+
     private void BuildViewerBar(Grid root, Grid typing)
     {
         const string cross = "M5 5 L17 17 M17 5 L5 17";
@@ -127,7 +171,14 @@ internal sealed partial class DesktopWindow
         var sources = new StackPanel { Orientation = Orientation.Horizontal };
         sources.Children.Add(SourcePicker);
         sources.Children.Add(OpenPlayer);
-        display.Click += (_, _) => Toggle(sources);
+        var panel = new StackPanel();
+        panel.Children.Add(sources);
+        AddPicker("編碼器", CodecPicker, "自動（優先 H.265）", "H.265 硬體加速", "H.264 硬體加速", "JPEG 相容模式");
+        AddPicker("畫質", QualityPicker, "自動調整", "優先流暢", "優先畫質");
+        AddPicker("目標幀率", FpsPicker, "自動（最高 60 FPS）", "30 FPS", "45 FPS", "60 FPS");
+        panel.Children.Add(videoSettings);
+        panel.Children.Add(videoHelp);
+        display.Click += (_, _) => Toggle(panel);
         row.Children.Add(display);
         var keyboard = IconButton("鍵盤與滑鼠", "M1 5 H21 V17 H1 Z M5 9 h.3 M9 9 h.3 M13 9 h.3 M17 9 h.3 M7 13 H15");
         var input = new StackPanel { Orientation = Orientation.Horizontal };
@@ -181,7 +232,7 @@ internal sealed partial class DesktopWindow
         tools.IsVisibleChanged += (_, _) => tab.ToolTip = ToolsVisible ? "收合工具列" : "顯示工具列";
         hide.Tick += (_, _) =>
         {
-            if (!toolbar.IsMouseOver && !SourcePicker.IsDropDownOpen && !pinned && !grip.IsDragging)
+            if (!toolbar.IsMouseOver && !PickerOpen && !pinned && !grip.IsDragging)
                 HideTools();
         };
         Closed += (_, _) => hide.Stop();

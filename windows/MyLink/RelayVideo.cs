@@ -8,7 +8,7 @@ internal sealed class RelayVideo
 {
     internal const byte Ready = 0xF5, More = 0xF6, Last = 0xF7;
     internal const ushort Feedback = 0x4D57;
-    internal const int MaxRequests = 8, Chunk = 255 * 1024;
+    internal const int MaxRequests = 8, ExtendedLimit = 16, Levels = 6, Chunk = 255 * 1024;
     internal static readonly (int Fps, int Mbps)[] Profiles = [(60, 8), (45, 6), (30, 4), (30, 2), (20, 1)];
     internal const int Initial = 2;
     internal int Level { get; private set; } = Initial;
@@ -63,8 +63,58 @@ internal sealed class RelayVideo
         return depth = Math.Min(depth + 1, target);
     }
 
+    private VideoSettings? selection;
+    private int settling;
+
+    // With protocol 0.2.16, the host reports time spent waiting for a
+    // credit to be served. Subtract it before estimating transport delay.
+    // A long, steady network round trip needs more in-flight requests, not
+    // a lower bitrate. A growing delay indicates queuing on the network.
+    internal int ObserveStream(VideoSettings settings, long elapsed, int serviceMs, int decodeMs, bool hevc)
+    {
+        if (selection != settings)
+        {
+            selection = settings;
+            Level = pressure = good = 0;
+            settling = 12;
+            baseline = long.MaxValue;
+        }
+        lastMotion = Environment.TickCount64;
+        int fps = settings.RelayTarget(Level, hevc).Fps;
+        long transit = Math.Clamp(elapsed - serviceMs, 1, 2000);
+        baseline = Math.Min(transit, baseline);
+        double interval = 1000d / fps;
+        bool slow = transit > baseline + Math.Max(55, interval * 2.5) || decodeMs > interval + 2;
+        if (settling > 0) --settling;
+        else if (slow)
+        {
+            good = 0;
+            if (++pressure >= 4)
+            {
+                Level = Math.Min(Level + 1, Levels - 1);
+                pressure = 0;
+                settling = depth + 3;
+                depth = Math.Max(2, depth - 2);
+                return depth;
+            }
+        }
+        else
+        {
+            pressure = Math.Max(pressure - 1, 0);
+            if (Level > 0 && ++good >= 3 * fps)
+            {
+                --Level;
+                good = 0;
+                settling = depth;
+            }
+        }
+        int target = Math.Clamp((int)Math.Ceiling(baseline / interval) + 2, 2, ExtendedLimit);
+        if (slow && depth > 2) return depth;
+        return depth = Math.Min(depth + 2, target);
+    }
+
     // The existing Worker accepts 256 KiB including the authenticated envelope.
-    // Only oversized H.264 access units need multiple independently sealed
+    // Only oversized video access units need multiple independently sealed
     // messages. Audio/control packets may arrive between the fragments.
     internal static IEnumerable<byte[]> Split(byte[] frame)
     {

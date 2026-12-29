@@ -86,8 +86,10 @@ internal sealed class GraphicsCapture : IDisposable
         bool updated = Update(area, true, encoder, player, out var result);
         if (result != null) return result;
         if (!updated && player?.Pending != true) return [];
-        return WithPixels(area, bitmap => player == null ? WindowsSurface.Encode(bitmap, direct, highBandwidth: highBandwidth) :
-            player.Encode(bitmap, area, direct, updated, highBandwidth));
+        var preference = video?.Rate.Settings?.Quality ?? VideoQuality.Auto;
+        return WithPixels(area, bitmap => player == null ?
+            WindowsSurface.Encode(bitmap, direct, highBandwidth: highBandwidth, preference: preference) :
+            player.Encode(bitmap, area, direct, updated, highBandwidth, preference));
     }
 
     internal byte[] WithPixels(Rectangle area, Func<Bitmap, byte[]> encode) =>

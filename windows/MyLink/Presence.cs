@@ -159,7 +159,7 @@ internal sealed partial class PersonalService
 
     internal async Task DesktopSend(Profile profile, byte[] data, bool binary)
     {
-        if (!profile.DesktopLogin || !connections.TryGetValue(profile, out var connection))
+        if (!SupportsDesktop || !connections.TryGetValue(profile, out var connection))
             throw new WebSocketException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         await connection.Send(data, binary, timeout.Token);
@@ -194,9 +194,14 @@ internal sealed partial class PersonalService
                 var state = await Me(profile, ct); // Re-check both instance and revocation before each reconnect.
                 using var socket = new ClientWebSocket();
                 socket.Options.SetRequestHeader("Origin", Address);
-                bool share = desktop != null && profile.DesktopLogin && SupportsDesktop;
-                if (share) socket.Options.SetRequestHeader("X-MyLink-Desktop", profile.Instance.ToString("D"));
-                socket.Options.SetRequestHeader("Cookie", SessionCookie(profile));
+                bool share = desktop != null && SupportsDesktop && Profile.Token(profile.Browser);
+                var cookies = SessionCookie(profile);
+                if (share)
+                {
+                    socket.Options.SetRequestHeader("X-MyLink-Device", profile.Instance.ToString("D"));
+                    cookies += "; " + Prefix + "browser=" + profile.Browser;
+                }
+                socket.Options.SetRequestHeader("Cookie", cookies);
                 var uri = new UriBuilder(origin) { Scheme = origin.Scheme == "https" ? "wss" : "ws", Path = "/api/live" };
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {

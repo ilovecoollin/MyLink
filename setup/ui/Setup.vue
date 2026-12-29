@@ -248,7 +248,7 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "確認更新至 v0.2.0"
+                  ? "確認更新至 v0.2.1"
                   : "確認並保存啟用碼"
                 : failed
                   ? "尚未確認服務狀態"
@@ -301,14 +301,14 @@ onMounted(() => act("state"))
             </template>
           </div>
           <template v-if="step === 3">
-            <p class="notice">Windows 版用同一信箱驗證後，電腦可互相控制。遠端連線會使用此帳號的 Worker 流量與請求額度。</p>
+            <p class="notice">新版 Windows 程式使用已登入的裝置連線，由被控端決定是否開放遠端操作。遠端連線會使用此帳號的 Worker 流量與請求額度。</p>
             <p v-if="data.plan.createDomain" class="notice">
               將為此 Cloudflare 帳號建立 {{ data.plan.subdomain }}.workers.dev 子網域。
             </p>
             <label class="consent"
               ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
                 data.plan.update
-                  ? "我已核對原服務，同意以 v0.2.0 更新此網站和 Worker。"
+                  ? "我已核對原服務，同意以 v0.2.1 更新此網站和 Worker。"
                   : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
               }}</label
             >
@@ -351,5 +351,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · v0.2.0 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · v0.2.1 <span>雲端部署精靈</span></footer>
 </template>

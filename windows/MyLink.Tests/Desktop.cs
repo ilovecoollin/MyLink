@@ -61,6 +61,12 @@ internal static partial class Program
         var original = await service.Me(admin);
         var (paired, _) = await service.SignIn(new Profile(service.Address, instance), Entry.Join, "Code only", "desktop",
             (await service.Pair(admin)).Code);
+        // Simulate two old sessions that did not yet carry desktop permission.
+        var (previous, member) = await service.SignIn(new Profile(service.Address, instance), Entry.Join,
+            "測試電腦 B", "desktop", (await service.Pair(admin)).Code);
+        var existing = new[] { original.Current, member.Current };
+        Expect(!member.Devices.Any(d => existing.Contains(d.Id) && d.DesktopEnrolled), "Not legacy sessions");
+        (await http.PostAsJsonAsync("fixture?upgrade", existing)).EnsureSuccessStatusCode();
         var stores = new List<ProfileStore>();
         var windows = new List<MainWindow>();
         MainWindow Open(FakeSurface fake)
@@ -132,24 +138,19 @@ internal static partial class Program
             var b = Open(right);
             await a.ResumeProfile(admin);
             await Until(() => a.Status.Text == "即時同步", "No original owner");
-            await Click(a, a.VerifyDesktopButton);
-            Expect(a.DeviceBox.Text == "新辦公室", "Owner not preserved");
-            await Verify(a);
+            Expect(a.AllowDesktop.IsChecked == true && !a.DesktopTip.Text.Contains("Email"), "Unexpected second authorization");
             Expect(a.PairButton.IsVisible && a.Rows.Items.Cast<MainWindow.DeviceCard>().First().Device.Id == original.Current,
                 "Lost owner or duplicate device");
-            await b.Start();
-            b.AddressBox.Text = service.Address;
-            await Click(b, b.InspectButton);
-            b.Confirm.IsChecked = true;
-            b.DeviceBox.Text = "測試電腦 B";
-            await Verify(b);
-            await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.Desktop) == 2, "Missing verified clients");
+            await b.ResumeProfile(previous);
+            await Until(() => b.Status.Text == "即時同步", "Original peer did not resume");
+            Expect(b.AllowDesktop.IsChecked == true, "Original peer required opt-in");
+            await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.DeviceControl) == 2, "Missing verified clients");
             var third = new FakeSurface();
             var c = Open(third);
-            await c.ResumeProfile(paired with { DesktopLogin = true });
+            await c.ResumeProfile(paired);
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d => d.Title == "Code only" && d.Device.Online),
                 "No backup client");
-            Expect(!a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Title == "Code only").Device.Desktop,
+            Expect(!a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Title == "Code only").Device.DeviceControl,
                 "Client flag granted desktop access without email");
             DoubleClick(c, "新辦公室");
             await Until(() => c.RemoteWindow == null, "Unverified connection accepted");
@@ -160,6 +161,7 @@ internal static partial class Program
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Stop did not disconnect both");
             Expect(right.Releases == 1, "Inputs not released");
             await Connect(b, a, "新辦公室", left);
+            Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");
             left.Available = false;
             await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
@@ -170,13 +172,12 @@ internal static partial class Program
             Expect(b.RemoteWindow == null && right.Releases == 1, "Unexpected share while paused");
             // Once the third computer verifies the mailbox, the two non-owner
             // computers can take turns in either direction without the owner.
-            await c.ResumeProfile(paired);
-            await Until(() => c.Status.Text == "即時同步", "No original paired client");
-            await Click(c, c.VerifyDesktopButton);
+            await c.ResumeProfile(paired with { Session = null });
+            c.DeviceBox.Text = "Code only";
             await Verify(c);
             b.AllowDesktop.IsChecked = true;
             Expect(!b.PairButton.IsVisible && !c.PairButton.IsVisible, "Unexpected change in device roles");
-            await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.Desktop) == 3,
+            await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.DeviceControl) == 3,
                 "Missing third verified device");
             await Connect(c, b, "測試電腦 B", right);
             DoubleClick(a, "Code only");
@@ -185,11 +186,11 @@ internal static partial class Program
             await Click(c, c.RemoteWindow!.Disconnect);
             await Until(() => b.RemoteWindow == null && c.RemoteWindow == null, "Viewer stop did not end session");
             await Connect(b, c, "Code only", third);
-            b.Close();
-            windows.Remove(b);
+            await service.Logout(previous);
             await Until(() => c.RemoteWindow == null, "Remote client exit did not stop sharing");
             Expect(third.Releases == 1, "Held keys not released after disconnect");
-            Console.WriteLine("PASS two-way desktop, WPF double-click, JPEG, keyboard, wheel, stop, lock, pause, disconnect, backup denial, owner preservation, non-owner pair both ways, busy rejection");
+            Expect(!(await service.Me(admin)).Devices.Single(d => d.Id == member.Current).DesktopEnrolled, "Logout retained grant");
+            Console.WriteLine("PASS two-way desktop, old sessions without re-login or mail, logout revoked, WPF double-click, JPEG, keyboard, wheel, stop, lock, pause, disconnect, backup denial, owner preservation, non-owner pair both ways, busy rejection");
         }
         finally
         {

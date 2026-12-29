@@ -6,6 +6,8 @@ export interface Device {
   lastSeen: number
   online: boolean
   desktop?: boolean
+  deviceControl?: boolean
+  desktopEnrolled?: boolean
   kbps?: number
   owner: boolean
 }

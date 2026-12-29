@@ -77,6 +77,16 @@ export function deployArgs(plan, dry) {
         "--var",
         `ACTIVATION_HASH:${createHash("sha256").update(plan.activation).digest("hex")}`,
       ]
+  // Optional, explicitly attested legacy devices, supplied only by the deployer.
+  // The browser wizard never receives or constructs this value.
+  if (plan.update && plan.approvedDevices) {
+    const ids = plan.approvedDevices
+    if (!Array.isArray(ids) || !ids.length || ids.length > 64 ||
+        !ids.every(id => typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)))
+      throw new SetupError("舊版裝置清單格式錯誤。")
+    const approval = [plan.instance, Date.now(), ...ids].join(",")
+    vars.push("--define", "MYLINK_APPROVED_DEVICES:" + JSON.stringify(approval))
+  }
   if (plan.emailHash)
     vars.push(
       "--var",
@@ -340,6 +350,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
           config.liveRename === true &&
           config.nameEvents === true &&
           config.desktop === 1 &&
+          config.deviceControl === 1 &&
           (!plan.update || config.registration === false)
         ) {
           const page = await request(plan.url + "/", { redirect: "error", signal: AbortSignal.timeout(5500) })

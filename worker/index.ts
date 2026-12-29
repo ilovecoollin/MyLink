@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers"
-import { DesktopRelay, type DesktopLink } from "./desktop"
+import { DesktopRelay, upgradeDesktopSessions, type DesktopLink } from "./desktop"
 import type { Session, Device } from "../shared/model"
 import { Invitations, InviteError } from "./invites"
 import { MailError, MailLogin, mailEnabled, type MailEnv } from "./mail"
+
+// Optional, deployment-time only. No names or login credentials are embedded.
+declare const MYLINK_APPROVED_DEVICES: string | undefined
 
 interface Env extends MailEnv {
   REGISTRY: DurableObjectNamespace<Registry>
@@ -162,6 +165,11 @@ export class Registry extends DurableObject<Env> {
         space TEXT PRIMARY KEY REFERENCES spaces(id), revision INTEGER NOT NULL
       );
     `)
+    if (typeof MYLINK_APPROVED_DEVICES === "string" && mailEnabled(env)) {
+      this.ctx.storage.transactionSync(() => upgradeDesktopSessions(
+        this.sql, env.PERSONAL_INSTANCE!, env.LOGIN_EMAIL_HASH!, MYLINK_APPROVED_DEVICES,
+      ))
+    }
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))
   }
 
@@ -180,6 +188,7 @@ export class Registry extends DurableObject<Env> {
           liveRename: true,
           nameEvents: true,
           desktop: 1,
+          deviceControl: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -227,7 +236,14 @@ export class Registry extends DurableObject<Env> {
         return json(await this.invites.act(operation, body, auth))
       }
 
-      const hash = await digest(cookie(request, "session"))
+      // Bind the Windows connection to the existing device as well as its live login.
+      // Resolve both credentials before the SQL check so logout cannot race the upgrade.
+      const device = action === "live" && !!this.env.PERSONAL_INSTANCE &&
+        request.headers.get("X-MyLink-Device") === this.env.PERSONAL_INSTANCE
+      const browser = device ? cookie(request, "browser") : ""
+      const [hash, browserHash] = await Promise.all([
+        digest(cookie(request, "session")), browser ? digest(browser) : undefined,
+      ])
       const me = this.sql
         .exec<User>(
           "SELECT id,space,owner,expires FROM devices WHERE session=? AND expires>?",
@@ -248,9 +264,13 @@ export class Registry extends DurableObject<Env> {
           return json(this.snapshot(me))
         case "name-events":
           return await this.nameEvents(me, hash, body, request.signal)
-        case "live":
-          return this.open(me, hash, !!this.env.PERSONAL_INSTANCE &&
+        case "live": {
+          if (device && (!browserHash || !this.sql.exec(
+            "SELECT 1 FROM devices WHERE id=? AND browser=? AND session=?", me.id, browserHash, hash,
+          ).toArray().length)) return fail("裝置與登入資料不符。", 403)
+          return this.open(me, hash, device, !device && !!this.env.PERSONAL_INSTANCE &&
             request.headers.get("X-MyLink-Desktop") === this.env.PERSONAL_INSTANCE)
+        }
         case "logout": {
           this.sql.exec("UPDATE devices SET session=NULL, expires=0,lastSeen=? WHERE id=?", Date.now(), me.id)
           this.sql.exec("DELETE FROM desktop_sessions WHERE device=?", me.id)
@@ -404,8 +424,9 @@ export class Registry extends DurableObject<Env> {
         expires,
       )
       this.sql.exec("DELETE FROM desktop_sessions WHERE device=?", id)
-      if (email?.desktop && email.account === this.env.LOGIN_EMAIL_HASH)
-        this.sql.exec("INSERT INTO desktop_sessions VALUES(?,?,?)", id, sessionHash, email.account)
+      const firstDevice = action === "create" && body.desktop === true
+      if (mailEnabled(this.env) && (firstDevice || (email?.desktop && email.account === this.env.LOGIN_EMAIL_HASH)))
+        this.sql.exec("INSERT INTO desktop_sessions VALUES(?,?,?)", id, sessionHash, this.env.LOGIN_EMAIL_HASH!)
       return { id, space, owner, expires }
     })
     this.disconnect(me.id)
@@ -502,8 +523,12 @@ export class Registry extends DurableObject<Env> {
       }),
     )
     const rows = this.sql
-      .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number }>(
-        "SELECT id,name,kind,owner,lastSeen FROM devices WHERE space=? ORDER BY rowid",
+      .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number; enrolled: number }>(
+        `SELECT d.id,d.name,d.kind,d.owner,d.lastSeen,EXISTS(
+           SELECT 1 FROM desktop_sessions g WHERE g.device=d.id AND g.session=d.session
+           AND g.account=? AND d.expires>?
+         ) AS enrolled FROM devices d WHERE d.space=? ORDER BY d.rowid`,
+        this.env.LOGIN_EMAIL_HASH ?? "", Date.now(),
         me.space,
       )
       .toArray()
@@ -511,14 +536,16 @@ export class Registry extends DurableObject<Env> {
       workspace: space.name,
       current: me.id,
       owner: Boolean(me.owner),
-      devices: rows.map((row) => {
+      devices: rows.map(({enrolled, ...row}) => {
         const link = online.get(row.id)
         return {
           ...row,
           nameRevision: space.revision,
           owner: Boolean(row.owner),
           online: !!link,
+          desktopEnrolled: !!enrolled,
           desktop: !!link?.desktop,
+          deviceControl: !!link?.deviceControl,
           kbps: link?.measured && Date.now() - link.measured < 420_000 ? link.kbps : undefined,
         }
       }),
@@ -538,14 +565,17 @@ export class Registry extends DurableObject<Env> {
       }
     }
   }
-  private open(me: User, sessionHash: string, desktop: boolean) {
+  private open(me: User, sessionHash: string, deviceControl: boolean, desktop: boolean) {
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server, ["s:" + me.space, "d:" + me.id])
-    const account = desktop && mailEnabled(this.env) && this.sql.exec(
+    const account = (desktop || deviceControl) && mailEnabled(this.env) && this.sql.exec(
       "SELECT 1 FROM desktop_sessions WHERE device=? AND session=? AND account=?",
       me.id, sessionHash, this.env.LOGIN_EMAIL_HASH!,
     ).toArray().length ? this.env.LOGIN_EMAIL_HASH : undefined
-    server.serializeAttachment({ ...me, connected: Date.now(), sessionHash, desktop: !!account, account })
+    server.serializeAttachment({
+      ...me, connected: Date.now(), sessionHash, account,
+      deviceControl: deviceControl && !!account, desktop: desktop && !!account,
+    })
     if (this.ctx.getWebSockets().length === 1)
       this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 60_000))
     this.publish(me.space)

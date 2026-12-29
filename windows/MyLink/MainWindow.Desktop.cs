@@ -31,17 +31,14 @@ public partial class MainWindow
     internal Func<IDesktopSurface> CreateSurface { get; init; } = () => new WindowsSurface();
     internal event Action<DesktopWindow>? OpeningDesktop;
 
-    private void VerifyDesktop(object sender, RoutedEventArgs e)
+    private void ConfigureDesktop()
     {
-        if (busy || target == null || directory == null || !service.SupportsDesktop) return;
-        var profile = target;
-        var device = directory.Devices.Single(d => d.Id == directory.Current);
-        Stop(); // Keep the browser cookie identifying this device, including the original owner.
-        target = profile;
-        Auth(false, true);
-        DeviceBox.Text = device.Name;
-        Laptop.IsChecked = device.Kind == "laptop";
-        EmailBox.Focus();
+        bool enrolled = directory!.Devices.Single(d => d.Id == directory.Current).DesktopEnrolled;
+        AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && enrolled);
+        AllowDesktop.IsChecked = enrolled && !target!.PauseDesktop;
+        DesktopTip.Text = !service.SupportsDesktop ? "使用遠端桌面前，請先更新個人雲端服務。" :
+            enrolled ? "雙擊另一台電腦的圖示，即可開啟遠端桌面。" :
+            "本機目前只同步裝置清單，尚無遠端控制權限。";
     }
 
     private void ToggleDesktop(object sender, RoutedEventArgs e)
@@ -54,20 +51,21 @@ public partial class MainWindow
             var profile = target with { PauseDesktop = pause };
             store.Save(profile);
             saved = profile;
-            Notice(pause ? "已停止接受遠端控制。你仍可控制其他已授權的電腦。" : "同信箱的已驗證電腦可以操作本機。");
+            Notice(pause ? "已停止接受遠端控制。你仍可控制其他已授權的電腦。" : "已授權的電腦可以操作本機。");
         }
         catch { Notice("無法儲存設定。此變更只在本次執行有效。", true); }
     }
 
-    private bool CanUseDesktop => target is { DesktopLogin: true } && service.SupportsDesktop && synced &&
-        directory != null && DevicesPage.Visibility == Visibility.Visible;
+    private bool CanUseDesktop => target != null && service.SupportsDesktop && synced &&
+        directory != null && DevicesPage.Visibility == Visibility.Visible &&
+        directory.Devices.Any(d => d.Id == directory.Current && d.DeviceControl);
 
     private void RequestDesktop(Device peer)
     {
         if (call != null) { call.Window.Activate(); return; }
-        if (!service.SupportsDesktop) { Notice("請先用新版部署精靈更新原服務，再於兩台電腦用相同 Email 登入。", true); return; }
-        if (!CanUseDesktop) { Notice("請先按「用 Email 啟用遠端桌面」並在信箱確認登入。", true); return; }
-        if (!peer.Desktop) { Notice("請在對方電腦開啟新版 MyLink，使用同一個 Email 驗證登入。", true); return; }
+        if (!service.SupportsDesktop) { Notice("請先用新版部署精靈更新原服務。", true); return; }
+        if (!CanUseDesktop) { Notice("本機目前沒有遠端控制權限，請確認登入狀態。", true); return; }
+        if (!peer.DeviceControl) { Notice("請確認對方電腦已更新至 v0.2.1 以上並開啟 MyLink。", true); return; }
         try
         {
             Notice();
@@ -170,7 +168,7 @@ public partial class MainWindow
             if (msg == null || msg.Id == Guid.Empty) return;
             if (msg.Type == "offer")
             {
-                var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.Desktop && d.Online);
+                var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.DeviceControl && d.Online);
                 if (call != null || busy || !CanUseDesktop || AllowDesktop.IsChecked != true ||
                     peer == null || peer.Id == directory!.Current || msg.Key == null)
                 {

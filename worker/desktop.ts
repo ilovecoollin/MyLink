@@ -7,6 +7,7 @@ export type DesktopLink = {
   space: string
   expires: number
   sessionHash?: string
+  deviceControl?: boolean
   desktop?: boolean
   account?: string
   lastRequest?: number
@@ -26,11 +27,22 @@ export class DesktopRelay {
     return this.ctx.getWebSockets("d:" + id).filter((w) => w.readyState === WebSocket.OPEN)
   }
 
+  private eligible(link: DesktopLink) {
+    return !!link.sessionHash && !!this.account && link.account === this.account &&
+      (link.deviceControl || link.desktop)
+  }
+
+  private compatible(a: DesktopLink, b: DesktopLink) {
+    // Keep the older email-only clients isolated from device-based offers.
+    return a.space === b.space && !!a.deviceControl === !!b.deviceControl &&
+      this.eligible(a) && this.eligible(b)
+  }
+
   private other(link: DesktopLink) {
     const route = link.route!
     return this.sockets(route.peer).find((ws) => {
       const peer = state(ws)
-      return !!this.account && peer.account === this.account && peer.space === link.space && peer.route?.id === route.id &&
+      return this.compatible(link, peer) && peer.route?.id === route.id &&
         peer.route.peer === link.id && peer.route.viewer !== route.viewer
     })
   }
@@ -61,7 +73,7 @@ export class DesktopRelay {
     const now = Date.now()
     this.expire(ws, now)
     const me = state(ws)
-    if (!this.account || me.account !== this.account || !me.desktop || !me.sessionHash || me.expires <= now || ws.readyState !== WebSocket.OPEN)
+    if (!this.eligible(me) || me.expires <= now || ws.readyState !== WebSocket.OPEN)
       return ws.close(4001, "desktop unavailable")
 
     if (typeof raw !== "string") {
@@ -97,7 +109,7 @@ export class DesktopRelay {
       for (const s of [...source, ...targets]) this.expire(s, now)
       const target = targets.find((s) => {
         const p = state(s)
-        return p.account === me.account && p.desktop && p.space === me.space && p.expires > now
+        return this.compatible(me, p) && p.expires > now
       })
       if (!target || [...source, ...targets].some((s) => !!state(s).route))
         return send(ws, "unavailable", id)
@@ -122,5 +134,25 @@ export class DesktopRelay {
     target.serializeAttachment(viewer)
     send(target, "ready", id, { peer: me.id, key: msg.key })
     send(ws, "ready", id, { peer: viewer.id })
+  }
+}
+
+// An existing deployment may have sessions from before sign-in provenance was
+// recorded. The deployer can attest a list of already verified device IDs.
+// Only the sessions that predate that attestation are eligible. No HTTP route
+// accepts an attestation, and the authorization cannot survive session rotation.
+export function upgradeDesktopSessions(
+  sql: SqlStorage, instance: string, account: string, approval: string, now = Date.now(),
+) {
+  const [service, stamp, ...devices] = approval.split(",")
+  const cutoff = Number(stamp)
+  if (service !== instance || !Number.isSafeInteger(cutoff) || now < cutoff || now - cutoff > 600_000 ||
+      !devices.length || devices.length > 64 || devices.some(id => !uuid.test(id))) return
+  for (const id of devices) {
+    sql.exec(
+      `INSERT OR IGNORE INTO desktop_sessions(device,session,account)
+       SELECT id,session,? FROM devices WHERE id=? AND session IS NOT NULL AND expires>? AND expires<=?`,
+      account, id, now, cutoff + 7 * 86_400_000,
+    )
   }
 }

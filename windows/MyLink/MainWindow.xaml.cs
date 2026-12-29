@@ -262,8 +262,9 @@ public partial class MainWindow : Window
         (SecretLabel.Text, Hint.Text, EnterButton.Content) = Mode switch
         {
             Entry.Email => ("Cloudflare 登入 Email", service.SupportsDesktop ?
-                "核准登入後，同一信箱驗證的電腦可互相查看桌面、操作鍵盤和滑鼠，連線時不再詢問。請只在自己的電腦上登入。" : "請輸入部署服務時使用的信箱。點開信中連結核准後，這台電腦就會自動加入。", "寄送登入連結"),
-            Entry.Create => ("一次性啟用碼", "貼上部署精靈產生的 mlp_ 啟用碼。", "建立帳號並啟用"),
+                "這次登入會啟用雙向遠端桌面。請只在自己的電腦上登入，之後雙擊圖示即可連線。" : "請輸入部署服務時使用的信箱。點開信中連結核准後，這台電腦就會自動加入。", "寄送登入連結"),
+            Entry.Create => ("一次性啟用碼", service.SupportsDesktop ?
+                "貼上部署精靈產生的啟用碼。此電腦將可與同一信箱登入的電腦互相操作桌面，請只在自己的電腦上啟用。" : "貼上部署精靈產生的 mlp_ 啟用碼。", "建立帳號並啟用"),
             Entry.Login => ("管理者登入金鑰", "貼上首次建立帳號時保存的 ml1_ 金鑰。", "登入並註冊本機"),
             _ => ("五分鐘配對碼", emailEnabled ? "請在管理者裝置按「備用配對碼」取得 16 碼。" : "請在管理者裝置按「新增裝置」取得 16 碼。", "配對這台電腦")
         };
@@ -337,13 +338,7 @@ public partial class MainWindow : Window
         Section.Text = state.Owner ? "管理者" : "已配對裝置";
         SideTitle.Text = state.Workspace;
         SideNote.Text = target!.Address;
-        EmailTip.Visibility = VisibleIf(emailEnabled);
-        VerifyDesktopButton.Visibility = VisibleIf(service.SupportsDesktop && !target.DesktopLogin);
-        AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && target.DesktopLogin);
-        AllowDesktop.IsChecked = !target.PauseDesktop;
-        EmailTip.Text = !service.SupportsDesktop ? "要使用遠端桌面，請先透過部署精靈更新現有服務。" :
-            target.DesktopLogin ? "雙擊已用同一信箱登入的電腦圖示，即可遠端控制。" :
-            "用同一信箱驗證後，兩台電腦就能互相控制。將保留本機的名稱和身分。";
+        ConfigureDesktop();
         PairButton.Content = emailEnabled ? "備用配對碼" : "＋  新增裝置";
         PairButton.Visibility = VisibleIf(state.Owner);
         Connection("連線中");
@@ -427,7 +422,7 @@ public partial class MainWindow : Window
 
     private void Expired(string message)
     {
-        var profile = target! with { Session = null, DesktopLogin = false };
+        var profile = target! with { Session = null };
         Stop();
         target = profile;
         Auth(false, true);

@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false, bool NameEvents = false, int Desktop = 0);
-internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null, long NameRevision = 0, bool Desktop = false);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false, bool NameEvents = false, int DeviceControl = 0);
+internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null, long NameRevision = 0, bool DeviceControl = false, bool DesktopEnrolled = false);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
 internal enum Entry { Join, Login, Create, Email }
@@ -93,7 +93,7 @@ internal sealed partial class PersonalService(Uri origin)
             throw new ClientError("不相容的服務。請使用 MyLink Personal 的部署網址。");
         if (expected != null && expected.Instance != info.Instance)
             throw new ClientError("這個網址的服務已更換，未傳送登入資料。請向部署者確認後重新設定。");
-        SupportsDesktop = info.Desktop == 1 && info.EmailLogin;
+        SupportsDesktop = info.DeviceControl == 1;
         supportsSpeed = info.Quality == 1;
         supportsLiveRename = info.LiveRename;
         supportsNameEvents = info.NameEvents;
@@ -128,7 +128,7 @@ internal sealed partial class PersonalService(Uri origin)
         object body = mode switch
         {
             Entry.Create when Regex.IsMatch(secret, @"\Amlp_[A-Za-z0-9_-]{43}\z") =>
-                new { name, kind, invite = secret, workspace = Label(workspace) },
+                new { name, kind, invite = secret, workspace = Label(workspace), desktop = SupportsDesktop },
             Entry.Login when Regex.IsMatch(secret, @"\Aml1_[A-Za-z0-9_-]{43}\z") =>
                 new { name, kind, key = secret },
             Entry.Join when Regex.IsMatch(code, @"\A[A-HJ-NP-Z2-9]{16}\z") => new { name, kind, code },
@@ -182,8 +182,7 @@ internal sealed partial class PersonalService(Uri origin)
         Validate(state);
         if (mode == Entry.Create && !Regex.IsMatch(state.LoginKey ?? "", @"\Aml1_[A-Za-z0-9_-]{43}\z"))
             throw new ClientError("啟用後未收到有效的管理者金鑰，請檢查服務。");
-        return (target with { Browser = Extract(response, "browser"), Session = Extract(response, "session"),
-            DesktopLogin = mode == Entry.Email && SupportsDesktop, PauseDesktop = false },
+        return (target with { Browser = Extract(response, "browser"), Session = Extract(response, "session") },
             state with { LoginKey = mode == Entry.Create ? state.LoginKey : null });
     }
 

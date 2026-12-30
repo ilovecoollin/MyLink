@@ -394,10 +394,13 @@ internal static partial class Program
         public volatile Func<DesktopVideo, byte[]>? Stream;
         public bool Release() { Releases++; return true; }
         public bool BlockInput;
+        public Func<DesktopInput, bool>? DashboardButton;
         public long LastMove, LastKey;
         public bool Apply(DesktopInput input)
         {
             if (BlockInput) return false;
+            if (DashboardButton != null && input.Action is DesktopAction.Down or DesktopAction.Up)
+                return DashboardButton(input);
             if (input.Action == DesktopAction.Move) LastMove = System.Diagnostics.Stopwatch.GetTimestamp();
             if (input.Action == DesktopAction.KeyDown) LastKey = System.Diagnostics.Stopwatch.GetTimestamp();
             Inputs.Add(input);
@@ -773,6 +776,44 @@ internal static partial class Program
             Console.WriteLine($"PASS direct chords, reserved Delete, compact menus, pin and collapse, direct={viewer.Direct}");
         }
 
+        async Task VerifyHostDashboard(MainWindow host, MainWindow controller, FakeSurface surface)
+        {
+            var viewer = controller.RemoteWindow!;
+            var hostBar = host.RemoteWindow!;
+            var direct = viewer.Direct;
+            async Task StillSharing(string action)
+            {
+                long before = viewer.FramesPresented;
+                await Until(() => controller.RemoteWindow != viewer || viewer.FramesPresented >= before + 4,
+                    $"Frames stopped during {action}");
+                Expect(host.RemoteWindow == hostBar && hostBar.IsVisible && hostBar.Topmost &&
+                    hostBar.WindowState != WindowState.Minimized && controller.RemoteWindow == viewer && viewer.Direct == direct,
+                    $"Host dashboard {action} interrupted sharing. Host {host.Message.Text}, viewer {controller.Message.Text}");
+                await VerifyButtons(viewer, surface);
+            }
+
+            await Click(host, FindVisual<Button>(host.Rows, b => Equals(b.Content, "重新命名"))!);
+            Expect(host.RenameForm.IsVisible, "Rename did not open");
+            await StillSharing("open rename");
+            await Click(host, FindVisual<Button>(host.RenameForm, b => Equals(b.Content, "取消"))!);
+            await StillSharing("cancel rename");
+            foreach (var action in new[] { host.CollabButton, host.ChangeButton })
+            {
+                await Click(host, action);
+                Expect(host.LeaveDesktopPanel.IsVisible && host.DevicesPage.IsVisible, "Unconfirmed navigation");
+                await Click(host, host.StayButton);
+                Expect(!host.LeaveDesktopPanel.IsVisible, "Navigation still pending");
+                await StillSharing(action.Name);
+            }
+            await ClickHostMinimize(host, viewer, surface);
+            await Task.Delay(1100);
+            await StillSharing("minimize");
+            host.RestoreWindow();
+            await Until(() => !host.InTray && host.IsVisible, "Host did not restore from tray");
+            await StillSharing("restore");
+            Console.WriteLine($"PASS host dashboard actions, minimize and restore, direct={direct}");
+        }
+
         async Task VerifyButtons(DesktopWindow viewer, FakeSurface fake)
         {
             var screen = FindVisual<Image>(viewer, i => i.Source != null)!;
@@ -848,6 +889,7 @@ internal static partial class Program
             await VerifyButtons(remote, right);
             await Until(() => remote.LastInput == InputStatus.Mouse, "Missing click confirmation");
             Console.WriteLine("PASS failed input reported, reset, mouse recovered in same session");
+            await VerifyHostDashboard(b, a, right);
             int releases = right.Releases;
             control.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
             control.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(control)!, 0, Key.LeftShift)
@@ -995,8 +1037,9 @@ internal static partial class Program
                 right.Releases == beforeRelease + 1, "Relay reconnected or retained old output");
             await VerifyButtons(relayedWindow, right);
             Console.WriteLine("PASS relay input after same-size monitor replacement during capture");
+            await VerifyHostDashboard(b, c, right);
             if (Environment.GetEnvironmentVariable("MYLINK_RELAY_CHECK") == "1")
-                await CompareRelay(c, third, right);
+                await CompareRelay(c, b, third, right);
             await VerifySound(c, b, third, right);
             DoubleClick(a, "Code only");
             await Until(() => a.RemoteWindow == null, "Busy client accepted second call");

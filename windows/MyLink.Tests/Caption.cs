@@ -1,0 +1,65 @@
+using MyLink;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Pixel = System.Drawing.Point;
+using Rectangle = System.Drawing.Rectangle;
+
+internal static partial class Program
+{
+    private static async Task ClickHostMinimize(MainWindow host, DesktopWindow viewer, FakeSurface fake)
+    {
+        // Separate the offscreen host from the other test windows so Windows
+        // performs the real window lookup and non-client hit test.
+        host.Left = host.Top = -6000;
+        host.UpdateLayout();
+        var hwnd = new WindowInteropHelper(host).Handle;
+        Expect(GetWindowRect(hwnd, out var box), "Missing host window");
+        var bounds = Rectangle.FromLTRB(box.Left, box.Top, box.Right, box.Bottom);
+        var screen = new DesktopOutput(1, bounds, bounds);
+        var top = host.PointToScreen(new Point(0, 0));
+        int y = (int)(top.Y - 14 * VisualTreeHelper.GetDpi(host).DpiScaleY);
+        DesktopInput Press(int hit)
+        {
+            var points = Enumerable.Range(bounds.Left, bounds.Width)
+                .Where(x => CaptionButton.At(new Pixel(x, y)) == new CaptionButton(host, hit)).ToArray();
+            Expect(points.Length > 0, $"Missing native caption button {hit}");
+            return new DesktopInput(DesktopAction.Down,
+                (ushort)Math.Round((points[points.Length / 2] - bounds.Left) * 65535d / (bounds.Width - 1)),
+                (ushort)Math.Round((y - bounds.Top) * 65535d / (bounds.Height - 1)));
+        }
+        var minimize = Press(8);
+        var maximize = Press(9);
+        var close = Press(20);
+        var up = minimize with { Action = DesktopAction.Up };
+        int moves = 0;
+        uint Record(uint count, ref WindowsSurface.Input first, int size)
+        {
+            Expect(count == 1 && first.Mouse.Flags == 0xc001, "Native button press would block the dispatcher");
+            ++moves;
+            return count;
+        }
+        using var surface = new WindowsSurface(Record, () => screen, screen);
+        Expect(surface.Apply(close) && surface.Apply(up), "Drag-off failed");
+        Expect(surface.Apply(maximize) && surface.Apply(DesktopInput.Reset) && surface.Apply(up), "Reset failed");
+        Expect(surface.Apply(minimize), "Minimize press failed");
+        await Task.Delay(80);
+        Expect(host.IsVisible && !host.InTray && host.WindowState == WindowState.Normal, "Cancelled press took effect");
+        surface.Release();
+
+        // Keep real desktop input untouched. Route the viewer's encrypted left
+        // button events to the native minimize button on our synthetic display.
+        var image = FindVisual<Image>(viewer, i => i.Source != null)!;
+        fake.DashboardButton = input => surface.Apply(minimize with { Action = input.Action });
+        try
+        {
+            foreach (var routed in new[] { UIElement.MouseDownEvent, UIElement.MouseUpEvent })
+                image.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = routed });
+            await Until(() => host.InTray && !host.IsVisible, "Minimize command failed");
+            Expect(moves == 6, "Unexpected number of caption input events");
+        }
+        finally { fake.DashboardButton = null; }
+    }
+}

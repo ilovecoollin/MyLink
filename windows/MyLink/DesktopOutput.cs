@@ -21,17 +21,17 @@ internal sealed record DesktopOutput(nint Monitor, Rectangle Area, Rectangle Des
         return new DesktopOutput(monitor, area, desktop, info.Device);
     }
 
+    internal Point Pixel(ushort x, ushort y) => new(
+        Area.Left + (int)((x * (Area.Width - 1L) + 32767) / 65535),
+        Area.Top + (int)((y * (Area.Height - 1L) + 32767) / 65535));
+
     // From the shared primary image to the middle of the corresponding pixel
     // in Windows' full desktop. Secondary monitors can have negative origins.
     internal Point Map(ushort x, ushort y)
     {
-        static int Axis(int value, int length, int offset, int extent)
-        {
-            long pixel = (value * (length - 1L) + 32767) / 65535 + offset;
-            return (int)((2 * pixel + 1) * 32768 / extent);
-        }
-        return new Point(Axis(x, Area.Width, Area.Left - Desktop.Left, Desktop.Width),
-                         Axis(y, Area.Height, Area.Top - Desktop.Top, Desktop.Height));
+        var p = Pixel(x, y);
+        return new Point((int)((2L * (p.X - Desktop.Left) + 1) * 32768 / Desktop.Width),
+                         (int)((2L * (p.Y - Desktop.Top) + 1) * 32768 / Desktop.Height));
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

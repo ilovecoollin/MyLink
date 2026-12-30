@@ -212,7 +212,7 @@ public partial class MainWindow : Window
         Laptop.IsChecked = false;
     }
 
-    private void Change(object sender, RoutedEventArgs e) => Settings();
+    private void Change(object sender, RoutedEventArgs e) => NavigateAway("更換個人網址", Settings);
     private async void Resume(object sender, RoutedEventArgs e) => await Connect(saved!.Address);
     private async void CheckAddress(object sender, RoutedEventArgs e) => await Connect(AddressBox.Text);
 

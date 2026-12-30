@@ -131,6 +131,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     private readonly HashSet<short> keys = [], buttons = [];
     internal delegate uint Insert(uint count, ref Input first, int size);
     private readonly Insert insert;
+    private CaptionButton? pressedCaption;
     private readonly Func<DesktopOutput?> output;
     public WindowsSurface() : this(SendInput, DesktopOutput.Read) { }
     internal WindowsSurface(Insert insert, Func<DesktopOutput?> output, DesktopOutput? initialFrame = null)
@@ -365,7 +366,8 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             else keys.Add(value);
             return true;
         }
-        if (action == DesktopAction.Up && !buttons.Contains(value)) return true;
+        if (action == DesktopAction.Up && !buttons.Contains(value) && !(value == 0 && pressedCaption != null))
+            return true;
         var flags = action switch
         {
             DesktopAction.Down => 2u << (2 * value),
@@ -378,6 +380,23 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         var point = screen.Map(x, y);
         var position = new Input { Mouse = new MouseInput { X = point.X, Y = point.Y, Flags = 0xC001u } };
         if (action == DesktopAction.Move) return Send(position);
+        if (value == 0 && action == DesktopAction.Down && buttons.Count == 0)
+        {
+            if (pressedCaption != null) return true;
+            if (CaptionButton.At(screen.Pixel(x, y)) is { } button)
+            {
+                if (!Send(position)) return false;
+                pressedCaption = button;
+                return true;
+            }
+        }
+        if (value == 0 && action == DesktopAction.Up && pressedCaption is { } pressed)
+        {
+            pressedCaption = null;
+            if (!Send(position)) return false;
+            if (CaptionButton.At(screen.Pixel(x, y)) == pressed) pressed.Invoke();
+            return true;
+        }
         Span<Input> batchMouse = stackalloc Input[2];
         batchMouse[0] = position;
         batchMouse[1] = new Input { Mouse = new MouseInput { Flags = flags,
@@ -390,6 +409,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 
     public bool Release()
     {
+        pressedCaption = null;
         // Only release keys this session successfully pressed. Keep failed
         // releases available for an explicit reset, never replay a click.
         keys.RemoveWhere(value => Key(value, true));

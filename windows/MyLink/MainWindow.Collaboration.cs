@@ -33,7 +33,9 @@ public partial class MainWindow
         ReturnButton.Visibility = Visibility.Visible;
     }
 
-    private void StartCollaboration(object sender, RoutedEventArgs e)
+    private void StartCollaboration(object sender, RoutedEventArgs e) => NavigateAway("開啟同事協作", OpenCollaboration);
+
+    private void OpenCollaboration()
     {
         HidePair();
         SecretBox.Clear();

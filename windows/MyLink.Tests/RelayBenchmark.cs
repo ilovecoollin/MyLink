@@ -88,7 +88,7 @@ internal static partial class Program
         };
     }
 
-    private static async Task CompareRelay(MainWindow viewer, FakeSurface local, FakeSurface peer)
+    private static async Task CompareRelay(MainWindow viewer, MainWindow host, FakeSurface local, FakeSurface peer)
     {
         var window = viewer.RemoteWindow!;
         await Until(() => window.Speaker.IsEnabled, "Relay has no audio support");
@@ -209,7 +209,13 @@ internal static partial class Program
             await Until(() => samples[^1].Fps == 60 && samples[^1].Mbps == 5, "Smooth 60 FPS target not applied");
             await Click(viewer, window.Speaker);
             await Until(() => window.SoundStatus.Contains("測試喇叭"), "Relay speaker failed");
+            await ClickHostMinimize(host, window, peer);
             await Sample(true);
+            Expect(host.InTray && window.ActualCodec == "H.265" && !peer.Audio!.Closed,
+                "Minimized host lost HEVC or audio");
+            host.RestoreWindow();
+            await Until(() => !host.InTray && host.IsVisible, "HEVC host restore failed");
+            Console.WriteLine("PASS HEVC and audio with host in tray for 30 seconds");
             await Click(viewer, window.Speaker);
             await Until(() => peer.Audio!.Closed, "Relay audio still playing");
             Expect(videoFrames > 600, "WAN stream too short");

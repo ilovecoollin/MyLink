@@ -194,10 +194,37 @@ public partial class MainWindow
         if (e.Mode == PowerModes.Suspend) Dispatcher.InvokeAsync(() => EndDesktop(), DispatcherPriority.Send);
     }
 
+    // Changing service or entering collaboration leaves the devices page,
+    // which ends a desktop session. Keep input and sharing alive until confirmed.
+    private Action? pendingNavigation;
+    private void NavigateAway(string destination, Action navigate)
+    {
+        if (call == null) { navigate(); return; }
+        pendingNavigation = navigate;
+        LeaveDesktopText.Text = $"{destination}會中斷目前的遠端連線。要繼續嗎？";
+        LeaveDesktopPanel.Visibility = Visibility.Visible;
+    }
+
+    private void ClearNavigation()
+    {
+        pendingNavigation = null;
+        LeaveDesktopPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void StayConnected(object sender, RoutedEventArgs e) => ClearNavigation();
+
+    private void ConfirmLeaveDesktop(object sender, RoutedEventArgs e)
+    {
+        var navigate = pendingNavigation;
+        ClearNavigation();
+        navigate?.Invoke();
+    }
+
     private void EndDesktop(bool notify = true, bool close = true, string? message = null)
     {
         if (call is not { } current) return;
         call = null;
+        ClearNavigation();
         CloseSound(current);
         display?.Release();
         RefreshDisplay();

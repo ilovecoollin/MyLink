@@ -130,6 +130,14 @@
           <Border x:Name="Banner" DockPanel.Dock="Top" Visibility="Collapsed" Padding="14,10" CornerRadius="8" Margin="24,10,24,0">
             <TextBlock x:Name="Message" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
           </Border>
+          <Border x:Name="LeaveDesktopPanel" DockPanel.Dock="Top" Visibility="Collapsed" Background="#FFF5E0"
+                  CornerRadius="8" Margin="24,10,24,0" Padding="14,10">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="中斷並繼續" Click="ConfirmLeaveDesktop" Foreground="#A13948" Margin="8,0,0,0"/>
+              <Button x:Name="StayButton" DockPanel.Dock="Right" Content="取消" Click="StayConnected" Margin="8,0,0,0"/>
+              <TextBlock x:Name="LeaveDesktopText" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
+            </DockPanel>
+          </Border>
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="30,22,30,17">
               <StackPanel x:Name="AddressPage">

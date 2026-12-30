@@ -98,15 +98,18 @@ public partial class MainWindow
     private void ConfigureDesktop()
     {
         bool enrolled = directory!.Devices.Single(d => d.Id == directory.Current).DesktopEnrolled;
-        AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && enrolled);
-        AllowDesktop.IsChecked = enrolled && !target!.PauseDesktop;
-        IdleOptions.Visibility = AllowDesktop.Visibility;
+        IdleOptions.Visibility = Visibility.Collapsed;
         ShowIdleSetting();
-        ConfigureDisplay();
+        if (service.SupportsDesktop && enrolled && target is { PauseDesktop: false }) ConfigureDisplay();
         DesktopTip.Text = !service.SupportsDesktop ? "使用遠端桌面前，請先更新個人雲端服務。" :
-            enrolled ? "雙擊另一台電腦的圖示，即可開啟遠端桌面。" :
-            "本機目前只同步裝置清單，尚無遠端控制權限。";
+            !enrolled ? "本機目前只同步裝置清單，尚無遠端控制權限。" :
+            target?.PauseDesktop == true ? "舊版已暫停接受控制。如需恢復，請登出本機後重新驗證登入。" : "";
+        DesktopTip.Visibility = VisibleIf(DesktopTip.Text.Length != 0);
     }
+
+    // Preserve an explicit refusal from a previous version until the next sign-in.
+    internal bool AcceptPersonalControl => target is { PauseDesktop: false } && service.SupportsDesktop &&
+        directory != null && directory.Devices.Any(d => d.Id == directory.Current && d.DesktopEnrolled);
 
     internal int HostIdleMinutes => target?.IdleMinutes ?? 30;
 
@@ -135,6 +138,7 @@ public partial class MainWindow
             var profile = target with { DesktopIdleMinutes = minutes };
             store.Save(profile);
             target = saved = profile;
+            IdleOptions.Visibility = Visibility.Collapsed;
             ShowIdleSetting();
             Notice(minutes == 0 ? "已儲存。本機被控制時不會因閒置斷線。" :
                 $"已儲存。本機被控制時，連續閒置 {minutes} 分鐘才會斷線。操作鍵鼠或播放影片會重新計時。");
@@ -142,20 +146,7 @@ public partial class MainWindow
         catch { ShowIdleSetting(); Notice("無法儲存，仍使用原本的閒置設定。", true); }
     }
 
-    private void ToggleDesktop(object sender, RoutedEventArgs e)
-    {
-        if (target == null) return;
-        bool pause = AllowDesktop.IsChecked != true;
-        if (pause && call is { Viewer: false }) EndDesktop();
-        try
-        {
-            var profile = target with { PauseDesktop = pause };
-            store.Save(profile);
-            target = saved = profile;
-            Notice(pause ? "已停止接受遠端控制。你仍可控制其他已授權的電腦。" : "已授權的電腦可以操作本機。");
-        }
-        catch { Notice("無法儲存設定。此變更只在本次執行有效。", true); }
-    }
+    private void HideIdle(object sender, RoutedEventArgs e) => IdleOptions.Visibility = Visibility.Collapsed;
 
     private bool CanUseDesktop => call?.Quick == true ? CanAssist : !QuickMode && target != null && service.SupportsDesktop && synced &&
         directory != null && DevicesPage.Visibility == Visibility.Visible &&
@@ -423,7 +414,7 @@ public partial class MainWindow
             if (msg.Type == "offer")
             {
                 var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.DeviceControl && d.Online);
-                if (call != null || busy || configuringDisplay || !CanUseDesktop || AllowDesktop.IsChecked != true ||
+                if (call != null || busy || configuringDisplay || !CanUseDesktop || !AcceptPersonalControl ||
                     peer == null || peer.Id == directory!.Current || msg.Key == null)
                 {
                     _ = Signal("end", msg.Id);
@@ -981,7 +972,7 @@ public partial class MainWindow
         enabled && elapsed is >= 85 and <= 240 && size is > 1 and <= 180 * 1024 ? 2 : 1;
 
     private bool CanShare(Call current) =>
-        call == current && !current.Viewer && CanUseDesktop && (current.Quick || AllowDesktop.IsChecked == true) &&
+        call == current && !current.Viewer && CanUseDesktop && (current.Quick || AcceptPersonalControl) &&
         (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused)) &&
         HostControlsAvailable && current.Surface is { Available: true };
 

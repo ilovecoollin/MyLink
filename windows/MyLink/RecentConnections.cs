@@ -4,6 +4,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MyLink;
 
@@ -11,8 +12,15 @@ namespace MyLink;
 // Quick Assist call, never from a name or an ID advertised by a personal service.
 internal sealed class RecentConnections(string path)
 {
-    internal sealed record Entry(string Number, DateTimeOffset Seen, bool Password, byte[]? ProtectedPassword)
+    internal sealed record Entry(string Number, DateTimeOffset Seen, bool Password, byte[]? ProtectedPassword, string? Nickname = null)
     {
+        [JsonIgnore] public string Title => Nickname ?? Mode;
+        [JsonIgnore] public string Subtitle => Nickname == null ? LastUsed : Mode;
+        [JsonIgnore] public string Tile => MainWindow.CardColor(Number);
+        [JsonIgnore] public string Color => "#8695AB";
+        [JsonIgnore] public string Marker => "";
+        [JsonIgnore] public string Detail => $"{Hint} · {Mode} · {LastUsed}";
+        [JsonIgnore] public bool CanConnect => true;
         public string Label => "ID " + AssistIdentity.Format(Number);
         public string LastUsed => Seen.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
         public bool Remembered => ProtectedPassword != null;
@@ -64,9 +72,12 @@ internal sealed class RecentConnections(string path)
         var old = Items.FirstOrDefault(i => i.Number == number);
         // An attended session must not discard a previous explicit opt-in.
         if (!password) secret = old?.ProtectedPassword;
-        var next = new Entry(number, DateTimeOffset.UtcNow, password || secret != null, secret);
+        var next = new Entry(number, DateTimeOffset.UtcNow, password || secret != null, secret, old?.Nickname);
         Save(Items.Where(i => i.Number != number).Prepend(next).Take(Capacity).ToArray());
     }
+
+    internal void SetAlias(string number, string? nickname) =>
+        Save(Items.Select(i => i.Number == number ? i with { Nickname = nickname } : i).ToArray());
 
     internal void Forget(string number) =>
         Save(Items.Select(i => i.Number == number ? i with { ProtectedPassword = null } : i).ToArray());

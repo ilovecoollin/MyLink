@@ -18,7 +18,7 @@ internal readonly record struct ConnectionKey(string Address, Guid Instance, str
 }
 
 internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null,
-    bool PauseDesktop = false, bool VirtualDisplay = false, int? DesktopIdleMinutes = null)
+    bool PauseDesktop = false, int? DesktopIdleMinutes = null, Dictionary<Guid, string>? DeviceAliases = null)
 {
     internal int IdleMinutes => DesktopIdleMinutes is >= 0 and <= 1440 ? DesktopIdleMinutes.Value : 30;
     internal ConnectionKey Connection => new(Address, Instance, Browser, Session);
@@ -70,7 +70,9 @@ internal sealed class ProfileStore(string path)
         var temp = path + "." + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllBytes(temp, ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser));
+            var protectedBytes = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
+            if (protectedBytes.Length > 16384) throw new InvalidDataException();
+            File.WriteAllBytes(temp, protectedBytes);
             File.Move(temp, path, overwrite: true);
         }
         finally

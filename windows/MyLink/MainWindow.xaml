@@ -119,6 +119,56 @@
         </GeometryDrawing>
       </DrawingGroup></DrawingImage.Drawing>
     </DrawingImage>
+    <ItemsPanelTemplate x:Key="CardPanel">
+      <WrapPanel SizeChanged="TileSizeChanged"/>
+    </ItemsPanelTemplate>
+    <DataTemplate x:Key="ComputerCard">
+      <Border Margin="0,0,10,12" CornerRadius="12" Background="#EFF3FA">
+        <StackPanel>
+          <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="105"
+                  Focusable="{Binding CanConnect}" MouseLeftButtonDown="DesktopMouseDown"
+                  KeyDown="DesktopKeyDown" AutomationProperties.Name="{Binding Title}" ToolTip="{Binding Detail}">
+            <Border.Style>
+              <Style TargetType="Border">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding CanConnect}" Value="True">
+                    <Setter Property="Cursor" Value="Hand"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Border.Style>
+            <Grid>
+              <TextBlock Text="{Binding Marker}" Margin="10,7" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+              <StackPanel VerticalAlignment="Center" Margin="8,0">
+                <Path Data="M0 4 L15 2 L15 16 H0 Z M17 1.8 L36 0 V16 H17 Z M0 18 H15 V32 L0 30 Z M17 18 H36 V34 L17 32.2 Z"
+                      HorizontalAlignment="Center" Fill="White"/>
+                <TextBlock Text="{Binding Subtitle}" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           Foreground="White" FontSize="12" Margin="0,6,0,2"/>
+                <TextBlock Text="{Binding Label}" TextAlignment="Center" Foreground="White" FontSize="15"
+                           FontFamily="Consolas, Microsoft JhengHei UI" FontWeight="Bold"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+          <DockPanel Margin="11,2,3,2" Height="35">
+            <Ellipse Width="9" Height="9" Fill="{Binding Color}" Margin="0,0,7,0" ToolTip="{Binding Detail}"/>
+            <Button DockPanel.Dock="Right" Width="30" Padding="0" Background="Transparent" Click="ShowCardMenu"
+                    AutomationProperties.Name="裝置選單" ToolTip="設定別名及管理裝置">
+              <StackPanel>
+                <Ellipse Fill="#53617C" Width="4" Height="4"/>
+                <Ellipse Fill="#53617C" Width="4" Height="4" Margin="0,3"/>
+                <Ellipse Fill="#53617C" Width="4" Height="4"/>
+              </StackPanel>
+            </Button>
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+              <TextBlock.ToolTip>
+                <ToolTip Content="{Binding PlacementTarget.Text, RelativeSource={RelativeSource Self}}"/>
+              </TextBlock.ToolTip>
+            </TextBlock>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
   </Window.Resources>
   <DockPanel Background="#F4F7FC">
     <Border DockPanel.Dock="Top" Background="White" BorderBrush="#DFE7F4" BorderThickness="0,0,0,1" Padding="30,17">
@@ -155,7 +205,21 @@
                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
       </DockPanel>
     </Border>
-    <Grid Margin="26,24,26,24" MaxWidth="1140" x:Name="Body">
+    <Grid Margin="26,24,26,24" x:Name="Body">
+      <Grid.Style>
+        <Style TargetType="Grid">
+          <Setter Property="MaxWidth" Value="1140"/>
+          <Style.Triggers>
+            <MultiDataTrigger>
+              <MultiDataTrigger.Conditions>
+                <Condition Binding="{Binding Visibility, ElementName=DevicesPage}" Value="Visible"/>
+                <Condition Binding="{Binding Visibility, ElementName=PersonalPages}" Value="Visible"/>
+              </MultiDataTrigger.Conditions>
+              <Setter Property="MaxWidth" Value="1690"/>
+            </MultiDataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Grid.Style>
       <Grid.ColumnDefinitions><ColumnDefinition Width="242"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <DockPanel Margin="4,12,24,0">
         <TextBlock DockPanel.Dock="Bottom" x:Name="VersionLabel" Text="Windows" Foreground="#627595" FontSize="13" Margin="0,12"/>
@@ -206,6 +270,22 @@
               <Button x:Name="StayButton" DockPanel.Dock="Right" Content="取消" Click="StayConnected" Margin="8,0,0,0"/>
               <TextBlock x:Name="LeaveDesktopText" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
             </DockPanel>
+          </Border>
+          <Border x:Name="NicknameForm" DockPanel.Dock="Top" Visibility="Collapsed" Background="#F1F5FF"
+                  CornerRadius="10" Padding="14,11" Margin="22,10,22,0">
+            <StackPanel>
+              <DockPanel>
+                <TextBlock Text="本機別名" FontWeight="SemiBold" Foreground="{StaticResource Blue}" Margin="0,0,12,0"/>
+                <TextBlock x:Name="NicknameTarget" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+              </DockPanel>
+              <DockPanel Margin="0,8,0,0">
+                <Button x:Name="SaveAliasButton" DockPanel.Dock="Right" Content="儲存" Click="SubmitAlias" Padding="13,6"
+                        Style="{StaticResource Primary}"/>
+                <Button x:Name="CancelAliasButton" DockPanel.Dock="Right" Content="取消" Click="CancelAlias" Padding="13,6" Margin="4,0"/>
+                <TextBox x:Name="NicknameBox" MaxLength="32" Padding="8,5" KeyDown="AliasKey"
+                         AutomationProperties.Name="本機別名" ToolTip="最多 32 個字，僅在此 Windows 帳戶顯示"/>
+              </DockPanel>
+            </StackPanel>
           </Border>
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="30,22,30,17">
@@ -430,18 +510,12 @@
               <StackPanel x:Name="DevicesPage" Visibility="Collapsed">
                 <DockPanel>
                   <Button x:Name="PairButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="Pair" Content="備用配對碼"/>
-                  <StackPanel>
-                    <TextBlock Style="{StaticResource Title}" Text="我的裝置"/>
-                    <TextBlock x:Name="Summary" Style="{StaticResource Note}"/>
-                  </StackPanel>
+                  <WrapPanel VerticalAlignment="Center">
+                    <TextBlock FontWeight="Bold" FontSize="24" Text="我的裝置" Margin="0,0,14,0"/>
+                    <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Note}" FontSize="13"/>
+                  </WrapPanel>
                 </DockPanel>
-                <TextBlock x:Name="DesktopTip" Style="{StaticResource Note}" Margin="0,12,0,6"/>
-                <CheckBox x:Name="AllowDesktop" Content="允許我的裝置操作本機（預設分享系統聲音）" Click="ToggleDesktop" Margin="0,3,0,0" Visibility="Collapsed"/>
-                <StackPanel x:Name="DisplayOptions" Visibility="Collapsed" Margin="0,8,0,2">
-                  <CheckBox x:Name="UseVirtualDisplay" Content="分享時若沒有螢幕，自動使用虛擬顯示器" Click="ToggleDisplay"
-                            ToolTip="在被控端啟用，可讓切走螢幕後的 K-Lite 繼續顯示影片。"/>
-                  <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}" Margin="19,3,0,0" FontSize="12"/>
-                </StackPanel>
+                <TextBlock x:Name="DesktopTip" Style="{StaticResource Note}" Margin="0,8,0,0" Visibility="Collapsed"/>
                 <WrapPanel x:Name="IdleOptions" Visibility="Collapsed" Margin="0,7,0,3"
                            ToolTip="設定本機被控制時的閒置期限。操作鍵鼠或播放影片會重新計時，請在分享前儲存。">
                   <TextBlock Text="本機被控制時，閒置" VerticalAlignment="Center"/>
@@ -452,6 +526,7 @@
                             ToolTip="不因閒置中斷。手動停止、鎖定和登入到期仍會結束連線。"
                             Checked="ChangeIdleMode" Unchecked="ChangeIdleMode"/>
                   <Button x:Name="SaveIdleButton" Content="儲存" Click="SaveIdle" Padding="13,5"/>
+                  <Button Content="取消" Click="HideIdle" Padding="10,5" Background="Transparent"/>
                 </WrapPanel>
                 <Border x:Name="PairCard" Style="{StaticResource Card}" Visibility="Collapsed">
                   <StackPanel>
@@ -472,125 +547,13 @@
                     <TextBox x:Name="RenameBox" MaxLength="32"/>
                   </DockPanel>
                 </StackPanel>
-                <ItemsControl x:Name="Rows" Margin="0,16,-12,6">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                      <Border Width="244" Margin="0,0,12,14" BorderBrush="#DFE7F4" BorderThickness="1" CornerRadius="13">
-                        <StackPanel>
-                          <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="100"
-                                  Focusable="{Binding CanConnect}" MouseLeftButtonDown="DesktopMouseDown"
-                                  KeyDown="DesktopKeyDown" AutomationProperties.Name="{Binding Title}">
-                            <Border.Style>
-                              <Style TargetType="Border">
-                                <Style.Triggers>
-                                  <DataTrigger Binding="{Binding CanConnect}" Value="True">
-                                    <Setter Property="Cursor" Value="Hand"/>
-                                    <Setter Property="ToolTip" Value="雙擊圖示或按 Enter 開啟遠端桌面"/>
-                                  </DataTrigger>
-                                </Style.Triggers>
-                              </Style>
-                            </Border.Style>
-                            <Grid>
-                              <TextBlock Text="{Binding Badge}" Margin="12,8" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
-                              <TextBlock Text="雙擊連線" Foreground="White" FontSize="12"
-                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,12,0">
-                                <TextBlock.Style>
-                                  <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                    <Style.Triggers>
-                                      <DataTrigger Binding="{Binding CanConnect}" Value="True">
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                      </DataTrigger>
-                                    </Style.Triggers>
-                                  </Style>
-                                </TextBlock.Style>
-                              </TextBlock>
-                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="White" FontSize="38"
-                                         VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,7"/>
-                              <TextBlock Text="{Binding Number}" Foreground="White" FontSize="16" FontFamily="Consolas, Microsoft JhengHei UI"
-                                         FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,7"/>
-                            </Grid>
-                          </Border>
-                          <StackPanel Margin="14,10,10,10">
-                            <DockPanel>
-                              <Ellipse Width="11" Height="11" Fill="{Binding Color}" Margin="0,0,9,0"/>
-                              <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="16" Background="White"
-                                         TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
-                                <TextBlock.ToolTip>
-                                  <ToolTip Content="{Binding PlacementTarget.Text, RelativeSource={RelativeSource Self}}"/>
-                                </TextBlock.ToolTip>
-                              </TextBlock>
-                            </DockPanel>
-                            <DockPanel Margin="0,5,0,0" MinHeight="28">
-                              <Button DockPanel.Dock="Right" FontSize="12" Content="{Binding Command}" Tag="{Binding Device}" Visibility="{Binding Action}" Click="DeviceAction"
-                                      Background="Transparent" Padding="6,5" VerticalAlignment="Center"/>
-                              <TextBlock Text="{Binding Detail}" Foreground="#475F82" FontSize="12" VerticalAlignment="Center"/>
-                            </DockPanel>
-                          </StackPanel>
-                        </StackPanel>
-                      </Border>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <WrapPanel Margin="0,0,0,8">
-                  <Ellipse Width="9" Height="9" Fill="#109968" Margin="0,0,6,0"/><TextBlock Text="在線" FontSize="13" Margin="0,0,18,0"/>
-                  <Ellipse Width="9" Height="9" Fill="#E5AB0B" Margin="0,0,6,0"/><TextBlock Text="連線較慢" FontSize="13" Margin="0,0,18,0"/>
-                  <Ellipse Width="9" Height="9" Fill="#DF4545" Margin="0,0,6,0"/><TextBlock Text="離線" FontSize="13"/>
-                </WrapPanel>
-                <TextBlock Text="速率為電腦到個人雲端的下載估計值。最小化到通知區會保持連線，關閉後會離線。" Style="{StaticResource Note}" FontSize="13"/>
+                <ItemsControl x:Name="Rows" Margin="0,15,-10,0" ItemsPanel="{StaticResource CardPanel}" ItemTemplate="{StaticResource ComputerCard}"/>
               </StackPanel>
               </StackPanel>
               <StackPanel x:Name="RecentSection" Visibility="Collapsed" Margin="0,18,0,0">
                 <TextBlock Text="最近連線" FontWeight="Bold" FontSize="19"/>
                 <TextBlock x:Name="RecentHint" Style="{StaticResource Note}" FontSize="13" Margin="0,3,0,10"/>
-                <ItemsControl x:Name="RecentRows" Margin="0,0,-12,0">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                      <Border Width="244" Margin="0,0,12,12" BorderBrush="#D6E2F7" BorderThickness="1" CornerRadius="12">
-                        <StackPanel>
-                          <Border Background="#254EAE" CornerRadius="11,11,0,0" Cursor="Hand" Focusable="True"
-                                  MouseLeftButtonDown="RecentMouseDown" KeyDown="RecentKeyDown"
-                                  AutomationProperties.Name="{Binding Label}" ToolTip="{Binding Hint}" Padding="13,11">
-                            <DockPanel>
-                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" VerticalAlignment="Center" FontSize="30"
-                                         Margin="0,0,13,0" Foreground="White"/>
-                              <StackPanel>
-                                <TextBlock Text="{Binding Label}" Foreground="White" FontFamily="Consolas" FontSize="18" FontWeight="Bold"/>
-                                <TextBlock Text="{Binding Hint}" Foreground="#E4EDFF" FontSize="12" Margin="0,2,0,0"/>
-                              </StackPanel>
-                            </DockPanel>
-                          </Border>
-                          <DockPanel Margin="11,8,11,3">
-                            <TextBlock Text="{Binding Mode}" FontSize="12" FontWeight="SemiBold"/>
-                            <TextBlock Text="{Binding LastUsed}" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource Quiet}"/>
-                          </DockPanel>
-                          <DockPanel Margin="6,1,6,6">
-                            <Button Content="移除紀錄" Click="RemoveRecent" DockPanel.Dock="Right" FontSize="12"
-                                    Foreground="#A62835" Background="Transparent" Padding="6,4" ToolTip="一併清除本機記住的密碼"/>
-                            <Button Content="忘記密碼" Click="ForgetRecent" HorizontalAlignment="Left" FontSize="12"
-                                    Background="Transparent" Padding="6,4">
-                              <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                  <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Remembered}" Value="False">
-                                      <Setter Property="Visibility" Value="Collapsed"/>
-                                    </DataTrigger>
-                                  </Style.Triggers>
-                                </Style>
-                              </Button.Style>
-                            </Button>
-                          </DockPanel>
-                        </StackPanel>
-                      </Border>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <ItemsControl x:Name="RecentRows" Margin="0,0,-10,0" ItemsPanel="{StaticResource CardPanel}" ItemTemplate="{StaticResource ComputerCard}"/>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

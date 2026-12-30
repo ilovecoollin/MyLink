@@ -27,6 +27,7 @@ internal static partial class Program
             try
             {
                 if (args is ["--installed", var folder]) await Installed(folder);
+                else if (args is ["--cards"]) CardLayouts();
                 else if (args is ["--rename-cloud"]) await RenameCloud();
                 else if (args is ["--receiver", var receiver]) await VerifyReceiver(int.Parse(receiver));
                 else if (args is ["--desktop"]) await Desktop();
@@ -42,7 +43,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,32));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,33));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -175,6 +176,13 @@ internal static partial class Program
         throw new TimeoutException(reason);
     }
 
+    private static void CardAction(MainWindow view, object card, string label)
+    {
+        var command = view.CardMenu(card).Items.OfType<MenuItem>().Single(i => Equals(i.Header, label));
+        Expect(command.IsEnabled, "Disabled menu item " + label);
+        command.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+    }
+
     private static async Task Click(MainWindow view, Button button)
     {
         Expect(button.IsEnabled, $"Unexpected disabled button {button.Name}");
@@ -183,10 +191,10 @@ internal static partial class Program
     }
 
     // Render the local XAML into an image offline. No capture of the user's desktop.
-    private static void Preview(MainWindow view, string filename)
+    private static void Preview(MainWindow view, string filename, int width = 944, int height = 672)
     {
         var root = (FrameworkElement)view.Content;
-        var size = new Size(944, 672);
+        var size = new Size(width, height);
         root.Measure(size);
         root.Arrange(new Rect(size));
         root.UpdateLayout();
@@ -198,6 +206,38 @@ internal static partial class Program
         encoder.Save(stream);
     }
 
+    private static void CardLayouts()
+    {
+        var view = new MainWindow(new ProfileStore(Path.GetFullPath("artifacts/layout.dat")), _ =>
+            throw new InvalidOperationException("Layout must be offline"));
+        try
+        {
+            view.WelcomePage.Visibility = view.AddressPage.Visibility = Visibility.Collapsed;
+            view.AssistSwitch.Visibility = view.DevicesPage.Visibility = view.AccountActions.Visibility = Visibility.Visible;
+            view.SideTitle.Text = "校園電腦";
+            view.SideNote.Text = "https://mylink.example.workers.dev";
+            view.Section.Text = "管理者";
+            view.Status.Text = "即時同步";
+            view.Dot.Fill = Brushes.SeaGreen;
+            view.Summary.Text = "10 台在線  /  共 12 台";
+            string[] names = ["辦公室", "六年甲班", "六年乙班", "五年甲班", "五年乙班", "電腦教室",
+                "圖書館", "自然教室", "音樂教室", "多功能教室", "會議室", "視聽教室"];
+            view.Rows.ItemsSource = names.Select((name, i) => new MainWindow.DeviceCard(
+                new Device(Guid.NewGuid(), $"school-pc-{i+1:00}", "desktop", 0, i < 10, i == 0, i == 7 ? 800 : 2500,
+                    AssistId: (123456780 + i).ToString()), i == 0, true, true, null, name)).ToArray();
+            foreach (var (width, columns) in new[] { (764, 2), (944, 3), (1580, 6) })
+            {
+                Preview(view, "windows-cards-" + width, width);
+                var panel = FindVisual<WrapPanel>(view.Rows, _ => true)!;
+                double Top(int i) => ((FrameworkElement)panel.Children[i]).TranslatePoint(new Point(), panel).Y;
+                Expect(panel.Children.Count == 12 && Top(columns - 1) == Top(0) && Top(columns) > Top(0) &&
+                    panel.ItemWidth * columns <= panel.ActualWidth + 1, $"Unexpected columns at {width}: {panel.ActualWidth} / {panel.ItemWidth}");
+            }
+            Console.WriteLine("PASS 12-device card layouts at minimum, default and wide widths (2, 3 and 6 columns)");
+        }
+        finally { view.Close(); }
+    }
+
     private static void CheckStorage(string file)
     {
         var store = new ProfileStore(file);
@@ -205,7 +245,11 @@ internal static partial class Program
             new string('b', 43), new string('a', 43));
         store.Save(profile);
         Expect(store.Read() == profile, "DPAPI round trip");
-        Expect(!profile.VirtualDisplay, "Display enabled by default");
+        var id = Guid.NewGuid();
+        var withAlias = profile with { DeviceAliases = new() { [id] = "六年甲班" } };
+        store.Save(withAlias);
+        Expect(store.Read()?.DeviceAliases?[id] == "六年甲班" && withAlias.Connection == profile.Connection,
+            "Lost personal alias on restart or changed socket identity");
         var legacy = JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(new { profile.Address, profile.Instance }));
         Expect(legacy?.IdleMinutes == 30 && (profile with { DesktopIdleMinutes = -1 }).IdleMinutes == 30,
             "An old or malformed profile disabled the timeout");
@@ -216,16 +260,15 @@ internal static partial class Program
             Expect(store.Read() is { } loaded && loaded.IdleMinutes == minutes && loaded.Connection == key,
                 "Persistent idle setting changed socket identity");
         }
-        Expect(key == (profile with { VirtualDisplay = true }).Connection &&
-            key == (profile with { PauseDesktop = true }).Connection, "Local setting changed the live socket key");
+        Expect(key == (profile with { PauseDesktop = true }).Connection, "Local setting changed the live socket key");
         Expect(key != (profile with { Address = "https://other.example.workers.dev" }).Connection &&
             key != (profile with { Instance = Guid.NewGuid() }).Connection &&
             key != (profile with { Browser = new string('c', 43) }).Connection &&
             key != (profile with { Session = new string('d', 43) }).Connection &&
             key != (profile with { Session = null }).Connection, "Socket identity crossed login or device boundary");
         Expect(key.ToString() == profile.Address, "Connection key leaked credentials");
-        store.Save(profile with { VirtualDisplay = true, PauseDesktop = true });
-        Expect(store.Read() is { VirtualDisplay: true, PauseDesktop: true }, "Lost local display or pause setting");
+        store.Save(profile with { PauseDesktop = true });
+        Expect(store.Read() is { PauseDesktop: true }, "Lost legacy pause setting");
         var bytes = File.ReadAllBytes(file);
         Expect(!Encoding.UTF8.GetString(bytes).Contains(profile.Session!), "Plaintext session");
         bytes[^1] ^= 1;
@@ -318,7 +361,6 @@ internal static partial class Program
         {
             await view.ResumeProfile(profile);
             await Until(() => view.Status.Text == "即時同步", "No mock connection");
-            view.SaveDisplay(true);
             foreach (var name in new[] { "即時", "備援", "拒絕" })
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -400,6 +442,7 @@ internal static partial class Program
         Directory.CreateDirectory("artifacts");
         string file = Path.Combine("artifacts", $"profile-{Guid.NewGuid():N}.dat");
         CheckStorage(file);
+        CardLayouts();
         string host = "https://mylink.teacher.workers.dev";
         Expect(Profile.Parse(host.ToUpperInvariant() + "/").AbsoluteUri == host + "/", "Normalize address");
         foreach (var bad in new[] { "http://mylink.teacher.workers.dev", host + ":443", host + "/api",

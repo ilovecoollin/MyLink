@@ -608,7 +608,7 @@ internal static partial class Program
         var stores = new List<ProfileStore>();
         var windows = new List<MainWindow>();
         var ids = new List<string>();
-        MainWindow Open(FakeSurface fake, bool loopback = true)
+        MainWindow Open(FakeSurface fake, bool loopback = true, TestDisplayLink? link = null)
         {
             var store = new ProfileStore(Path.GetFullPath($"artifacts/desktop-{Guid.NewGuid():N}.dat"));
             stores.Add(store);
@@ -620,6 +620,9 @@ internal static partial class Program
             var view = new MainWindow(store, _ => new PersonalService(origin))
             {
                 QuickIdentity = quick,
+                HasDisplayDriver = () => link != null,
+                StartDisplay = setup => !setup && link != null ? Task.FromResult<IDisplayLink>(link) :
+                    throw new InvalidOperationException("Unexpected driver installation"),
                 PasteBoard = new TestClipboard(),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
@@ -713,7 +716,7 @@ internal static partial class Program
             await CheckShortcuts(viewer, screen, fake);
             Expect(!to.Topmost && to.SharingLabel.Text.Contains("正在控制本機") &&
                 (to.InTray || to.StopControl.IsVisible) && to.TrayStopControl!.Available, "Missing host controls");
-            Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
+            Expect(!from.CanPrepareDisplay && !to.CanPrepareDisplay, "Display setup during session");
             Hover(UIElement.MouseLeaveEvent);
             fake.Inputs.Clear();
             var composition = new TextComposition(InputManager.Current, ime, "中文測試，𠀀。");
@@ -830,7 +833,7 @@ internal static partial class Program
                 await VerifyButtons(viewer, surface);
             }
 
-            await Click(host, FindVisual<Button>(host.Rows, b => Equals(b.Content, "重新命名"))!);
+            CardAction(host, host.Rows.Items[0], "重新命名");
             Expect(host.RenameForm.IsVisible, "Rename did not open");
             await StillSharing("open rename");
             await Click(host, FindVisual<Button>(host.RenameForm, b => Equals(b.Content, "取消"))!);
@@ -878,20 +881,24 @@ internal static partial class Program
         {
             var left = new FakeSurface();
             var right = new FakeSurface();
-            var a = Open(left);
-            var b = Open(right);
+            var displayA = new TestDisplayLink { Headless = true };
+            var displayB = new TestDisplayLink { Headless = true };
+            var a = Open(left, link: displayA);
+            var b = Open(right, link: displayB);
             await a.ResumeProfile(admin);
             await Until(() => a.Status.Text == "即時同步", "No original owner");
-            Expect(a.AllowDesktop.IsChecked == true && !a.DesktopTip.Text.Contains("Email"), "Unexpected second authorization");
+            Expect(a.AcceptPersonalControl && !a.DesktopTip.IsVisible, "Unexpected second authorization");
             Expect(a.PairButton.IsVisible && a.Rows.Items.Cast<MainWindow.DeviceCard>().First().Device.Id == original.Current,
                 "Lost owner or duplicate device");
             await b.ResumeProfile(previous);
             await Until(() => b.Status.Text == "即時同步", "Original peer did not resume");
-            Expect(b.AllowDesktop.IsChecked == true, "Original peer required opt-in");
-            Expect(b.IdleOptions.IsVisible && b.IdleMinutesBox.Text == "30" && b.NeverIdle.IsChecked == false,
+            Expect(b.AcceptPersonalControl && !b.IdleOptions.IsVisible, "Original peer required opt-in");
+            Expect(b.IdleMinutesBox.Text == "30" && b.NeverIdle.IsChecked == false,
                 "New or upgraded profile must default to 30 minutes");
             async Task SetIdle(string text, bool never, int expected)
             {
+                CardAction(b, b.Rows.Items[0], "閒置斷線設定");
+                Expect(b.IdleOptions.IsVisible, "Missing idle settings");
                 b.NeverIdle.IsChecked = never;
                 b.IdleMinutesBox.Text = text;
                 await Click(b, b.SaveIdleButton);
@@ -905,8 +912,8 @@ internal static partial class Program
             await SetIdle("", true, 0);
             await SetIdle("30", false, 30);
             Console.WriteLine("PASS host idle settings, custom minutes, invalid limits, never and default");
-            Expect(b.DisplayOptions.IsVisible && b.UseVirtualDisplay.IsChecked == false &&
-                b.UseVirtualDisplay.IsEnabled, "Display settings should be local and opt-in");
+            Expect(b.FindName("AllowDesktop") == null && b.FindName("UseVirtualDisplay") == null,
+                "Old checkboxes still present");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.DeviceControl) == 2, "Missing verified clients");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(c =>
                 c.Device.Id == member.Current && c.Number == "ID 123 456 790") &&
@@ -914,6 +921,8 @@ internal static partial class Program
                 c.Device.Id == original.Current && c.Number == "ID 123 456 789"), "Peer IDs did not sync");
             Expect(a.Rows.Items.Cast<MainWindow.DeviceCard>().First().Number == "ID 123 456 789", "Lost own ID");
             Console.WriteLine("PASS personal card IDs synchronized both ways");
+            var before = a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Device.Id == member.Current);
+            CardAction(a, before, "設定別名");
             var third = new FakeSurface();
             var c = Open(third, false);
             await c.ResumeProfile(paired);
@@ -928,12 +937,23 @@ internal static partial class Program
             DoubleClick(c, "新辦公室");
             await Until(() => c.RemoteWindow == null, "Unverified connection accepted");
             Expect(!a.HostControlsAvailable, "Unauthorized offer");
+            a.NicknameBox.Text = "  六年甲班  ";
+            await Click(a, a.SaveAliasButton);
+            MainWindow.DeviceCard Peer() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Device.Id == member.Current);
+            Expect(Peer().Title == "六年甲班" && Peer().Subtitle == "測試電腦 B" && Peer().Number == "ID 123 456 790" &&
+                Card(b, 0) == "測試電腦 B" && (await service.Me(admin)).Devices.Single(d => d.Id == member.Current).Name == "測試電腦 B",
+                "Alias changed remote identity, ID, or wrong row");
             Preview(a, "windows-desktop");
-            // Exercise both ready helpers, not just a change to the stored profile.
-            var displayA = new TestDisplayLink { Headless = true };
-            var displayB = new TestDisplayLink { Headless = true };
-            a.DisplayReady(displayA, true);
-            b.DisplayReady(displayB, true);
+            CardAction(a, Peer(), "編輯別名");
+            a.NicknameBox.Text = "  ";
+            await Click(a, a.SaveAliasButton);
+            Expect(a.NicknameForm.IsVisible && Peer().Title == "六年甲班", "Empty alias accepted");
+            a.NicknameBox.Text = "六甲講桌";
+            await Click(a, a.SaveAliasButton);
+            Expect(Peer().Title == "六甲講桌", "Edit did not persist");
+            CardAction(a, Peer(), "清除別名");
+            Expect(Peer().Title == "測試電腦 B", "Missing original name after clear");
+            Console.WriteLine("PASS personal aliases after list changes, edit, validation, unchanged service name, clear");
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
             await VerifyDefaultSound(a, b, right, mute:true);
@@ -941,8 +961,7 @@ internal static partial class Program
             Expect(right.CloudFrames == 0 && right.HighBandwidth, "Direct startup leaked frames to the relay or missed fast link");
             Console.WriteLine("PASS first frame direct, zero relayed images and gigabit quality");
             await CheckPaste(a, b, right, true);
-            Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0 && a.UseVirtualDisplay.IsChecked == true &&
-                b.UseVirtualDisplay.IsChecked == true, "Virtual screen must be active on the host only");
+            Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0, "Virtual screen must be active on the host only");
             var remote = a.RemoteWindow!;
             await Until(() => remote.LastInput != null, "No diagnostics negotiation");
             var control = FindVisual<Image>(remote, i => i.Source != null)!;
@@ -1086,8 +1105,8 @@ internal static partial class Program
             await Until(() => !a.HostControlsAvailable && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
             Expect(left.Audio!.Closed && right.Audio!.Closed, "Lock did not stop audio");
-            b.AllowDesktop.IsChecked = false;
-            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            await b.ResumeProfile(previous with { PauseDesktop = true });
+            await Until(() => b.Status.Text == "即時同步" && !b.AcceptPersonalControl, "Legacy pause ignored");
             await Task.Delay(3100);
             DoubleClick(a, "測試電腦 B");
             await Until(() => a.RemoteWindow == null, "Pause ignored");
@@ -1101,8 +1120,8 @@ internal static partial class Program
             Console.WriteLine("PASS offline ID preserved on device card");
             c.DeviceBox.Text = "Code only";
             await Verify(c);
-            b.AllowDesktop.IsChecked = true;
-            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            await b.ResumeProfile(previous);
+            await Until(() => b.Status.Text == "即時同步" && b.AcceptPersonalControl, "Default sharing missing");
             Expect(!b.PairButton.IsVisible && !c.PairButton.IsVisible, "Unexpected change in device roles");
             await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.DeviceControl) == 3,
                 "Missing third verified device");
@@ -1178,8 +1197,8 @@ internal static partial class Program
                 Console.WriteLine($"PASS silent synthetic video 68s on direct, idle after pause {elapsed}ms on both peers");
             }
             // Pausing inbound control must still allow outgoing calls.
-            b.AllowDesktop.IsChecked = false;
-            b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            await b.ResumeProfile(previous with { PauseDesktop = true });
+            await Until(() => b.Status.Text == "即時同步" && !b.AcceptPersonalControl, "Legacy pause ignored");
             await Connect(b, c, "Code only", third);
             await service.Logout(previous);
             await Until(() => !c.HostControlsAvailable && b.RemoteWindow == null, "Remote client exit did not stop sharing");

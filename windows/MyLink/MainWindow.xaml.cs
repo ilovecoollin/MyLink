@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     {
         QuickIdentity = AssistIdentity.Default;
         registerNumber = true;
+        HasDisplayDriver = DisplayDriver.Staged;
         Loaded += FirstLoad;
     }
 
@@ -146,6 +147,7 @@ public partial class MainWindow : Window
 
     private void Page(StackPanel panel)
     {
+        CloseAlias();
         if (QuickMode) LeaveAssist();
         AssistSwitch.Visibility = VisibleIf(panel == DevicesPage || panel == WelcomePage || panel == AddressPage);
         if (panel != DevicesPage) EndDesktop();
@@ -170,6 +172,8 @@ public partial class MainWindow : Window
         if (QuickMode) LeaveAssist();
         EndDesktop();
         StopDisplay();
+        CloseAlias();
+        IdleOptions.Visibility = Visibility.Collapsed;
         ResetCollaboration();
         live?.Cancel();
         live?.Dispose();
@@ -342,6 +346,7 @@ public partial class MainWindow : Window
             string kind = Laptop.IsChecked == true ? "laptop" : "desktop";
             var (profile, state) = Mode == Entry.Email ? await JoinByEmail(target,kind) :
                 await service.SignIn(target, Mode, DeviceBox.Text, kind, secret, WorkspaceBox.Text);
+            profile = profile with { PauseDesktop = false }; // A new sign-in includes explicit control consent.
             EmailBox.Clear();
             // Never hide a newly issued key if a disk write fails after successful activation.
             target = profile;
@@ -449,6 +454,7 @@ public partial class MainWindow : Window
         var me = directory.Current;
         directory = directory with { Devices = devices };
         Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
+        string? Alias(Device d) => target?.DeviceAliases?.GetValueOrDefault(d.Id);
         var ordered = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
             .ThenByDescending(d => d.LastSeen).ToArray();
         if (ordered.FirstOrDefault()?.Id == me && QuickIdentity.Number is { } ownId)
@@ -459,10 +465,10 @@ public partial class MainWindow : Window
             cards.Select(c => c.Device.Id).SequenceEqual(ordered.Select(d => d.Id)))
         {
             for (int i = 0; i < cards.Length; i++)
-                cards[i].Update(ordered[i], synced, pendingName);
+                cards[i].Update(ordered[i], synced, pendingName, Alias(ordered[i]));
             return;
         }
-        Rows.ItemsSource = ordered.Select(d => new DeviceCard(d, d.Id == me, directory.Owner, synced, pendingName)).ToArray();
+        Rows.ItemsSource = ordered.Select(d => new DeviceCard(d, d.Id == me, directory.Owner, synced, pendingName, Alias(d))).ToArray();
     }
 
     private void Expired(string message)
@@ -510,14 +516,16 @@ public partial class MainWindow : Window
     {
         if (e.ClickCount != 2 || e.ChangedButton != MouseButton.Left) return;
         e.Handled = true;
-        OpenDesktop((FrameworkElement)sender);
+        if (sender is FrameworkElement { DataContext: RecentConnections.Entry }) OpenRecent(sender);
+        else OpenDesktop((FrameworkElement)sender);
     }
 
     private void DesktopKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter || e.IsRepeat) return;
         e.Handled = true;
-        OpenDesktop((FrameworkElement)sender);
+        if (sender is FrameworkElement { DataContext: RecentConnections.Entry }) OpenRecent(sender);
+        else OpenDesktop((FrameworkElement)sender);
     }
 
     private void OpenDesktop(FrameworkElement tile)
@@ -530,13 +538,16 @@ public partial class MainWindow : Window
         if (device != null) RequestDesktop(device);
     }
 
-    private async void DeviceAction(object sender, RoutedEventArgs e)
+    private async void DeviceAction(DeviceCard card)
     {
-        var device = (Device)((Button)sender).Tag;
+        if (QuickMode || !Rows.Items.Contains(card) || !card.CanManage || busy) return;
+        CloseAlias();
+        var device = card.Device;
         if (directory?.Current == device.Id)
         {
             RenameBox.Text = device.Name;
             RenameForm.Visibility = Visibility.Visible;
+            RenameForm.BringIntoView();
             RenameBox.Focus();
             RenameBox.SelectAll();
         }

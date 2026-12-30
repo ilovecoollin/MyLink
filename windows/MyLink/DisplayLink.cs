@@ -59,7 +59,6 @@ internal sealed class DisplayLink : IDisplayLink
         var link = new DisplayLink(Guid.NewGuid().ToString("N"), true);
         try
         {
-            if (!setup && !Elevated) throw new ClientError("請在本機勾選虛擬顯示器並允許 Windows 提示。");
             var start = new ProcessStartInfo(Environment.ProcessPath!)
             {
                 WorkingDirectory = Environment.SystemDirectory,
@@ -76,9 +75,9 @@ internal sealed class DisplayLink : IDisplayLink
                     {
                         2 => "驅動版本不符或套件驗證失敗。MyLink 不會替換其他版本的虛擬顯示驅動。",
                         3 => "無法下載虛擬顯示驅動。請檢查 GitHub 連線後再試。",
-                        _ => "虛擬顯示器未啟用。請確認 Windows 允許安裝驅動程式，再重新勾選。"
+                        _ => "虛擬顯示器未啟用。請確認 Windows 允許安裝驅動程式，再從本機卡片選單重試。"
                     });
-                if (Environment.TickCount64 >= deadline) throw new ClientError("等候虛擬顯示器逾時，請重新勾選。");
+                if (Environment.TickCount64 >= deadline) throw new ClientError("等候虛擬顯示器逾時，請從本機卡片選單重試。");
                 await Task.Delay(100);
             }
             return link;

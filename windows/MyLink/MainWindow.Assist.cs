@@ -84,6 +84,7 @@ public partial class MainWindow
 
     private void ShowMode()
     {
+        CloseAlias();
         QuickGuide.Visibility = QuickTitle.Visibility = AssistPage.Visibility = VisibleIf(QuickMode);
         PersonalPages.Visibility = StatusPill.Visibility = SideTitle.Visibility = Section.Visibility =
             SideNote.Visibility = VisibleIf(!QuickMode);
@@ -104,6 +105,7 @@ public partial class MainWindow
         registration?.Cancel();
         assistLoop = new();
         ShowMode();
+        ConfigureDisplay();
         offerClock.Tick += CheckOffer;
         accessClock.Tick += CheckAccessLock;
         AssistInfo.Text = "";

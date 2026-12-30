@@ -1,40 +1,51 @@
 using System.ComponentModel;
-using System.Windows;
 
 namespace MyLink;
 
 public partial class MainWindow
 {
-    internal sealed class DeviceCard(Device device, bool local, bool owner, bool synced, string? pending)
+    private static readonly string[] TileColors = ["#7455B0", "#127D79", "#5166AE", "#A54E76", "#937048", "#386D9B", "#82569A"];
+    internal static string CardColor(string id)
+    {
+        uint hash = 0;
+        foreach (char ch in id) hash = unchecked(hash * 31 + ch);
+        return TileColors[hash % TileColors.Length];
+    }
+
+    internal sealed class DeviceCard(Device device, bool local, bool owner, bool synced, string? pending, string? nickname)
         : INotifyPropertyChanged
     {
         public Device Device { get; private set; } = device;
-        public string Title { get; private set; } = local ? pending ?? device.Name : device.Name;
-        public string Detail { get; private set; } = Quality(device, synced);
+        public bool Local => local;
+        public bool CanManage => local || owner;
+        public string Original { get; private set; } = local ? pending ?? device.Name : device.Name;
+        public string? Nickname { get; private set; } = nickname;
+        public string Title => Nickname ?? Original;
+        public string Marker => local ? "本機" : "";
+        public string Subtitle => Nickname != null ? Original :
+            (Device.Owner ? "管理者" : Device.Kind == "laptop" ? "筆記型電腦" : "桌上型電腦");
+        private string quality = Quality(device, synced);
+        public string Detail => $"{Original}  ·  {Number}\n{quality}" + (CanConnect ? "  ·  雙擊連線" : "");
         public string Color { get; private set; } = Lamp(device, synced);
-        public string Icon => Device.Kind == "laptop" ? "\uE7F8" : "\uE7F4";
         public string Number => AssistIdentity.Valid(Device.AssistId)
             ? "ID " + AssistIdentity.Format(Device.AssistId!) : "ID 等待同步";
-        public string Tile => local ? "#355BCD" : !Device.Online ? "#7B8AA6" :
-            Device.Kind == "laptop" ? "#087D79" : "#7652B2";
-        public string Badge => (local ? "本機  ·  " : "") +
-            (Device.Owner ? "管理者" : Device.Kind == "laptop" ? "筆記型電腦" : "桌上型電腦");
-        public string Command => local ? "重新命名" : "移除";
-        public Visibility Action => VisibleIf(local || owner);
+        public string Label => Number;
+        public string Tile => local ? "#365CCA" : CardColor(Device.AssistId ?? Device.Id.ToString("N"));
         public bool CanConnect { get; private set; } = !local && synced && device.Online;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
-        internal void Update(Device next, bool connected, string? pendingName)
+        internal void Update(Device next, bool connected, string? pendingName, string? alias)
         {
-            var title = local ? pendingName ?? next.Name : next.Name;
+            var original = local ? pendingName ?? next.Name : next.Name;
             var detail = Quality(next, connected);
             var color = Lamp(next, connected);
-            if (Device == next && Title == title && Detail == detail && Color == color) return;
+            if (Device == next && Original == original && quality == detail && Color == color && Nickname == alias) return;
             Device = next;
             CanConnect = !local && connected && next.Online;
-            Title = title;
-            Detail = detail;
+            Original = original;
+            Nickname = alias;
+            quality = detail;
             Color = color;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
         }

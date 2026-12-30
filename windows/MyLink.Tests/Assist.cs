@@ -25,6 +25,8 @@ internal static partial class Program
                 QuickIdentity=new AssistIdentity(Path.Combine(dir,name+".dat")),
                 PasteBoard=new TestClipboard(),
                 AssistUri=uri,
+                HasDisplayDriver = () => name == "host",
+                StartDisplay = setup => Task.FromResult<IDisplayLink>(new TestDisplayLink { Headless = true }),
                 CreateAudio=()=>fake.Audio=new TestOutput(fake.NoOutput),
                 LocalNetworks=()=>direct ? [new LanAddress(IPAddress.Loopback,32,1000)] : []
             };
@@ -240,7 +242,6 @@ internal static partial class Program
             host.Close();
             devices.Remove(host);
             host=await Open("host",hostSurface);
-            host.DisplayReady(new TestDisplayLink {Headless=true},false);
             Expect(host.QuickIdentity.Number==savedNumber && host.QuickIdentity.Credential!=null,"Settings lost");
             if (uri.IsLoopback) Preview(host,"access-enabled");
             await Dial(updated,false,true);
@@ -298,6 +299,9 @@ internal static partial class Program
             await Click(host,host.StopControl);
             await Until(()=>viewer.RemoteWindow==null,"Host stop did not revoke access");
             var history = Path.Combine(dir,"viewer.dat.recent");
+            CardAction(viewer, viewer.RecentRows.Items[0], "設定別名");
+            viewer.NicknameBox.Text = "教室投影機";
+            await Click(viewer, viewer.SaveAliasButton);
             var encoded = File.ReadAllBytes(history);
             Expect(encoded.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(password)) < 0 &&
                 !System.Text.Encoding.UTF8.GetString(encoded).Contains(password), "Plaintext history");
@@ -307,6 +311,8 @@ internal static partial class Program
             Expect(viewer.RecentRows.Items.Count == 1 && viewer.QuickIdentity.Recents.Items.Single().Remembered,
                 "Remembered ID lost on restart");
             var savedEntry = viewer.QuickIdentity.Recents.Items.Single();
+            Expect(savedEntry.Title == "教室投影機" && savedEntry.Label == "ID " + AssistIdentity.Format(savedNumber!),
+                "Alias lost on restart or hid the actual ID");
             try
             {
                 using var wrong = RecentConnections.Open(viewer.QuickIdentity.Number!,
@@ -359,10 +365,14 @@ internal static partial class Program
             await Until(()=>viewer.RemoteWindow==null && !host.HostControlsAvailable,"Disable did not stop session");
             Expect(host.QuickIdentity.Credential==null,"Disable did not remove verifier");
             viewer.UpdateLayout();
-            await Click(viewer,FindVisual<Button>(viewer.RecentRows,b=>Equals(b.Content,"忘記密碼"))!);
+            Expect(viewer.QuickIdentity.Recents.Items.Single().Nickname == "教室投影機", "Reconnect lost alias");
+            CardAction(viewer, viewer.RecentRows.Items[0], "清除別名");
+            Expect(new RecentConnections(history).Items.Single() is { Nickname: null, Remembered: true }, "Alias clear affected password");
+            Console.WriteLine("PASS recent alias persistence, reconnect, unchanged ID and separate password control");
+            CardAction(viewer, viewer.RecentRows.Items[0], "忘記密碼");
             Expect(!new RecentConnections(history).Items.Single().Remembered,"Forget failed");
             viewer.UpdateLayout();
-            await Click(viewer,FindVisual<Button>(viewer.RecentRows,b=>Equals(b.Content,"移除紀錄"))!);
+            CardAction(viewer, viewer.RecentRows.Items[0], "移除紀錄");
             Expect(new RecentConnections(history).Items.Count == 0 && !viewer.RecentSection.IsVisible,"Remove failed");
             Console.WriteLine("PASS no automatic retries, consent still required, forgot password and removed history");
             await Task.Delay(3700);

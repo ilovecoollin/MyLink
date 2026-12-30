@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Input;
 using Recent = MyLink.RecentConnections.Entry;
 
 namespace MyLink;
@@ -33,20 +32,6 @@ public partial class MainWindow
         }
     }
 
-    private void RecentMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount != 2 || e.ChangedButton != MouseButton.Left) return;
-        e.Handled = true;
-        OpenRecent(sender);
-    }
-
-    private void RecentKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter || e.IsRepeat) return;
-        e.Handled = true;
-        OpenRecent(sender);
-    }
-
     private void OpenRecent(object sender)
     {
         if (!CanOpenRecent || sender is not FrameworkElement { DataContext: Recent item } ||
@@ -78,13 +63,10 @@ public partial class MainWindow
         DialNumber(item);
     }
 
-    private void ForgetRecent(object sender, RoutedEventArgs e) => EditRecent(sender, false);
-    private void RemoveRecent(object sender, RoutedEventArgs e) => EditRecent(sender, true);
-
-    private void EditRecent(object sender, bool remove)
+    private void EditRecent(Recent item, bool remove)
     {
-        if (sender is not FrameworkElement { DataContext: Recent item } ||
-            !RecentRows.Items.Contains(item) || pendingRecent != null || call != null || invitation != null) return;
+        if (!RecentRows.Items.Contains(item) || pendingRecent != null || call != null || invitation != null) return;
+        CloseAlias();
         try
         {
             if (remove) QuickIdentity.Recents.Remove(item.Number);

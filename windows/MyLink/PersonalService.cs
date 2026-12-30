@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace MyLink;
 
-internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false, bool NameEvents = false, int DeviceControl = 0);
-internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null, long NameRevision = 0, bool DeviceControl = false, bool DesktopEnrolled = false);
+internal sealed record ServiceInfo(string Product, int Protocol, Guid Instance, bool? Registration, int Collaboration = 0, bool EmailLogin = false, int Quality = 0, bool LiveRename = false, bool NameEvents = false, int DeviceControl = 0, int DeviceNumbers = 0);
+internal sealed record Device(Guid Id, string Name, string Kind, long LastSeen, bool Online, bool Owner, int? Kbps = null, long NameRevision = 0, bool DeviceControl = false, bool DesktopEnrolled = false, string? AssistId = null);
 internal sealed record DirectoryState(string Workspace, Guid Current, bool Owner, Device[] Devices, string? LoginKey);
 internal sealed record Pairing(string Code, long Expires);
 internal enum Entry { Join, Login, Create, Email }
@@ -82,6 +82,7 @@ internal sealed partial class PersonalService(Uri origin)
         await response.Content.ReadFromJsonAsync<T>() ?? throw new JsonException();
 
     public bool SupportsDesktop { get; private set; }
+    public bool SupportsDeviceNumbers { get; private set; }
 
     public async Task<ServiceInfo> Inspect(Profile? expected = null, CancellationToken ct = default)
     {
@@ -94,6 +95,7 @@ internal sealed partial class PersonalService(Uri origin)
         if (expected != null && expected.Instance != info.Instance)
             throw new ClientError("這個網址的服務已更換，未傳送登入資料。請向部署者確認後重新設定。");
         SupportsDesktop = info.DeviceControl == 1;
+        SupportsDeviceNumbers = info.DeviceNumbers == 1;
         supportsSpeed = info.Quality == 1;
         supportsLiveRename = info.LiveRename;
         supportsNameEvents = info.NameEvents;

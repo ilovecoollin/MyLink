@@ -455,6 +455,11 @@ internal static partial class Program
         view.UpdateLayout();
         var tile = FindVisual<Border>(view.Rows, b => b.Focusable &&
             b.DataContext is MainWindow.DeviceCard card && card.Title == name) ?? throw new Exception("Tile not found: " + name);
+        DoubleClickTile(tile);
+    }
+
+    private static void DoubleClickTile(Border tile)
+    {
         var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent };
         typeof(MouseButtonEventArgs).GetProperty(nameof(args.ClickCount))!.SetValue(args, 2);
         tile.RaiseEvent(args);
@@ -595,12 +600,19 @@ internal static partial class Program
         (await http.PostAsJsonAsync("fixture?upgrade", existing)).EnsureSuccessStatusCode();
         var stores = new List<ProfileStore>();
         var windows = new List<MainWindow>();
+        var ids = new List<string>();
         MainWindow Open(FakeSurface fake, bool loopback = true)
         {
             var store = new ProfileStore(Path.GetFullPath($"artifacts/desktop-{Guid.NewGuid():N}.dat"));
             stores.Add(store);
+            var file = Path.GetFullPath($"artifacts/id-{Guid.NewGuid():N}.dat");
+            ids.Add(file);
+            var quick = new AssistIdentity(file);
+            quick.Load();
+            quick.Bind((123456788 + ids.Count).ToString());
             var view = new MainWindow(store, _ => new PersonalService(origin))
             {
+                QuickIdentity = quick,
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
                 RelayReceiver = receiver => DelayRelay(receiver, fake),
@@ -887,6 +899,12 @@ internal static partial class Program
             Expect(b.DisplayOptions.IsVisible && b.UseVirtualDisplay.IsChecked == false &&
                 b.UseVirtualDisplay.IsEnabled, "Display settings should be local and opt-in");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.DeviceControl) == 2, "Missing verified clients");
+            await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(c =>
+                c.Device.Id == member.Current && c.Number == "ID 123 456 790") &&
+                b.Rows.Items.Cast<MainWindow.DeviceCard>().Any(c =>
+                c.Device.Id == original.Current && c.Number == "ID 123 456 789"), "Peer IDs did not sync");
+            Expect(a.Rows.Items.Cast<MainWindow.DeviceCard>().First().Number == "ID 123 456 789", "Lost own ID");
+            Console.WriteLine("PASS personal card IDs synchronized both ways");
             var third = new FakeSurface();
             var c = Open(third, false);
             await c.ResumeProfile(paired);
@@ -894,6 +912,8 @@ internal static partial class Program
                 "Third client did not receive the owner's presence");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d => d.Title == "Code only" && d.Device.Online),
                 "No backup client");
+            await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d =>
+                d.Title == "Code only" && d.Number == "ID 123 456 791"), "Missing paired computer ID");
             Expect(!a.Rows.Items.Cast<MainWindow.DeviceCard>().Single(d => d.Title == "Code only").Device.DeviceControl,
                 "Client flag granted desktop access without email");
             DoubleClick(c, "新辦公室");
@@ -1065,6 +1085,10 @@ internal static partial class Program
             // Once the third computer verifies the mailbox, the two non-owner
             // computers can take turns in either direction without the owner.
             await c.ResumeProfile(paired with { Session = null });
+            await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Any(d =>
+                d.Title == "Code only" && !d.Device.Online && d.Number == "ID 123 456 791"),
+                "Disconnected peer lost its ID");
+            Console.WriteLine("PASS offline ID preserved on device card");
             c.DeviceBox.Text = "Code only";
             await Verify(c);
             b.AllowDesktop.IsChecked = true;
@@ -1156,6 +1180,7 @@ internal static partial class Program
         {
             foreach (var window in windows) window.Close();
             foreach (var store in stores) store.Forget();
+            foreach (var file in ids) File.Delete(file);
         }
     }
 }

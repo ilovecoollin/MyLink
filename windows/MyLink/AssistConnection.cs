@@ -10,6 +10,7 @@ namespace MyLink;
 // first network request so an interrupted registration is always idempotent.
 internal sealed class AssistIdentity(string path)
 {
+    internal RecentConnections Recents { get; } = new(path + ".recent");
     internal static AssistIdentity Default => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "Client", "assist.dat"));
     private sealed record State(string Secret, string? Number, bool Paused, string[] Blocked,
@@ -122,14 +123,15 @@ internal sealed class AssistConnection : IDisposable
     public bool Connected => !disposed && socket.State == WebSocketState.Open;
     public bool SupportsAccess { get; private set; }
 
-    public async Task Run(Uri uri, AssistIdentity identity, Action online, Action<AssistEvent> signal,
-        Action<byte[]> receive)
+    // Personal mode only needs the ID. Closing immediately after hello never
+    // handles invitations, enables password access or changes the chosen mode.
+    internal async Task Register(Uri uri, AssistIdentity identity, CancellationToken ct)
     {
         if (uri != Center && !(uri.Scheme == "ws" && uri.IsLoopback)) throw new InvalidDataException();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + identity.Load());
         socket.Options.SetRequestHeader("X-MyLink-Access", "srp1");
         socket.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         await socket.ConnectAsync(uri, Transport, deadline.Token);
         var hello = await Receive(deadline.Token);
@@ -137,6 +139,13 @@ internal sealed class AssistConnection : IDisposable
         if (hello.Binary || Parse(hello.Bytes) is not { Type: "hello" } welcome) throw new InvalidDataException();
         identity.Bind(welcome.Number);
         SupportsAccess = welcome.Access;
+    }
+
+    public async Task Run(Uri uri, AssistIdentity identity, Action online, Action<AssistEvent> signal,
+        Action<byte[]> receive)
+    {
+        await Register(uri, identity, CancellationToken.None);
+        if (disposed) return;
         online();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         var pulse = Pulse(timer,lifetime.Token);

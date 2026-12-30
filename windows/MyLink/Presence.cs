@@ -183,8 +183,20 @@ internal sealed partial class PersonalService
         }
     }
 
+    private static async Task ReportNumber(LiveConnection connection, Func<CancellationToken,Task<string?>> getId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var number = await getId(ct);
+            if (!ct.IsCancellationRequested && AssistIdentity.Valid(number))
+                await connection.Send("device-id:" + number, ct);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { /* optional, retry on reconnect */ }
+    }
+
     public async Task Watch(Profile profile, Action<Device[]> update, Action interrupted, CancellationToken ct,
-        Action<byte[], bool>? desktop = null)
+        Action<byte[], bool>? desktop = null, Func<CancellationToken,Task<string?>>? getId = null)
     {
         int seconds = 1;
         while (!ct.IsCancellationRequested)
@@ -214,6 +226,8 @@ internal sealed partial class PersonalService
                 var heartbeat = KeepAlive(socket, connection, profile, false, stream.Token);
                 var speed = supportsSpeed ? KeepAlive(socket, connection, profile, true, stream.Token) : Task.CompletedTask;
                 var names = supportsNameEvents ? connection.FollowNames(this, profile, stream.Token) : Task.CompletedTask;
+                var number = share && SupportsDeviceNumbers && getId != null
+                    ? ReportNumber(connection, getId, stream.Token) : Task.CompletedTask;
                 try
                 {
                     while (!ct.IsCancellationRequested)
@@ -236,7 +250,7 @@ internal sealed partial class PersonalService
                     connections.TryRemove(new KeyValuePair<ConnectionKey, LiveConnection>(profile.Connection, connection));
                     connection.Disconnected();
                     stream.Cancel();
-                    await Task.WhenAll(heartbeat, speed, names);
+                    await Task.WhenAll(heartbeat, speed, names, number);
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or WebSocketException or IOException

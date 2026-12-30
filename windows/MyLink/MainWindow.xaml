@@ -266,7 +266,11 @@
                     <TextBox x:Name="AssistInput" FontFamily="Consolas" FontSize="20" MaxLength="18"
                              KeyDown="AssistKey" AutomationProperties.Name="對方的九位數 ID" InputMethod.IsInputMethodEnabled="False"/>
                   </DockPanel>
-                  <CheckBox x:Name="UseAccess" Content="使用密碼連線" Click="UseAccessClick" Margin="0,10,0,0" FontSize="14"/>
+                  <WrapPanel>
+                    <CheckBox x:Name="UseAccess" Content="使用密碼連線" Click="UseAccessClick" Margin="0,10,20,0" FontSize="14"/>
+                    <CheckBox x:Name="RememberAccess" Content="在這台電腦記住密碼" Margin="0,10,0,0" FontSize="14"
+                              Visibility="Collapsed" ToolTip="只在信任的 Windows 帳戶使用。能使用此帳戶的人也可雙擊連線。"/>
+                  </WrapPanel>
                   <PasswordBox x:Name="AccessPassword" MaxLength="256" KeyDown="AssistKey" Visibility="Collapsed"
                                AutomationProperties.Name="對方的無人值守密碼" Margin="0,8,0,0"/>
                   <TextBlock x:Name="AssistHint" Style="{StaticResource Note}" FontSize="14" Text="輸入對方提供的 9 位數 ID，等待對方同意。" Margin="0,7,0,0"/>
@@ -490,10 +494,9 @@
                               </Style>
                             </Border.Style>
                             <Grid>
-                              <TextBlock Text="{Binding Badge}" Margin="12,9" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
-                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="White" FontSize="43" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                              <TextBlock Text="雙擊開啟遠端桌面" Foreground="White" FontSize="12"
-                                         HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,6">
+                              <TextBlock Text="{Binding Badge}" Margin="12,8" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                              <TextBlock Text="雙擊連線" Foreground="White" FontSize="12"
+                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,12,0">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed"/>
@@ -505,6 +508,10 @@
                                   </Style>
                                 </TextBlock.Style>
                               </TextBlock>
+                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" Foreground="White" FontSize="38"
+                                         VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,7"/>
+                              <TextBlock Text="{Binding Number}" Foreground="White" FontSize="16" FontFamily="Consolas, Microsoft JhengHei UI"
+                                         FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,7"/>
                             </Grid>
                           </Border>
                           <StackPanel Margin="14,10,10,10">
@@ -535,6 +542,55 @@
                 </WrapPanel>
                 <TextBlock Text="速率為電腦到個人雲端的下載估計值。最小化到通知區會保持連線，關閉後會離線。" Style="{StaticResource Note}" FontSize="13"/>
               </StackPanel>
+              </StackPanel>
+              <StackPanel x:Name="RecentSection" Visibility="Collapsed" Margin="0,18,0,0">
+                <TextBlock Text="最近連線" FontWeight="Bold" FontSize="19"/>
+                <TextBlock x:Name="RecentHint" Style="{StaticResource Note}" FontSize="13" Margin="0,3,0,10"/>
+                <ItemsControl x:Name="RecentRows" Margin="0,0,-12,0">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Width="244" Margin="0,0,12,12" BorderBrush="#D6E2F7" BorderThickness="1" CornerRadius="12">
+                        <StackPanel>
+                          <Border Background="#254EAE" CornerRadius="11,11,0,0" Cursor="Hand" Focusable="True"
+                                  MouseLeftButtonDown="RecentMouseDown" KeyDown="RecentKeyDown"
+                                  AutomationProperties.Name="{Binding Label}" ToolTip="{Binding Hint}" Padding="13,11">
+                            <DockPanel>
+                              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" VerticalAlignment="Center" FontSize="30"
+                                         Margin="0,0,13,0" Foreground="White"/>
+                              <StackPanel>
+                                <TextBlock Text="{Binding Label}" Foreground="White" FontFamily="Consolas" FontSize="18" FontWeight="Bold"/>
+                                <TextBlock Text="{Binding Hint}" Foreground="#E4EDFF" FontSize="12" Margin="0,2,0,0"/>
+                              </StackPanel>
+                            </DockPanel>
+                          </Border>
+                          <DockPanel Margin="11,8,11,3">
+                            <TextBlock Text="{Binding Mode}" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding LastUsed}" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource Quiet}"/>
+                          </DockPanel>
+                          <DockPanel Margin="6,1,6,6">
+                            <Button Content="移除紀錄" Click="RemoveRecent" DockPanel.Dock="Right" FontSize="12"
+                                    Foreground="#A62835" Background="Transparent" Padding="6,4" ToolTip="一併清除本機記住的密碼"/>
+                            <Button Content="忘記密碼" Click="ForgetRecent" HorizontalAlignment="Left" FontSize="12"
+                                    Background="Transparent" Padding="6,4">
+                              <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                  <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Remembered}" Value="False">
+                                      <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                  </Style.Triggers>
+                                </Style>
+                              </Button.Style>
+                            </Button>
+                          </DockPanel>
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

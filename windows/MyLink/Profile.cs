@@ -42,6 +42,7 @@ internal sealed record Profile(string Address, Guid Instance, string? Browser = 
 // The only persisted secrets are two random opaque cookies, never the administrator or activation key.
 internal sealed class ProfileStore(string path)
 {
+    internal AssistIdentity Companion => new(path + ".assist");
     public static ProfileStore Default => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "Client", "personal.dat"));
 

@@ -23,9 +23,34 @@ public partial class MainWindow
         internal AssistPassword.Host? HostAuth;
         internal AssistPassword.Viewer? ViewerAuth;
         internal System.Security.SecureString? Supplied;
+        internal byte[]? Remember;
+        internal bool FromSaved;
     }
 
-    internal AssistIdentity QuickIdentity { get; init; } = AssistIdentity.Default;
+    internal AssistIdentity QuickIdentity { get; init; }
+    private readonly bool registerNumber;
+    private CancellationTokenSource? registration;
+
+    private async Task<string?> PersonalNumber(CancellationToken ct)
+    {
+        if (QuickIdentity.Number != null) return QuickIdentity.Number;
+        if (!registerNumber && !AssistUri.IsLoopback) return null;
+        QuickIdentity.Load();
+        while (QuickIdentity.Number == null && !ct.IsCancellationRequested)
+        {
+            if (!QuickMode)
+            {
+                using var link = new AssistConnection();
+                using var source = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                registration = source;
+                try { await link.Register(AssistUri, QuickIdentity, source.Token); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { /* personal devices stay online */ }
+                finally { if (registration == source) registration = null; }
+            }
+            if (QuickIdentity.Number == null) await Task.Delay(TimeSpan.FromMinutes(1), ct);
+        }
+        return QuickIdentity.Number;
+    }
     internal Uri AssistUri { get; init; } = AssistConnection.Center;
     private AssistConnection? assist;
     private CancellationTokenSource? assistLoop;
@@ -64,6 +89,7 @@ public partial class MainWindow
             SideNote.Visibility = VisibleIf(!QuickMode);
         AccountActions.Visibility = VisibleIf(!QuickMode && DevicesPage.Visibility == Visibility.Visible);
         AssistSwitch.Visibility = VisibleIf(!QuickMode);
+        RefreshRecent();
         Scroll.ScrollToTop();
         Notice();
     }
@@ -75,6 +101,7 @@ public partial class MainWindow
             Notice("請先結束目前的操作或取消配對碼，再開啟快速協助。",true);
             return;
         }
+        registration?.Cancel();
         assistLoop = new();
         ShowMode();
         offerClock.Tick += CheckOffer;
@@ -86,6 +113,7 @@ public partial class MainWindow
     private void LeaveAssist()
     {
         if (assistLoop == null) return;
+        pendingRecent = null;
         if (call?.Quick == true) EndDesktop(false);
         ClearInvitation();
         offerClock.Tick -= CheckOffer;
@@ -122,7 +150,10 @@ public partial class MainWindow
                     online = true;
                     delay = 2;
                     AssistInfo.Text = "";
+                    var selected = pendingRecent;
+                    pendingRecent = null;
                     RefreshAssist();
+                    if (selected != null) ConnectRecent(selected);
                 }, msg => {
                     if (link == assist && !ct.IsCancellationRequested) AssistMessage(msg);
                 }, packet => {
@@ -146,6 +177,7 @@ public partial class MainWindow
                 link.Dispose();
                 if (assist == link)
                 {
+                    pendingRecent = null; // never retry a saved password on automatic reconnect
                     online = false;
                     if (call?.Quick == true) EndDesktop(false);
                     ClearInvitation();
@@ -165,6 +197,7 @@ public partial class MainWindow
         bool free = invitation == null && call == null && !EditingAccess;
         AssistSwitch.IsEnabled = PersonalMode.IsEnabled = free;
         if (!QuickMode) return;
+        RefreshRecent();
         RefreshAccess(free);
         AssistState.Text = CanAssist ? "●  已連線" : "連線中…";
         MyAssistId.Text = QuickIdentity.Number is { } id ? AssistIdentity.Format(id) : "--- --- ---";
@@ -205,19 +238,40 @@ public partial class MainWindow
         if (e.Key == Key.Enter) { e.Handled = true; RequestAssist(sender,e); }
     }
 
-    private void RequestAssist(object sender, RoutedEventArgs e)
+    private void RequestAssist(object sender, RoutedEventArgs e) => DialNumber(null);
+
+    private void DialNumber(RecentConnections.Entry? recent)
     {
-        if (!CanAssist || call != null || invitation != null || busy || EditingAccess) return;
+        if (!CanAssist || call != null || invitation != null || busy || EditingAccess || pendingRecent != null) return;
         Notice();
-        var number = AssistInput.Text.Replace(" ","").Replace("-","");
+        var number = recent?.Number ?? AssistInput.Text.Replace(" ","").Replace("-","");
         if (!AssistIdentity.Valid(number) || number == QuickIdentity.Number || QuickIdentity.Blocked(number))
         {
             AssistInfo.Text = number == QuickIdentity.Number ? "請輸入另一台電腦的 ID。" :
                 QuickIdentity.Blocked(number) ? "你已封鎖這個 ID。" : "請輸入 9 位數字，例如 382 615 947。";
             return;
         }
-        bool password = UseAccess.IsChecked == true;
-        var supplied = password ? AccessPassword.SecurePassword : null;
+        bool password = recent?.Password ?? (UseAccess.IsChecked == true);
+        System.Security.SecureString? supplied = null;
+        byte[]? remember = recent?.ProtectedPassword;
+        try
+        {
+            if (password)
+            {
+                supplied = recent is { Remembered:true }
+                    ? RecentConnections.Open(QuickIdentity.Number!, recent) : AccessPassword.SecurePassword;
+                if (recent == null && RememberAccess.IsChecked == true && supplied.Length != 0)
+                    remember = RecentConnections.Protect(QuickIdentity.Number!, number, supplied);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            supplied?.Dispose();
+            RefreshAccessChoice();
+            AssistInfo.Text = "無法使用本機記住的密碼，請重新輸入。";
+            AccessPassword.Focus();
+            return;
+        }
         if (supplied != null && (assist?.SupportsAccess != true || supplied.Length == 0))
         {
             supplied.Dispose();
@@ -229,6 +283,8 @@ public partial class MainWindow
         var pending = new Invitation(id,number,null,null) {
             Password = password,
             Supplied = supplied,
+            Remember = remember,
+            FromSaved = recent?.Remembered == true,
             Cipher = new DesktopCipher(AssistConnection.Protocol,id,true)
         };
         BeginInvitation(pending);
@@ -246,6 +302,7 @@ public partial class MainWindow
     private void BeginInvitation(Invitation pending)
     {
         AccessPassword.Clear();
+        RememberAccess.IsChecked = false;
         invitation = pending;
         RefreshAssist();
         CheckOffer(null,EventArgs.Empty);
@@ -353,9 +410,18 @@ public partial class MainWindow
         if (msg.Type is "ended" or "expired" or "idle" or "unavailable")
         {
             bool passwordFailed = invitation is {Viewer:true, Password:true};
+            var failed = invitation;
             if (invitation?.Id == msg.Id) ClearInvitation();
             else if (call is {Quick:true} active && active.Id == msg.Id) EndDesktop(false);
             else return;
+            if (msg.Type == "ended" && failed is { FromSaved:true, ViewerAuth:not null })
+            {
+                try { QuickIdentity.Recents.Forget(failed.Peer); RefreshRecent(); }
+                catch { Notice("無法清除已失效的密碼，請手動按「忘記密碼」。", true); }
+                AssistInfo.Text = "記住的密碼未通過驗證。請核對 ID 並重新輸入密碼。";
+                AccessPassword.Focus();
+                return;
+            }
             AssistInfo.Text = passwordFailed ? "密碼連線失敗。請確認 ID、密碼及對方是否開啟無人值守，稍後再試。" : msg.Type switch {
                 "idle" => "閒置 30 分鐘，已結束協助。",
                 "expired" => "請求已逾時，請重新連線。",
@@ -386,8 +452,14 @@ public partial class MainWindow
         try
         {
             var current = StartDesktop(req.Id,peer,req.Viewer,cipher,!msg.Control.Value,req.Password);
+            if (req.Viewer)
+            {
+                var number = req.Peer;
+                var secret = req.Remember;
+                current.FirstFrame = () => RememberConnection(number, current.PasswordAccess, secret);
+            }
             RefreshAssist();
-            AssistInfo.Text = req.Password ? $"{peer.Name}  ·  無人值守連線中，結束後再連線需重新輸入密碼。" :
+            AssistInfo.Text = req.Password ? $"{peer.Name}  ·  無人值守連線中。" :
                 $"{peer.Name}  ·  {(current.ViewOnly ? "僅觀看" : "遠端控制")}  ·  本次同意僅適用這次連線。";
             ReadyDesktop(current,30);
         }

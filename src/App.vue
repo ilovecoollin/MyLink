@@ -448,6 +448,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="info">
             <h2>{{ d.name }} <span v-if="d.id === session.current">本機</span></h2>
+            <p v-if="d.assistId">ID {{ d.assistId.match(/.{3}/g)?.join(" ") }}</p>
             <p>
               {{ d.owner ? "管理者" : "個人裝置"
               }}<template v-if="live && !d.online"> · {{ ago(d.lastSeen) }}</template>

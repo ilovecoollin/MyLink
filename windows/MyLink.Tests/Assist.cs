@@ -53,6 +53,14 @@ internal static partial class Program
             Expect(a.RemoteWindow == null && !b.HostControlsAvailable,"Pre-consent sharing");
             await Until(()=>b.ControlAssist.IsEnabled,"Approval did not become available");
         }
+        static void OpenCard(MainWindow view, string number)
+        {
+            view.UpdateLayout();
+            var tile = FindVisual<Border>(view.RecentRows, b => b.Focusable &&
+                b.DataContext is RecentConnections.Entry entry && entry.Number == number);
+            Expect(tile?.IsVisible == true, "Missing history card");
+            DoubleClickTile(tile!);
+        }
         async Task Accept(MainWindow a,MainWindow b,bool control)
         {
             await Click(b,control?b.ControlAssist:b.ViewAssist);
@@ -76,11 +84,21 @@ internal static partial class Program
         }
         try
         {
+            // A personal-only install can reserve its number without accepting
+            // invitations or opening a remote session. Quick Assist reuses it.
+            var personalId = new AssistIdentity(Path.Combine(dir, "a.dat"));
+            if (uri.IsLoopback)
+            {
+                using var registration = new AssistConnection();
+                await registration.Register(uri,personalId,CancellationToken.None);
+                Expect(AssistIdentity.Valid(personalId.Number) && !personalId.PreferQuick, "ID registration failed");
+            }
             var left = new FakeSurface();
             var right = new FakeSurface();
             var a = await Open("a",left);
             var b = await Open("b",right);
             var number = a.QuickIdentity.Number;
+            if (uri.IsLoopback) Expect(number == personalId.Number, "Personal and Quick IDs differ");
             Expect(AssistIdentity.Valid(number) && number!=b.QuickIdentity.Number,"Duplicate/invalid IDs");
             a.Close();
             devices.Remove(a);
@@ -98,6 +116,7 @@ internal static partial class Program
             if (uri.IsLoopback) Preview(b,"assist-consent");
             await Click(b,b.RejectAssist);
             await Until(()=>a.AssistDial.IsVisible,"Reject did not end request");
+            Expect(a.RecentRows.Items.Count == 0 && b.RecentRows.Items.Count == 0,"Rejected request recorded");
             Expect(right.CloudFrames+right.DirectFrames==0 && right.Inputs.Count==0,"Data before consent");
             Console.WriteLine("PASS fixed ID, isolated Personal mode, self, deny and no pre-approval capture");
             await Ask(b,a);
@@ -109,6 +128,7 @@ internal static partial class Program
             Expect(left.DirectFrames>0 && b.RemoteWindow!.Direct,"LAN not selected");
             await Click(a,a.StopControl);
             await Until(()=>b.RemoteWindow==null && !a.HostControlsAvailable,"Stop failed");
+            Expect(b.RecentRows.Items.Count == 1 && a.RecentRows.Items.Count == 0,"Inbound history or lost success");
             Console.WriteLine("PASS attended control, encrypted loopback LAN, keyboard/mouse and host stop");
             direct=false;
             await Task.Delay(3600);
@@ -122,13 +142,16 @@ internal static partial class Program
             await Click(a,a.RemoteWindow!.Disconnect);
             await Until(()=>!b.HostControlsAvailable,"Viewer did not stop");
             Console.WriteLine("PASS relay view-only, controls disabled and viewer stop");
-            await Ask(b,a);
+            OpenCard(b,a.QuickIdentity.Number!);
+            await Until(()=>a.AssistOffer.IsVisible && a.ControlAssist.IsEnabled, "Recent bypassed or lost consent");
+            Expect(b.RemoteWindow == null && !a.HostControlsAvailable, "Shortcut granted permission");
             await Accept(b,a,true);
             Wheel(b);
             await Until(()=>left.Inputs.Count(i=>i.Action==DesktopAction.Wheel)>=2,"No relay input");
             a.Close();
             devices.Remove(a);
             await Until(()=>b.RemoteWindow==null,"Lost host kept session",260);
+            Expect(b.RecentRows.Items.Count == 1, "Duplicate recent device");
             Console.WriteLine("PASS relay input, exit and session revocation");
             a=await Open("a",left);
             await Ask(b,a);
@@ -166,11 +189,13 @@ internal static partial class Program
                 AssistPassword.Valid("中英文輸入測A！") && !AssistPassword.Valid("A!abcde") &&
                 !AssistPassword.Valid("Aabcde12") && !AssistPassword.Valid("abc!defg") &&
                 !AssistPassword.Valid("Abcdefg "),"Incorrect password policy");
-            async Task Dial(string value, bool ok)
+            async Task Dial(string value, bool ok, bool remember=false)
             {
                 viewer.UseAccess.IsChecked = true;
                 viewer.UseAccess.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 viewer.AssistInput.Text = host.MyAssistId.Text;
+                Expect(viewer.RememberAccess.IsVisible && viewer.RememberAccess.IsChecked == false, "Remember not opt-in");
+                viewer.RememberAccess.IsChecked = remember;
                 viewer.AccessPassword.Password = value;
                 await Click(viewer,viewer.DialAssist);
                 Expect(viewer.AccessPassword.Password.Length==0,"Password still on screen");
@@ -208,7 +233,9 @@ internal static partial class Program
             host.DisplayReady(new TestDisplayLink {Headless=true},false);
             Expect(host.QuickIdentity.Number==savedNumber && host.QuickIdentity.Credential!=null,"Settings lost");
             if (uri.IsLoopback) Preview(host,"access-enabled");
-            await Dial(updated,false);
+            await Dial(updated,false,true);
+            Expect(viewer.RecentRows.Items.Count == 0 && !File.Exists(Path.Combine(dir,"viewer.dat.recent")),
+                "Wrong password stored");
             Expect(hostSurface.CloudFrames+hostSurface.DirectFrames==0 && hostSurface.Inputs.Count==0 &&
                 hostSurface.Audio==null && viewerSurface.Audio==null &&
                 host.AssistInfo.Text.Contains("失敗"),"Wrong password reached desktop or no authentication attempt");
@@ -216,7 +243,7 @@ internal static partial class Program
             await Task.Delay(3700);
             direct=true;
             host.WindowState=WindowState.Minimized;
-            await Dial(password,true);
+            await Dial(password,true,true);
             await Until(()=>viewer.RemoteWindow?.Direct==true && viewer.RemoteWindow.ShortcutsReady,"Password LAN unavailable");
             await VerifyDefaultSound(viewer,host,hostSurface,mute:false);
             Expect(host.InTray && !host.IsVisible,"Automatic audio restored the host window");
@@ -259,14 +286,54 @@ internal static partial class Program
             Console.WriteLine("PASS password session, virtual display, title bar fallback, minimize, audio, tray stop and input");
             await Click(host,host.StopControl);
             await Until(()=>viewer.RemoteWindow==null,"Host stop did not revoke access");
+            var history = Path.Combine(dir,"viewer.dat.recent");
+            var encoded = File.ReadAllBytes(history);
+            Expect(encoded.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(password)) < 0 &&
+                !System.Text.Encoding.UTF8.GetString(encoded).Contains(password), "Plaintext history");
+            viewer.Close();
+            devices.Remove(viewer);
+            viewer = await Open("viewer",viewerSurface);
+            Expect(viewer.RecentRows.Items.Count == 1 && viewer.QuickIdentity.Recents.Items.Single().Remembered,
+                "Remembered ID lost on restart");
+            var savedEntry = viewer.QuickIdentity.Recents.Items.Single();
+            try
+            {
+                using var wrong = RecentConnections.Open(viewer.QuickIdentity.Number!,
+                    savedEntry with { Number = b.QuickIdentity.Number! });
+                throw new Exception("Remembered password reused for another ID");
+            }
+            catch (System.Security.Cryptography.CryptographicException) { }
+            viewer.Scroll.ScrollToBottom();
+            if (uri.IsLoopback) Preview(viewer,"assist-recent");
+            // Simulate the underlying personal page with no real profile or
+            // live personal service. Exercise the actual switch and reconnect.
+            viewer.WelcomePage.Visibility = Visibility.Collapsed;
+            viewer.DevicesPage.Visibility = Visibility.Visible;
+            await Click(viewer,viewer.PersonalMode);
+            Expect(viewer.DevicesPage.IsVisible && viewer.RecentSection.IsVisible,"Personal page lost history");
+            await Task.Delay(3700);
+            OpenCard(viewer,savedNumber!);
+            await Until(()=>viewer.RemoteWindow?.HasFrame==true,"Stored password did not connect",360);
+            Expect(!host.AssistOffer.IsVisible && host.SharingLabel.Text.Contains("無人值守") &&
+                viewer.AccessPassword.Password.Length == 0,"Incorrect saved session");
+            await Click(host,host.StopControl);
+            await Until(()=>viewer.RemoteWindow==null,"Saved password call did not close");
+            Console.WriteLine("PASS protected history after restart, Personal shortcut, double-click and fresh host verification");
             await Click(host,host.EditAccess);
             await SetPassword(updated);
             Console.WriteLine("PASS minimized password access, LAN input, local stop and password change");
             await Task.Delay(3700);
-            await Dial(password,false);
+            OpenCard(viewer,savedNumber!);
+            await Until(()=>viewer.AssistDial.IsVisible && !viewer.QuickIdentity.Recents.Items.Single().Remembered,
+                "Password change left stale credential");
+            Expect(!host.AssistOffer.IsVisible && viewer.RemoteWindow == null, "Downgraded saved password");
+            OpenCard(viewer,savedNumber!);
+            Expect(viewer.UseAccess.IsChecked==true && viewer.AccessPassword.IsVisible && viewer.AssistDial.IsVisible,
+                "Did not ask for password after change");
+            if (uri.IsLoopback) Preview(viewer,"assist-remember");
             await Task.Delay(3700);
             direct=false;
-            await Dial(updated,true);
+            await Dial(updated,true,true);
             Expect(viewer.RemoteWindow is {Direct:false},"Relay unavailable");
             Expect(viewer.RemoteWindow!.ScalePicker.SelectedIndex==(int)DesktopScale.Fit,"New call retained prior zoom");
             await VerifyDefaultSound(viewer,host,hostSurface,mute:true);
@@ -280,6 +347,13 @@ internal static partial class Program
             await Click(host,host.DisableAccess);
             await Until(()=>viewer.RemoteWindow==null && !host.HostControlsAvailable,"Disable did not stop session");
             Expect(host.QuickIdentity.Credential==null,"Disable did not remove verifier");
+            viewer.UpdateLayout();
+            await Click(viewer,FindVisual<Button>(viewer.RecentRows,b=>Equals(b.Content,"忘記密碼"))!);
+            Expect(!new RecentConnections(history).Items.Single().Remembered,"Forget failed");
+            viewer.UpdateLayout();
+            await Click(viewer,FindVisual<Button>(viewer.RecentRows,b=>Equals(b.Content,"移除紀錄"))!);
+            Expect(new RecentConnections(history).Items.Count == 0 && !viewer.RecentSection.IsVisible,"Remove failed");
+            Console.WriteLine("PASS no automatic retries, consent still required, forgot password and removed history");
             await Task.Delay(3700);
             await Dial(updated,false);
             viewer.UseAccess.IsChecked=false;
@@ -304,7 +378,11 @@ internal static partial class Program
         finally
         {
             foreach(var view in devices) view.Close();
-            foreach(var name in new[]{"a.dat","b.dat","host.dat","viewer.dat"}) File.Delete(Path.Combine(dir,name));
+            foreach(var name in new[]{"a.dat","b.dat","host.dat","viewer.dat"})
+            {
+                File.Delete(Path.Combine(dir,name));
+                File.Delete(Path.Combine(dir,name+".recent"));
+            }
             Directory.Delete(dir);
         }
     }

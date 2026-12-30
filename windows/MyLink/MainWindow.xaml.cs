@@ -33,6 +33,8 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(ProfileStore.Default, address => new PersonalService(Profile.Parse(address)))
     {
+        QuickIdentity = AssistIdentity.Default;
+        registerNumber = true;
         Loaded += FirstLoad;
     }
 
@@ -40,6 +42,7 @@ public partial class MainWindow : Window
         DeploymentWizard? wizard = null, Action<Uri>? launch = null)
     {
         this.store = store;
+        QuickIdentity = store.Companion;
         this.open = open;
         this.wizard = wizard ?? new DeploymentWizard(Path.Combine(AppContext.BaseDirectory, "Deploy"));
         this.launch = launch ?? (uri => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose());
@@ -149,6 +152,7 @@ public partial class MainWindow : Window
         foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
         AccountActions.Visibility = VisibleIf(panel == DevicesPage);
+        RefreshRecent();
         Scroll.ScrollToTop();
         Notice();
     }
@@ -403,7 +407,7 @@ public partial class MainWindow : Window
                 if (ct.IsCancellationRequested) return;
                 Connection("正在重連");
                 RenderRows(directory!.Devices);
-            }, ct, RelayReceiver?.Invoke(DesktopMessage) ?? DesktopMessage);
+            }, ct, RelayReceiver?.Invoke(DesktopMessage) ?? DesktopMessage, PersonalNumber);
         }
         catch (Exception ex)
         {
@@ -447,6 +451,8 @@ public partial class MainWindow : Window
         Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
         var ordered = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
             .ThenByDescending(d => d.LastSeen).ToArray();
+        if (ordered.FirstOrDefault()?.Id == me && QuickIdentity.Number is { } ownId)
+            ordered[0] = ordered[0] with { AssistId = ownId };
         // Keep the rendered controls (and their open tooltips) attached on a
         // rename. Only a membership/order change needs a different item list.
         if (Rows.ItemsSource is DeviceCard[] cards &&

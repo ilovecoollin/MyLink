@@ -23,6 +23,7 @@ public partial class MainWindow
         public DesktopWindow Window => ViewerWindow ?? throw new InvalidOperationException("Viewer window required");
         public LocalVideoWindow? Player;
         public bool Quick { get; } = assistCipher != null;
+        public Action? FirstFrame;
         public bool PasswordAccess { get; init; }
         public bool ViewOnly { get; } = viewOnly;
         // Only the locally verified session can grant audio. An ordinary
@@ -180,6 +181,7 @@ public partial class MainWindow
     {
         var instance = assistCipher == null ? target!.Instance : AssistConnection.Protocol;
         var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password };
+        RefreshRecent();
         if (!viewer)
         {
             // Snapshot the saved policy. Never allow a remote change to extend this call.
@@ -316,6 +318,8 @@ public partial class MainWindow
     {
         if (call is not { } current) return;
         call = null;
+        current.FirstFrame = null;
+        RefreshRecent();
         ClearNavigation();
         CloseSound(current);
         display?.Release();
@@ -916,6 +920,11 @@ public partial class MainWindow
                         video ? Stopwatch.GetElapsedTime(begin, current.Codec.DecodeCompleted).TotalMilliseconds : decodeMs, begin);
                 }
                 current.Window.Display(frame, elapsed, data.Length);
+                if (current.FirstFrame is { } first && current.Window.HasFrame && call == current)
+                {
+                    current.FirstFrame = null;
+                    first();
+                }
                 if (video) current.Window.NotifyVideo(data, current.Codec);
             }
             // Drain any outstanding relay request before the LAN switch.

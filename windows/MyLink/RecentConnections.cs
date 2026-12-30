@@ -1,0 +1,110 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace MyLink;
+
+// Only outgoing connections. A peer's number always comes from the authenticated
+// Quick Assist call, never from a name or an ID advertised by a personal service.
+internal sealed class RecentConnections(string path)
+{
+    internal sealed record Entry(string Number, DateTimeOffset Seen, bool Password, byte[]? ProtectedPassword)
+    {
+        public string Label => "ID " + AssistIdentity.Format(Number);
+        public string LastUsed => Seen.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
+        public bool Remembered => ProtectedPassword != null;
+        public string Mode => Remembered ? "已記住密碼" : Password ? "需輸入密碼" : "需對方同意";
+        public string Hint => Remembered ? "雙擊自動連線" : Password ? "雙擊輸入密碼" : "雙擊請求協助";
+    }
+
+    private const int Capacity = 30;
+    private Entry[]? entries;
+    internal IReadOnlyList<Entry> Items => entries ??= Read();
+
+    private Entry[] Read()
+    {
+        if (!File.Exists(path)) return [];
+        if (new FileInfo(path).Length > 131072) throw new InvalidDataException();
+        var bytes = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+        try
+        {
+            var items = JsonSerializer.Deserialize<Entry[]>(bytes) ?? throw new InvalidDataException();
+            if (items.Length > Capacity || items.Any(e => e == null || !AssistIdentity.Valid(e.Number) ||
+                e.ProtectedPassword is { Length: 0 or > 2048 } || (e.Remembered && !e.Password)) ||
+                items.DistinctBy(e => e.Number).Count() != items.Length) throw new InvalidDataException();
+            return items;
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private void Save(Entry[] items)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(items);
+        var temp = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(temp, ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
+            File.Move(temp, path, true);
+            entries = items;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            File.Delete(temp);
+        }
+    }
+
+    internal void Connected(string number, bool password, byte[]? secret)
+    {
+        if (!AssistIdentity.Valid(number)) throw new InvalidDataException();
+        var old = Items.FirstOrDefault(i => i.Number == number);
+        // An attended session must not discard a previous explicit opt-in.
+        if (!password) secret = old?.ProtectedPassword;
+        var next = new Entry(number, DateTimeOffset.UtcNow, password || secret != null, secret);
+        Save(Items.Where(i => i.Number != number).Prepend(next).Take(Capacity).ToArray());
+    }
+
+    internal void Forget(string number) =>
+        Save(Items.Select(i => i.Number == number ? i with { ProtectedPassword = null } : i).ToArray());
+
+    internal void Remove(string number) => Save(Items.Where(i => i.Number != number).ToArray());
+
+    private static byte[] Scope(string local, string remote) =>
+        Encoding.ASCII.GetBytes($"MyLink.Quick.v1/{local}/{remote}");
+
+    // Keep each saved password protected even while the list is displayed.
+    internal static byte[] Protect(string local, string remote, SecureString password)
+    {
+        var bytes = new byte[password.Length * 2];
+        var ptr = Marshal.SecureStringToGlobalAllocUnicode(password);
+        try
+        {
+            Marshal.Copy(ptr, bytes, 0, bytes.Length);
+            return ProtectedData.Protect(bytes, Scope(local, remote), DataProtectionScope.CurrentUser);
+        }
+        finally
+        {
+            Marshal.ZeroFreeGlobalAllocUnicode(ptr);
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    internal static SecureString Open(string local, Entry entry)
+    {
+        var bytes = ProtectedData.Unprotect(entry.ProtectedPassword!, Scope(local, entry.Number),
+            DataProtectionScope.CurrentUser);
+        try
+        {
+            if (bytes.Length is 0 or > 512 || bytes.Length % 2 != 0) throw new InvalidDataException();
+            var password = new SecureString();
+            foreach (char c in MemoryMarshal.Cast<byte,char>(bytes)) password.AppendChar(c);
+            password.MakeReadOnly();
+            return password;
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+}

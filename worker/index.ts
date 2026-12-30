@@ -17,7 +17,7 @@ interface Env extends MailEnv {
 }
 type Input = Record<string, unknown>
 type User = { id: string; space: string; owner: number; expires: number }
-type Link = User & DesktopLink & { connected: number; kbps?: number; measured?: number; sessionHash?: string }
+type Link = User & DesktopLink & { connected: number; kbps?: number; measured?: number; sessionHash?: string; canReportId?: boolean }
 const DAY = 86_400_000
 const PAIR_MS = 5 * 60_000
 const IDLE_MS = 100_000
@@ -158,6 +158,9 @@ export class Registry extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS desktop_sessions (
         device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, session TEXT NOT NULL, account TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS device_numbers (
+        device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, number TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS pairs (
         space TEXT PRIMARY KEY REFERENCES spaces(id), code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
       );
@@ -190,6 +193,7 @@ export class Registry extends DurableObject<Env> {
           desktop: 1,
           desktopIdle: 1,
           deviceControl: 1,
+          deviceNumbers: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,
           signedIn: Boolean(cookie(request, "session")),
@@ -273,6 +277,7 @@ export class Registry extends DurableObject<Env> {
             request.headers.get("X-MyLink-Desktop") === this.env.PERSONAL_INSTANCE)
         }
         case "logout": {
+          this.sql.exec("DELETE FROM device_numbers WHERE device=?", me.id)
           this.sql.exec("UPDATE devices SET session=NULL, expires=0,lastSeen=? WHERE id=?", Date.now(), me.id)
           this.sql.exec("DELETE FROM desktop_sessions WHERE device=?", me.id)
           if (me.owner) this.sql.exec("DELETE FROM pairs WHERE space=?", me.space)
@@ -524,11 +529,11 @@ export class Registry extends DurableObject<Env> {
       }),
     )
     const rows = this.sql
-      .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number; enrolled: number }>(
-        `SELECT d.id,d.name,d.kind,d.owner,d.lastSeen,EXISTS(
+      .exec<{ id: string; name: string; kind: Device["kind"]; owner: number; lastSeen: number; enrolled: number; number: string | null }>(
+        `SELECT d.id,d.name,d.kind,d.owner,d.lastSeen,n.number,EXISTS(
            SELECT 1 FROM desktop_sessions g WHERE g.device=d.id AND g.session=d.session
            AND g.account=? AND d.expires>?
-         ) AS enrolled FROM devices d WHERE d.space=? ORDER BY d.rowid`,
+         ) AS enrolled FROM devices d LEFT JOIN device_numbers n ON n.device=d.id WHERE d.space=? ORDER BY d.rowid`,
         this.env.LOGIN_EMAIL_HASH ?? "", Date.now(),
         me.space,
       )
@@ -537,10 +542,11 @@ export class Registry extends DurableObject<Env> {
       workspace: space.name,
       current: me.id,
       owner: Boolean(me.owner),
-      devices: rows.map(({enrolled, ...row}) => {
+      devices: rows.map(({enrolled, number, ...row}) => {
         const link = online.get(row.id)
         return {
           ...row,
+          assistId: number ?? undefined,
           nameRevision: space.revision,
           owner: Boolean(row.owner),
           online: !!link,
@@ -575,6 +581,7 @@ export class Registry extends DurableObject<Env> {
     ).toArray().length ? this.env.LOGIN_EMAIL_HASH : undefined
     server.serializeAttachment({
       ...me, connected: Date.now(), sessionHash, account,
+      canReportId: deviceControl,
       deviceControl: deviceControl && !!account, desktop: desktop && !!account,
     })
     if (this.ctx.getWebSockets().length === 1)
@@ -585,6 +592,25 @@ export class Registry extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string" || message.startsWith("desk:"))
       return this.desktops.message(ws, message)
+    // Display metadata only. The device and workspace come from this socket's
+    // authenticated browser + session. Never route or authorize by this number.
+    if (message.startsWith("device-id:")) {
+      const link = ws.deserializeAttachment() as Link
+      if (!link.canReportId || !link.sessionHash || !/^device-id:[1-9][0-9]{8}$/.test(message))
+        return ws.close(1008, "invalid device id")
+      if (!this.sql.exec("SELECT 1 FROM devices WHERE id=? AND space=? AND session=? AND expires>?",
+        link.id, link.space, link.sessionHash, Date.now()).toArray().length)
+        return ws.close(4001, "signed out")
+      link.canReportId = false
+      ws.serializeAttachment(link)
+      const changed = this.sql.exec(
+        `INSERT INTO device_numbers(device,number) VALUES(?,?)
+         ON CONFLICT(device) DO UPDATE SET number=excluded.number WHERE number<>excluded.number`,
+        link.id, message.slice(10),
+      )
+      if (changed.rowsWritten) this.publish(link.space)
+      return
+    }
     // Only the authenticated socket's own device may be renamed. Recheck the exact
     // session on write, including after hibernation, sign-out or re-registration.
     if (typeof message === "string" && message.startsWith("rename:")) {

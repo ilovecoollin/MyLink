@@ -42,8 +42,9 @@ public partial class MainWindow
     {
         bool password = UseAccess.IsChecked == true;
         AccessPassword.Clear();
-        AccessPassword.Visibility = VisibleIf(password);
-        AssistHint.Text = password ? "請輸入對方設定的無人值守密碼，驗證成功後即可控制。" :
+        RememberAccess.IsChecked = false;
+        RememberAccess.Visibility = AccessPassword.Visibility = VisibleIf(password);
+        AssistHint.Text = password ? "記住密碼後，使用此 Windows 帳戶的人可雙擊連線。共用電腦請勿勾選。" :
             "輸入對方提供的 9 位數 ID，等待對方同意。";
     }
 
@@ -59,6 +60,7 @@ public partial class MainWindow
         NewAccessPassword.Clear();
         RepeatAccessPassword.Clear();
         AccessPassword.Clear();
+        RememberAccess.IsChecked = false;
         AccessSetup.Visibility = Visibility.Collapsed;
     }
 

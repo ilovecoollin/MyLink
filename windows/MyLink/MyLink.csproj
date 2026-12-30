@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.32</Version>
+    <Version>0.2.33</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Product>MyLink Personal</Product>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

@@ -45,7 +45,7 @@ public partial class MainWindow
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
-        public bool PasteOffered, PasteReady;
+        public bool PasteOffered, PasteReady, CopyOffered, CopyReady;
         public int PasteId;
         public PasteSender? Sending;
         public PasteReceiver? Receiving;
@@ -208,7 +208,10 @@ public partial class MainWindow
             long now = Environment.TickCount64;
             if (viewer) current.Window.CheckInput(now);
             if (current.Receiving is { Finishing: false } receiving && now - receiving.Updated > 20000)
-                receiving.Stop.Cancel();
+            {
+                if (viewer) CancelCopy(current, "等待遠端複製逾時，請重新選取再按 Ctrl+C。");
+                else receiving.Stop.Cancel();
+            }
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 (viewer ? !current.Window.IsVisible : !CanShare(current)))
                 EndDesktop(message: "已中斷遠端桌面。");
@@ -844,6 +847,11 @@ public partial class MainWindow
             current.PasteOffered = true;
             _ = SendInputPacket(current, PasteWire.Probe.Encode());
         }
+        else if (current.PasteReady && !current.CopyOffered && !current.ViewOnly)
+        {
+            current.CopyOffered = true;
+            _ = SendInputPacket(current, PasteWire.CopyProbe.Encode());
+        }
         else if (!current.Direct && current.Pipeline && !current.RelayOffered)
         {
             // A previous host interprets this as an ordinary JPEG request.
@@ -977,7 +985,7 @@ public partial class MainWindow
         (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused)) &&
         HostControlsAvailable && current.Surface is { Available: true };
 
-    private void ProcessControl(Call current, byte[] data)
+    private void ProcessControl(Call current, byte[] data, int copyId = 0)
     {
         if (!CanShare(current)) { EndDesktop(); return; }
         var input = DesktopInput.Decode(data);
@@ -990,8 +998,17 @@ public partial class MainWindow
                 input.Action is DesktopAction.Down or DesktopAction.KeyDown or DesktopAction.Text)
                 paste.Target = 0;
             var surface = current.Surface!;
+            var copy = copyId < 0 && current.CopyReady && surface.ControlHeld && CanPaste(current) &&
+                input is { Action: DesktopAction.KeyDown, Value: 67 }
+                ? new CopySource(copyId, PasteBoard.Target, PasteBoard.Sequence) : null;
             bool accepted = input.Action == DesktopAction.Release ? surface.Apply(input) :
                 !current.WaitingForDisplay && current.PresentedOutput == surface.CapturedOutput && surface.Apply(input);
+            if (copyId < 0)
+            {
+                if (accepted && copy != null && current.Sending == null && current.Receiving == null)
+                    _ = SendPaste(current, copy);
+                else _ = SendInputPacket(current, PasteWire.Message(PasteKind.Failed, copyId));
+            }
             if (accepted && current.IdleMinutes > 0)
                 current.Idle.Input(input, Environment.TickCount64);
             if (current.Diagnostics)
@@ -1061,6 +1078,11 @@ public partial class MainWindow
         {
             current.PasteReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.Ready]);
+        }
+        if (current.PasteReady && !current.ViewOnly && !current.CopyReady && input == PasteWire.CopyProbe)
+        {
+            current.CopyReady = true;
+            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
         }
         if (current.Modern && input == VideoSettings.Probe)
         {

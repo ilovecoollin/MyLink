@@ -397,6 +397,8 @@ internal sealed partial class DesktopWindow : Window
 
     private void ForwardKey(DesktopInput input)
     {
+        if (input is { Action: DesktopAction.KeyDown, Value: 67 } && held.Contains(67) &&
+            held.Any(k => k is 17 or 162 or 163)) return;
         if (HandlePaste(input)) return;
         if (input.Action == DesktopAction.KeyDown)
         {

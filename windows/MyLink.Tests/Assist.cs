@@ -136,11 +136,16 @@ internal static partial class Program
             await Task.Delay(3600);
             await Ask(a,b);
             await Accept(a,b,false);
-            Expect(!a.RemoteWindow!.LocalPaste.IsEnabled, "View-only negotiated paste");
+            Expect(!a.RemoteWindow!.LocalPaste.IsEnabled && !a.RemoteWindow.RemoteCopy.IsEnabled,
+                "View-only negotiated clipboard");
+            var viewerReads=((TestClipboard)a.PasteBoard).Reads;
+            var hostReads=((TestClipboard)b.PasteBoard).Reads;
+            ClipboardChord(a.RemoteWindow,Key.C);
             ClipboardChord(a.RemoteWindow,Key.V);
-            Expect(((TestClipboard)a.PasteBoard).Reads==0, "View-only read clipboard");
             Wheel(a);
             await Task.Delay(500);
+            Expect(((TestClipboard)a.PasteBoard).Reads==viewerReads && ((TestClipboard)b.PasteBoard).Reads==hostReads,
+                "View-only read clipboard");
             Expect(right.Inputs.Count==0 && right.CloudFrames>0 && a.RemoteWindow is {Direct:false,ShortcutsReady:false},
                 "View-only allowed input");
             Expect(b.HostControlsAvailable,"Viewer lost host before stop: "+b.AssistInfo.Text);

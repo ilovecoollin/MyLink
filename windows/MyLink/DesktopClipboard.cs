@@ -13,12 +13,13 @@ internal interface IDesktopClipboard
 {
     uint Sequence { get; }
     nint Target { get; }
+    bool OwnedBy(nint target);
     string Cache { get; }
     PasteContent Read();
     void Write(PasteContent content);
 }
 
-// Access the STA clipboard only in response to an explicit paste. Never ask
+// Access the STA clipboard only in response to an explicit copy or paste. Never ask
 // OLE to deserialize an unknown object, or request virtual file streams.
 internal sealed class WindowsClipboard : IDesktopClipboard
 {
@@ -28,6 +29,19 @@ internal sealed class WindowsClipboard : IDesktopClipboard
         "MyLink", "Clipboard");
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
+    [DllImport("user32.dll")] private static extern nint GetOpenClipboardWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+
+    // Applications often use a hidden OLE helper window to own the copy.
+    // Accept that window only when it belongs to the foreground application.
+    public bool OwnedBy(nint target)
+    {
+        var owner = GetClipboardOwner();
+        return target != 0 && owner != 0 && GetOpenClipboardWindow() == 0 &&
+            GetWindowThreadProcessId(target, out uint app) != 0 &&
+            GetWindowThreadProcessId(owner, out uint source) != 0 && source == app;
+    }
 
     public PasteContent Read()
     {
@@ -57,7 +71,11 @@ internal sealed class WindowsClipboard : IDesktopClipboard
 
 internal sealed class PasteError(string message) : Exception(message);
 
-internal enum PasteKind : byte { Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed }
+internal enum PasteKind : byte
+{
+    Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed,
+    CopyReady, CopyKey, NoSelection
+}
 
 // The existing ordered, authenticated channel provides integrity and ordering.
 // Only a basename and size cross the wire. Zero files denotes UTF-8 text.
@@ -69,6 +87,7 @@ internal static class PasteWire
     internal const long MaxBytes = 2L * 1024 * 1024 * 1024;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
     internal static readonly DesktopInput Probe = new(DesktopAction.Frame, 0x4D4C, 13);
+    internal static readonly DesktopInput CopyProbe = new(DesktopAction.Frame, 0x4D4C, 14);
 
     internal static byte[] Message(PasteKind kind, int id, int extra = 0)
     {

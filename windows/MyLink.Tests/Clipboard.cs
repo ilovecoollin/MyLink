@@ -56,11 +56,21 @@ internal static partial class Program
         {
             const string text = "中文\t作業\r\nABC 𠀀 👋";
             clipboard.Write(new(text, []));
+            using var editor = new System.Windows.Forms.TextBox { Multiline = true };
+            Expect(clipboard.OwnedBy(editor.Handle), "Windows text clipboard owner");
+            editor.Paste();
+            Expect(editor.Text == text, "Windows EDIT paste");
+            uint sequence = clipboard.Sequence;
+            editor.SelectAll();
+            editor.Copy();
+            Expect(clipboard.Sequence != sequence && clipboard.OwnedBy(editor.Handle) &&
+                clipboard.Read().Text == text, "Copy from Windows EDIT");
             Expect(clipboard.Read().Text == text, "Unicode system paste");
             var before = clipboard.Sequence;
             var path = Path.Combine(dir.FullName, "空白 測試.txt");
             File.WriteAllText(path, text);
             clipboard.Write(new(null, [path]));
+            Expect(clipboard.OwnedBy(editor.Handle), "Windows file clipboard owner");
             Expect(before != clipboard.Sequence && clipboard.Read().Files.SequenceEqual([path]), "Shell drop list");
             Expect(Clipboard.GetData("Preferred DropEffect") is MemoryStream stream &&
                 BitConverter.ToInt32(stream.ToArray()) == 1, "File transfer would not copy");
@@ -75,10 +85,13 @@ internal static partial class Program
         public string Cache { get; } = Path.GetFullPath($"artifacts/clipboard-{Guid.NewGuid():N}");
         public uint Sequence { get; private set; } = 1;
         public nint Target { get; set; } = 123;
+        public bool MatchingOwner = true;
+        public bool OwnedBy(nint target) => MatchingOwner && target == Target;
         internal PasteContent Value = new(null, []);
         internal int Reads, Writes;
         public PasteContent Read() { Reads++; return Value; }
-        public void Write(PasteContent content) { Value = content; Writes++; Sequence++; }
+        internal void Select(PasteContent content) { Value = content; Sequence++; }
+        public void Write(PasteContent content) { Select(content); Writes++; }
     }
 
     private static void ClipboardChord(DesktopWindow viewer, Key key, bool repeat = false)
@@ -120,8 +133,10 @@ internal static partial class Program
         Expect(b.Writes == writes + 1 && a.Reads == reads + 1, "Unexpected clipboard synchronization");
         viewer.LocalPaste.IsChecked = true;
         Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} Unicode clipboard, Ctrl+V, repeat suppression, remote copy and opt-out");
+        await CheckCopy(viewer, a, b, fake, files);
         if (!files) return;
 
+        int previousStrokes = PasteStrokes();
         string root = a.Cache;
         Directory.CreateDirectory(root);
         try
@@ -139,7 +154,7 @@ internal static partial class Program
                 File.ReadAllBytes(paths[0]).SequenceEqual(bytes) && File.ReadAllBytes(first).SequenceEqual(bytes) &&
                 new FileInfo(paths[1]).Length == 0 && File.ReadAllText(paths[0]+":Zone.Identifier").Contains("ZoneId=3") &&
                 WindowsClipboard.Formats(b.Value).GetFileDropList().Cast<string>().SequenceEqual(paths) &&
-                PasteStrokes() == 4, "Invalid file paths, bytes, shell format, zone marker or Ctrl+V");
+                PasteStrokes() == previousStrokes + 1, "Invalid file paths, bytes, shell format, zone marker or Ctrl+V");
             Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} batched transfer {bytes.Length} bytes, multiple files and zero length");
             // Cancel in the middle of an actual transfer, well after metadata.
             var progress = FindVisual<TextBlock>(viewer, t => t.Text == viewer.PasteMessage)!;
@@ -169,15 +184,15 @@ internal static partial class Program
             a.Write(new(null, [root]));
             ClipboardChord(viewer, Key.V);
             await Until(() => viewer.PasteMessage.Contains("資料夾"), "Unsupported directory accepted");
-            Expect(b.Writes == writes + 2 && PasteStrokes() == 4, "Cancelled transfer wrote clipboard");
+            Expect(b.Writes == writes + 2 && PasteStrokes() == previousStrokes + 1, "Cancelled transfer wrote clipboard");
             a.Write(new("retry", []));
             b.Target = 0;
             ClipboardChord(viewer, Key.V);
             await Until(() => viewer.PasteMessage.Contains("已放入遠端"), "No clipboard-only fallback");
             b.Target = 123;
-            Expect(b.Value.Text == "retry" && PasteStrokes() == 4, "Pasted into a changed target");
+            Expect(b.Value.Text == "retry" && PasteStrokes() == previousStrokes + 1, "Pasted into a changed target");
             ClipboardChord(viewer, Key.V);
-            await Until(() => PasteStrokes() == 5, "Could not manually paste after target change");
+            await Until(() => PasteStrokes() == previousStrokes + 2, "Could not manually paste after target change");
             Expect(b.Writes == writes + 3, "Transferred twice");
             CheckStaging(root);
             Console.WriteLine("PASS clipboard concurrent input, cancel, retry, focus guard, unsafe names, discard partial files, expiry");
@@ -186,6 +201,104 @@ internal static partial class Program
         {
             Directory.Delete(root, true);
             if (Directory.Exists(b.Cache)) Directory.Delete(b.Cache, true);
+        }
+    }
+
+    private static async Task CheckCopy(DesktopWindow viewer, TestClipboard a, TestClipboard b,
+        FakeSurface fake, bool files)
+    {
+        await Until(() => viewer.RemoteCopy.IsEnabled, "Remote copy not negotiated");
+        Expect(viewer.RemoteCopy.IsChecked == true, "Remote copy not enabled");
+        int reads = b.Reads, writes = a.Writes;
+        int CopyStrokes() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 67);
+        int strokes = CopyStrokes();
+        var text = "從遠端複製\t👩‍🏫 𠀀\r\n" + new string('繁', 4000);
+        fake.CopySelection = () => b.Select(new(text, []));
+        ClipboardChord(viewer, Key.C, true);
+        await Until(() => a.Writes > writes || viewer.PasteMessage.Contains("無法複製"), "No B to A text");
+        Expect(a.Value.Text == text && b.Reads == reads + 1 && a.Writes == writes + 1 &&
+            viewer.PasteMessage.Contains("已複製到本機") && CopyStrokes() == strokes + 1,
+            "Changed content, repeated remote Ctrl+C or no status");
+        viewer.RemoteCopy.IsChecked = false;
+        fake.CopySelection = () => b.Select(new("remote only", []));
+        ClipboardChord(viewer, Key.C);
+        await Until(() => b.Value.Text == "remote only", "Disabled copy blocked native Ctrl+C");
+        Expect(b.Reads == reads + 1 && a.Writes == writes + 1, "Opt-out leaked content");
+        viewer.RemoteCopy.IsChecked = true;
+        fake.CopySelection = null;
+        Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} B to A Unicode, one copy, native-only opt-out");
+        if (!files) return;
+
+        if (viewer.Direct)
+        {
+            ClipboardChord(viewer, Key.C);
+            await Until(() => viewer.PasteMessage.Contains("沒有複製到新內容"), "Stale copy not rejected");
+            Expect(b.Reads == reads + 1 && a.Writes == writes + 1, "Old clipboard leaked");
+            b.MatchingOwner = false;
+            fake.CopySelection = () => b.Select(new("different app", []));
+            ClipboardChord(viewer, Key.C);
+            await Until(() => viewer.PasteMessage.Contains("沒有複製到新內容"), "Wrong owner not rejected");
+            b.MatchingOwner = true;
+            Expect(b.Reads == reads + 1 && a.Writes == writes + 1, "Another app's data leaked");
+            Console.WriteLine("PASS no selection and unrelated owner neither read nor transferred");
+        }
+        fake.CopySelection = () => b.Select(new("slow copy", []));
+        ClipboardChord(viewer, Key.C);
+        a.Select(new("new local", []));
+        await Until(() => viewer.PasteMessage.Contains("本機新複製"), "New local data not preserved");
+        Expect(a.Value.Text == "new local" && a.Writes == writes + 1, "Local clipboard overwritten");
+
+        var temp = Directory.CreateTempSubdirectory("MyLink-remote-copy");
+        try
+        {
+            var bytes = new byte[viewer.Direct ? 4_300_123 : 320_123];
+            new Random(65).NextBytes(bytes);
+            var first = Path.Combine(temp.FullName, "遠端 作業.bin");
+            var second = Path.Combine(temp.FullName, "空白.txt");
+            File.WriteAllBytes(first, bytes);
+            File.WriteAllBytes(second, []);
+            fake.CopySelection = () => b.Select(new(null, [first, second]));
+            ClipboardChord(viewer, Key.C);
+            await Until(() => viewer.PasteMessage.Contains("已複製到本機"), "Missing B to A files");
+            var paths = a.Value.Files;
+            Expect(paths.Length == 2 && Path.GetFileName(paths[0]) == Path.GetFileName(first) &&
+                paths.All(f => f.StartsWith(a.Cache)) && File.ReadAllBytes(paths[0]).SequenceEqual(bytes) &&
+                File.ReadAllBytes(first).SequenceEqual(bytes) && new FileInfo(paths[1]).Length == 0 &&
+                File.ReadAllText(paths[0] + ":Zone.Identifier").Contains("ZoneId=3") && a.Writes == writes + 2,
+                "Incomplete B to A file paste");
+            int native = fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 86);
+            int localReads = a.Reads;
+            ClipboardChord(viewer, Key.V);
+            await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 86) > native,
+                "B to B paste blocked");
+            Expect(a.Reads == localReads && b.Value.Files.SequenceEqual([first, second]), "Echoed file back to B");
+            var label = FindVisual<TextBlock>(viewer, t => t.Text == viewer.PasteMessage)!;
+            var change = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                TextBlock.TextProperty, typeof(TextBlock))!;
+            void Cancel(object? source, EventArgs e)
+            {
+                if (viewer.PasteMessage.Contains('%'))
+                    viewer.CancelPaste.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            change.AddValueChanged(label, Cancel);
+            try
+            {
+                ClipboardChord(viewer, Key.C);
+                await Until(() => viewer.PasteMessage.Contains("已取消"), "Could not cancel B to A");
+            }
+            finally { change.RemoveValueChanged(label, Cancel); }
+            fake.CopySelection = () => b.Select(new("retry copy", []));
+            ClipboardChord(viewer, Key.C);
+            await Until(() => a.Value.Text == "retry copy", "Failed to retry B to A");
+            await Until(() => Directory.GetDirectories(a.Cache).Length == 1, "Retained partial reverse paste");
+            Expect(a.Writes == writes + 3, "Cancelled data published");
+            Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} B to A {bytes.Length} bytes, empty file, no echo, cancel, retry and local override");
+        }
+        finally
+        {
+            fake.CopySelection = null;
+            temp.Delete(true);
+            if (Directory.Exists(a.Cache)) Directory.Delete(a.Cache, true);
         }
     }
 

@@ -240,7 +240,7 @@
                 </Border>
                 <StackPanel x:Name="AccessSetup" Visibility="Collapsed">
                   <TextBlock FontWeight="SemiBold" FontSize="18" Text="設定本機的無人值守密碼"/>
-                  <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可查看主螢幕、操作鍵鼠、貼上文字及檔案，預設分享系統聲音（含通知音），無須再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
+                  <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可查看主螢幕、操作鍵鼠、雙向複製文字及檔案，預設分享系統聲音（含通知音），無須再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
                   <TextBlock Style="{StaticResource Note}" FontSize="14" Text="至少 8 碼，含 1 個大寫英文字母及 1 個符號（如 !、@、#）。"/>
                   <Grid Margin="0,8,0,10">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -278,7 +278,7 @@
                 <Border x:Name="AssistOffer" Visibility="Collapsed" Background="#FFF6E6" CornerRadius="12" Padding="16">
                   <StackPanel>
                     <TextBlock x:Name="AssistCaller" FontSize="19" FontWeight="Bold" AutomationProperties.LiveSetting="Assertive"/>
-                    <TextBlock Style="{StaticResource Note}" Margin="0,7,0,12" Text="僅觀看會分享整個主螢幕。允許控制還會開放鍵盤、滑鼠，並允許對方貼上文字及檔案。若不認識對方，請拒絕。"/>
+                    <TextBlock Style="{StaticResource Note}" Margin="0,7,0,12" Text="僅觀看會分享整個主螢幕。允許控制還會開放鍵盤、滑鼠，並允許對方雙向複製文字及檔案。若不認識對方，請拒絕。"/>
                     <WrapPanel>
                       <Button x:Name="RejectAssist" Click="RejectRequest" Content="拒絕" Foreground="#AC2636" Background="White"/>
                       <Button x:Name="ViewAssist" Click="AllowRequest" Content="僅觀看" Margin="8,0"/>

@@ -8,6 +8,7 @@ namespace MyLink;
 internal sealed partial class DesktopWindow
 {
     internal Func<uint>? ClipboardVersion;
+    internal Func<bool>? CopyRequested;
     internal Action? PasteRequested, StopPaste;
     private uint? remoteCopy;
     private bool consumingV;
@@ -16,6 +17,12 @@ internal sealed partial class DesktopWindow
         Content = "Ctrl+V 貼上本機文字或檔案", Foreground = Brushes.White,
         Margin = new Thickness(0, 9, 0, 3), IsEnabled = false, Focusable = false,
         ToolTip = "需要兩端都更新至 v0.2.32 並允許控制"
+    };
+    internal readonly CheckBox RemoteCopy = new()
+    {
+        Content = "Ctrl+C 將遠端文字或檔案複製到本機", Foreground = Brushes.White,
+        Margin = new Thickness(0, 5, 0, 3), IsEnabled = false, Focusable = false,
+        ToolTip = "需要兩端都更新至 v0.2.33 並允許控制"
     };
     internal readonly Button CancelPaste = new()
     {
@@ -41,6 +48,8 @@ internal sealed partial class DesktopWindow
     {
         ToolTipService.SetShowOnDisabled(LocalPaste, true);
         input.Children.Add(LocalPaste);
+        ToolTipService.SetShowOnDisabled(RemoteCopy, true);
+        input.Children.Add(RemoteCopy);
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(pasteText);
         row.Children.Add(CancelPaste);
@@ -60,7 +69,15 @@ internal sealed partial class DesktopWindow
         if (ViewOnly || LocalPaste.IsEnabled) return;
         LocalPaste.IsEnabled = true;
         LocalPaste.IsChecked = true;
-        LocalPaste.ToolTip = "只在遠端畫面按 Ctrl+V 時傳送。取消勾選可直接使用遠端剪貼簿。";
+        LocalPaste.ToolTip = "在遠端畫面按 Ctrl+V 時傳送本機內容。取消勾選可直接使用遠端剪貼簿。";
+    }
+
+    internal void EnableCopy()
+    {
+        if (ViewOnly || RemoteCopy.IsEnabled) return;
+        RemoteCopy.IsEnabled = true;
+        RemoteCopy.IsChecked = true;
+        RemoteCopy.ToolTip = "在遠端畫面選取內容並按 Ctrl+C，等複製完成後回到本機按 Ctrl+V。取消勾選只在遠端複製。";
     }
 
     internal void PasteStatus(string message, bool sending = false)
@@ -86,9 +103,16 @@ internal sealed partial class DesktopWindow
         if (!down || ViewOnly || ClipboardVersion == null ||
             input.Value is not (67 or 88 or 86 or 45) || held.Count == 0 ||
             !held.All(k => k is 17 or 162 or 163)) return false;
-        // Ctrl+C, Ctrl+X and Ctrl+Insert inside the remote desktop leave the
-        // host in charge until the controller copies something new.
-        if (input.Value != 86) { UseRemoteClipboard(ClipboardVersion()); return false; }
+        // Copy/cut in B keeps the next in-session paste native. Only plain
+        // Ctrl+C also requests an incoming transfer; never move the source.
+        if (input.Value != 86)
+        {
+            UseRemoteClipboard(ClipboardVersion());
+            if (input.Value != 67 || RemoteCopy.IsChecked != true || CopyRequested?.Invoke() != true)
+                return false;
+            held.Add(67); // The tagged C-down replaces the ordinary C-down. Send the normal C-up.
+            return true;
+        }
         if (!LocalPaste.IsEnabled || LocalPaste.IsChecked != true || remoteCopy == ClipboardVersion()) return false;
         consumingV = true;
         remoteCopy = null;

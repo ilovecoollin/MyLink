@@ -394,13 +394,20 @@ internal static partial class Program
         public bool NoOutput;
         public volatile Func<byte[]>? Pattern;
         public volatile Func<DesktopVideo, byte[]>? Stream;
-        public bool Release() { Releases++; return true; }
+        public bool ControlHeld { get; private set; }
+        public Action? CopySelection;
+        public bool Release() { Releases++; ControlHeld = false; return true; }
         public bool BlockInput;
         public Func<DesktopInput, bool>? DashboardButton;
         public long LastMove, LastKey;
         public bool Apply(DesktopInput input)
         {
             if (BlockInput) return false;
+            if (input.Action == DesktopAction.Release) ControlHeld = false;
+            if (input.Value is 17 or 162 or 163 && input.Action is DesktopAction.KeyDown or DesktopAction.KeyUp)
+                ControlHeld = input.Action == DesktopAction.KeyDown;
+            if (ControlHeld && input.Action == DesktopAction.KeyDown && input.Value == 67)
+                CopySelection?.Invoke();
             if (DashboardButton != null && input.Action is DesktopAction.Down or DesktopAction.Up)
                 return DashboardButton(input);
             if (input.Action == DesktopAction.Move) LastMove = System.Diagnostics.Stopwatch.GetTimestamp();

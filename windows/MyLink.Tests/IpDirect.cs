@@ -73,13 +73,26 @@ internal static partial class Program
             if (button is CheckBox check) check.IsChecked = check.IsChecked != true;
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         }
-        static void Enable(MainWindow v)
+        static void Enable(MainWindow v, bool checkButtons = false)
         {
             Expect(v.AssistSwitch.IsVisible && !v.IpSwitch.IsVisible, "Unrequested IP access");
             Press(v.FeatureButton);
             Press(v.IpFeature);
             Preview(v, "ip-features");
             Expect(v.IpSwitch.IsVisible && v.AssistSwitch.IsVisible && v.ReceiveIp.IsChecked == false, "Activate IP");
+            if (checkButtons)
+            {
+                Press(v.CloseMenu);
+                Press(v.IpSwitch);
+                Expect(v.AccessPassword.IsVisible && !v.UseAccess.IsVisible && !v.IpSwitch.IsVisible &&
+                    !v.AssistSwitch.IsVisible, "IP action did not select the IP password prompt");
+                Press(v.PersonalMode);
+                Press(v.AssistSwitch);
+                Expect(v.UseAccess.IsVisible && !v.AccessPassword.IsVisible, "ID action retained the IP password prompt");
+                Press(v.PersonalMode);
+                Press(v.FeatureButton);
+                Console.WriteLine("PASS switch between the two header actions with both features enabled");
+            }
             Press(v.IdFeature);
             Expect(!v.AssistSwitch.IsVisible && v.IpSwitch.IsVisible, "Mode buttons out of sync");
         }
@@ -122,7 +135,7 @@ internal static partial class Program
             await Configure(host);
             Preview(host, "ip-management");
             Expect(host.IpHostButton.IsVisible, "Missing receiver settings in management mode");
-            Enable(viewer);
+            Enable(viewer, checkButtons: true);
             Press(viewer.CloseMenu);
             Press(viewer.IpSwitch);
             Preview(viewer,"ip-dial");

@@ -273,7 +273,7 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "確認更新至 v0.2.36"
+                  ? "確認更新至 v0.2.37"
                   : "確認並保存啟用碼"
                 : failed
                   ? "尚未確認服務狀態"
@@ -333,7 +333,7 @@ onMounted(() => act("state"))
             <label class="consent"
               ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
                 data.plan.update
-                  ? "我已核對原服務，同意以 v0.2.36 更新此網站和 Worker。"
+                  ? "我已核對原服務，同意以 v0.2.37 更新此網站和 Worker。"
                   : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
               }}</label
             >
@@ -376,5 +376,5 @@ onMounted(() => act("state"))
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · v0.2.36 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · v0.2.37 <span>雲端部署精靈</span></footer>
 </template>

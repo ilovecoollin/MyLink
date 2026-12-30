@@ -36,6 +36,17 @@
         </ControlTemplate>
       </Setter.Value></Setter>
     </Style>
+    <Style x:Key="HeaderAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="13,7"/>
+      <Setter Property="Margin" Value="10,0,0,0"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Visibility, ElementName=BrandSuffix}" Value="Collapsed">
+          <Setter Property="Padding" Value="7,7"/>
+          <Setter Property="Margin" Value="8,0,0,0"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource Blue}"/>
       <Setter Property="Padding" Value="18,12"/>
@@ -209,11 +220,14 @@
         <Button DockPanel.Dock="Right" x:Name="CancelEmailButton" Content="取消登入" Click="CancelEmail" Visibility="Collapsed" Margin="8,0,0,0"/>
         <Button DockPanel.Dock="Right" x:Name="FeatureButton" ToolTip="功能表" AutomationProperties.Name="功能表"
                 Padding="10,8" Margin="8,0,0,0" Click="OpenFeatures" FontFamily="Segoe MDL2 Assets" Content="&#xE713;"/>
-        <Button DockPanel.Dock="Right" x:Name="UpdateButton" Click="UpdateClick" Content="檢查更新" Padding="13,7" Margin="10,0,0,0" FontSize="13"/>
+        <Button DockPanel.Dock="Right" x:Name="UpdateButton" Click="UpdateClick" Content="檢查更新" Style="{StaticResource HeaderAction}"/>
         <Button DockPanel.Dock="Right" x:Name="MinimizeSharing" Click="MinimizeSharingClick" Content="縮到通知區"
                 Visibility="{Binding Visibility, ElementName=SharingPanel}" ToolTip="最小化 MyLink 並保持連線，可從通知區開啟或停止分享"
-                Padding="13,7" Margin="10,0,0,0" FontSize="13"/>
-        <Button x:Name="AssistSwitch" DockPanel.Dock="Right" Content="ID 連線" Click="ToggleAssist" Padding="13,7" Margin="10,0,0,0" FontSize="13" Visibility="Collapsed"/>
+                Style="{StaticResource HeaderAction}"/>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="AssistSwitch" Content="ID 連線" Click="ToggleAssist" Style="{StaticResource HeaderAction}" Visibility="Collapsed"/>
+          <Button x:Name="IpSwitch" Content="IP 直連" Click="EnterIp" Style="{StaticResource HeaderAction}" Visibility="Collapsed"/>
+        </StackPanel>
         <Border x:Name="StatusPill" DockPanel.Dock="Right" Background="#F1F5FB" CornerRadius="18" Padding="12,7">
           <StackPanel Orientation="Horizontal">
             <Ellipse x:Name="Dot" Fill="#899BB6" Width="8" Height="8" Margin="0,0,8,0"/>
@@ -293,7 +307,6 @@
             <Button x:Name="PersonalMode" Margin="0,20,0,8" Click="ToggleAssist" Content="管理模式"/>
             <TextBlock Style="{StaticResource Note}" FontSize="13" Text="管理自己的電腦、登入或建立個人服務。"/>
           </StackPanel>
-          <Button x:Name="IpSwitch" Visibility="Collapsed" Click="EnterIp" Content="IP 直連" Margin="0,12,0,0"/>
           <Button x:Name="IpHostButton" Visibility="Collapsed" Click="OpenFeatures" Content="IP 接收設定" Margin="0,8,0,0"/>
           <StackPanel x:Name="AccountActions" Visibility="Collapsed">
             <Button x:Name="CollabButton" Content="同事協作" Click="StartCollaboration" Margin="0,16,0,8" Style="{StaticResource Primary}"/>

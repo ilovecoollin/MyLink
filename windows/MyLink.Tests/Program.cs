@@ -44,7 +44,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,35));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,36));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -241,15 +241,29 @@ internal static partial class Program
                 Expect(panel.Children.Count == 12 && Top(columns - 1) == Top(0) && Top(columns) > Top(0) &&
                     panel.ItemWidth * columns <= panel.ActualWidth + 1, $"Unexpected columns at {width}: {panel.ActualWidth} / {panel.ItemWidth}");
             }
+            view.IpSwitch.Visibility = Visibility.Visible;
+            foreach (var width in new[] { 764, 944, 1580 })
+            {
+                Preview(view, "ip-actions-" + width, width);
+                var gap = view.IpSwitch.TranslatePoint(new Point(), view.AssistSwitch);
+                Expect(Math.Abs(gap.Y) < 1 && Math.Abs(gap.X - view.AssistSwitch.ActualWidth - view.IpSwitch.Margin.Left) < 1 &&
+                    view.IpSwitch.ActualWidth > 50 && view.AssistSwitch.ActualWidth > 50 &&
+                    view.IpSwitch.TranslatePoint(new Point(view.IpSwitch.ActualWidth, 0), view.UpdateButton).X <= 0 &&
+                    view.AccountName.ActualWidth > 100 &&
+                    view.AccountName.TranslatePoint(new Point(view.AccountName.ActualWidth, 0), view.StatusPill).X <= 0,
+                    $"ID and IP actions or account layout at {width}: {gap}, {view.AccountName.ActualWidth}");
+            }
+            Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.36";
+            view.UpdateButton.Content = "更新至 v0.2.37";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&
                 Equals(view.AccountName.ToolTip, view.AccountName.Text) &&
                 view.UpdateButton.TranslatePoint(new Point(view.UpdateButton.ActualWidth, 0), (FrameworkElement)view.Content).X <= 764 &&
-                view.MinimizeSharing.ActualWidth > 65, "Compact header obscured account or sharing actions");
+                view.IpSwitch.TranslatePoint(new Point(view.IpSwitch.ActualWidth, 0), view.MinimizeSharing).X <= 0 &&
+                view.MinimizeSharing.ActualWidth > 65, $"Compact header obscured account or sharing actions: {view.AccountName.ActualWidth}");
             Console.WriteLine("PASS long account and sharing actions in the compact header");
             Console.WriteLine("PASS 12-device card layouts at minimum, default and wide widths (2, 3 and 6 columns)");
         }

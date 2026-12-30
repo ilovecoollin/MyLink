@@ -49,7 +49,7 @@ internal sealed class DesktopDuplication : IDisposable
     }
 
     public byte[] Read(Rectangle area, bool direct, bool highBandwidth = false,
-        VideoQuality preference = VideoQuality.Auto)
+        VideoQuality preference = VideoQuality.Auto, VideoMotion? motion = null)
     {
         var result = source.AcquireNextFrame(readback.HasFrame ? 0u : 100u, out var info, out var resource);
         if (result == Vortice.DXGI.ResultCode.WaitTimeout && readback.HasFrame) return [];
@@ -65,8 +65,11 @@ internal sealed class DesktopDuplication : IDisposable
             }
         }
         finally { source.ReleaseFrame(); }
-        return readback.WithPixels(context, area, bitmap => WindowsSurface.Encode(bitmap, direct, cursor,
-            highBandwidth: highBandwidth, preference: preference));
+        return readback.WithPixels(context, area, bitmap =>
+        {
+            if (!ProtectedContent) motion?.Observe(bitmap, Environment.TickCount64);
+            return WindowsSurface.Encode(bitmap, direct, cursor, highBandwidth: highBandwidth, preference: preference);
+        });
     }
 
     public void Dispose()

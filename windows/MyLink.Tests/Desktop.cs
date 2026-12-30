@@ -374,6 +374,11 @@ internal static partial class Program
         private DesktopOutput primary = new(1, Bounds, Bounds);
         public DesktopOutput? CapturedOutput { get; private set; }
         public volatile bool SwapDuringCapture;
+        public bool MonitorEnabled;
+        public void MonitorPlayback() => MonitorEnabled = true;
+        public VideoMotion? Film;
+        public volatile bool PauseFilm;
+        public bool PlayingVideo => Film?.TakeActivity() == true;
         public bool OutputReady { get; set; } = true;
         public List<DesktopInput> Inputs { get; } = [];
         public bool Available { get; set; } = true;
@@ -427,10 +432,12 @@ internal static partial class Program
             using var sample = new System.Drawing.Bitmap(1920, 1080);
             using (var canvas = System.Drawing.Graphics.FromImage(sample))
             {
-                canvas.Clear(System.Drawing.Color.SteelBlue);
+                canvas.Clear(Film != null && !PauseFilm && Environment.TickCount64 / 1500 % 2 == 0
+                    ? System.Drawing.Color.Orange : System.Drawing.Color.SteelBlue);
                 int frame = direct ? Interlocked.Increment(ref DirectFrames) : Interlocked.Increment(ref CloudFrames);
                 canvas.FillEllipse(System.Drawing.Brushes.Gold, 200 + frame % 250, 200, 100, 100);
             }
+            if (MonitorEnabled) Film?.Observe(sample, Environment.TickCount64);
             return WindowsSurface.Encode(sample, direct, highBandwidth: highBandwidth);
         }
     }
@@ -551,6 +558,7 @@ internal static partial class Program
         TestDisplay();
         TestViewport();
         TestPatch();
+        TestDesktopActivity();
         var lan = new LanAddress(IPAddress.Parse("192.168.5.8"), 24);
         Expect(lan.Contains(IPAddress.Parse("192.168.5.45")) &&
             !new[] { "192.168.5.0", "192.168.5.8", "192.168.5.255", "192.168.4.1", "127.0.0.1", "8.8.8.8", "169.254.1.2" }
@@ -856,6 +864,23 @@ internal static partial class Program
             await b.ResumeProfile(previous);
             await Until(() => b.Status.Text == "即時同步", "Original peer did not resume");
             Expect(b.AllowDesktop.IsChecked == true, "Original peer required opt-in");
+            Expect(b.IdleOptions.IsVisible && b.IdleMinutesBox.Text == "30" && b.NeverIdle.IsChecked == false,
+                "New or upgraded profile must default to 30 minutes");
+            async Task SetIdle(string text, bool never, int expected)
+            {
+                b.NeverIdle.IsChecked = never;
+                b.IdleMinutesBox.Text = text;
+                await Click(b, b.SaveIdleButton);
+                Expect(b.HostIdleMinutes == expected && b.IdleMinutesBox.IsEnabled == !never &&
+                    b.Status.Text == "即時同步", "Idle setting changed presence or failed to persist");
+            }
+            await SetIdle("47", false, 47);
+            await SetIdle("0", false, 47);
+            await SetIdle("1441", false, 47);
+            await SetIdle("abc", false, 47);
+            await SetIdle("", true, 0);
+            await SetIdle("30", false, 30);
+            Console.WriteLine("PASS host idle settings, custom minutes, invalid limits, never and default");
             Expect(b.DisplayOptions.IsVisible && b.UseVirtualDisplay.IsChecked == false &&
                 b.UseVirtualDisplay.IsEnabled, "Display settings should be local and opt-in");
             await Until(() => a.Rows.Items.Cast<MainWindow.DeviceCard>().Count(c => c.Device.DeviceControl) == 2, "Missing verified clients");
@@ -879,6 +904,7 @@ internal static partial class Program
             b.DisplayReady(displayB, true);
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
+            Expect(!b.IdleOptions.IsEnabled && right.MonitorEnabled, "Missing host idle negotiation or unlocked settings");
             Expect(right.CloudFrames == 0 && right.HighBandwidth, "Direct startup leaked frames to the relay or missed fast link");
             Console.WriteLine("PASS first frame direct, zero relayed images and gigabit quality");
             Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0 && a.UseVirtualDisplay.IsChecked == true &&
@@ -1064,10 +1090,13 @@ internal static partial class Program
             Expect(c.RemoteWindow?.HasFrame == true, "Busy rejection interrupted original call");
             await Click(c, c.RemoteWindow!.Disconnect);
             await Until(() => !b.HostControlsAvailable && c.RemoteWindow == null, "Viewer stop did not end session");
+            await SetIdle("", true, 0);
+            right.MonitorEnabled = false;
             b.WindowState = WindowState.Minimized;
             await Until(() => b.InTray && !b.IsVisible, "Host did not minimize before request");
             await Connect(c, b, "測試電腦 B", right);
             Expect(b.InTray && !b.IsVisible && b.RemoteWindow == null, "Sharing opened a host window");
+            Expect(!right.MonitorEnabled && !b.IdleOptions.IsEnabled, "Never mode started a video probe");
             b.TrayStopControl!.PerformClick();
             await Until(() => !b.HostControlsAvailable && c.RemoteWindow == null, "Tray stop did not end session");
             Expect(b.InTray && !b.IsVisible && !b.TrayStopControl.Available && !b.TrayStopSound!.Available,
@@ -1075,6 +1104,42 @@ internal static partial class Program
             b.RestoreWindow();
             Expect(!b.InTray && b.IsVisible && !b.SharingPanel.IsVisible, "Sharing status survived disconnect");
             Console.WriteLine("PASS incoming call while minimized, tray stop and restore without a floating host window");
+            if (Environment.GetEnvironmentVariable("MYLINK_IDLE_CHECK") == "relay")
+            {
+                await SetIdle("1", false, 1);
+                await Task.Delay(3100);
+                await Connect(c, b, "測試電腦 B", right);
+                var session = c.RemoteWindow!;
+                // The host sends frames constantly but has no playback activity.
+                // One click after 15 s must extend the deadline past 60 s.
+                await Task.Delay(15_000);
+                await VerifyButtons(session, right);
+                long clicked = Environment.TickCount64;
+                while (c.RemoteWindow != null && Environment.TickCount64 - clicked < 66_000) await Task.Delay(100);
+                long elapsed = Environment.TickCount64 - clicked;
+                Expect(elapsed is >= 59_000 and < 66_000 && c.RemoteWindow == null && !b.HostControlsAvailable &&
+                    c.Message.Text.Contains("閒置 1 分鐘") && b.Message.Text.Contains("閒置 1 分鐘"),
+                    $"Unexpected relay idle end at {elapsed}: {c.Message.Text} / {b.Message.Text}");
+                Console.WriteLine($"PASS relay input extends timeout and static transport expires after {elapsed}ms");
+            }
+            if (Environment.GetEnvironmentVariable("MYLINK_IDLE_CHECK") == "1")
+            {
+                await SetIdle("1", false, 1);
+                using var motion = right.Film = new VideoMotion();
+                await Connect(a, b, "測試電腦 B", right, true);
+                await Task.Delay(68_000);
+                Expect(a.RemoteWindow?.Direct == true && b.HostControlsAvailable,
+                    $"Playing video disconnected: {a.Message.Text} / {b.Message.Text}");
+                right.PauseFilm = true;
+                var paused = Environment.TickCount64;
+                while (a.RemoteWindow != null && Environment.TickCount64 - paused < 68_000) await Task.Delay(100);
+                long elapsed = Environment.TickCount64 - paused;
+                Expect(elapsed is > 51_000 and < 68_000 && a.RemoteWindow == null && !b.HostControlsAvailable &&
+                    a.Message.Text.Contains("閒置 1 分鐘") && b.Message.Text.Contains("閒置 1 分鐘") && b.IdleOptions.IsEnabled,
+                    $"Unexpected idle end at {elapsed}: {a.Message.Text} / {b.Message.Text}");
+                right.Film = null;
+                Console.WriteLine($"PASS silent synthetic video 68s on direct, idle after pause {elapsed}ms on both peers");
+            }
             // Pausing inbound control must still allow outgoing calls.
             b.AllowDesktop.IsChecked = false;
             b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));

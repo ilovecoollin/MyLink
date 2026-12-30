@@ -101,6 +101,8 @@ internal interface IDesktopSurface
     bool OutputReady { get; }
     DesktopOutput? CapturedOutput { get; }
     void DisplayLost() => Release();
+    void MonitorPlayback() { }
+    bool PlayingVideo => false;
     bool ProtectedContent => false;
     VideoStatus Video => VideoStatus.Normal;
     CaptureMode ActiveMode { get; }
@@ -114,6 +116,9 @@ internal interface IDesktopSurface
 // Never switch desktops, elevate privileges, or open a locked/secure desktop.
 internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 {
+    private PlaybackMonitor? playback;
+    public void MonitorPlayback() => playback = new();
+    public bool PlayingVideo => playback?.Poll(Environment.TickCount64) == true;
     private DesktopDuplication? duplication;
     private GraphicsCapture? graphics;
     private PlayerCapture? player;
@@ -159,6 +164,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
 
     private void CloseSource()
     {
+        playback?.Motion.Dispose();
         player?.Dispose();
         player = null;
         graphics?.Dispose();
@@ -224,7 +230,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 graphics ??= GraphicsCapture.Open(area, monitor: screen.Monitor);
                 ActiveMode = CaptureMode.WGC;
-                return graphics.Read(area, direct, player ??= new PlayerCapture(), highBandwidth, video);
+                return graphics.Read(area, direct, player ??= new PlayerCapture(), highBandwidth, video, playback?.Motion);
             }
             catch (Exception ex) when (ex is not (OutOfMemoryException or UnauthorizedAccessException or OperationCanceledException))
             {
@@ -241,7 +247,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
             {
                 duplication ??= DesktopDuplication.Open(area, screen.Monitor);
                 ActiveMode = CaptureMode.DXGI;
-                return duplication.Read(area, direct, highBandwidth, video?.Rate.Settings?.Quality ?? VideoQuality.Auto);
+                return duplication.Read(area, direct, highBandwidth, video?.Rate.Settings?.Quality ?? VideoQuality.Auto, playback?.Motion);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -254,6 +260,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         ActiveMode = CaptureMode.GDI;
         using var full = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(full)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        playback?.Motion.Observe(full, Environment.TickCount64);
         return Encode(full, direct, true, highBandwidth: highBandwidth, preference: video?.Rate.Settings?.Quality ?? VideoQuality.Auto);
     }
 

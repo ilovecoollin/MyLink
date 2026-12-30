@@ -11,7 +11,7 @@ namespace MyLink;
 
 public partial class MainWindow
 {
-    private sealed record DesktopSignal(string Type, Guid Id, Guid? Peer, string? Key);
+    private sealed record DesktopSignal(string Type, Guid Id, Guid? Peer, string? Key, int? IdleMinutes);
 
     private sealed class Call(Guid instance, Guid id, Device peer, bool viewer)
     {
@@ -24,6 +24,8 @@ public partial class MainWindow
         public DesktopCipher Cipher { get; } = new(instance, id, viewer);
         public IDesktopSurface? Surface;
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
+        public int? IdleMinutes;
+        public readonly DesktopActivity Idle = new();
         public long Activity = Environment.TickCount64;
         public bool Ready, Processing, Presented;
         public bool WaitingForDisplay, HoldingFirst, DirectStartPending;
@@ -85,10 +87,46 @@ public partial class MainWindow
         bool enrolled = directory!.Devices.Single(d => d.Id == directory.Current).DesktopEnrolled;
         AllowDesktop.Visibility = VisibleIf(service.SupportsDesktop && enrolled);
         AllowDesktop.IsChecked = enrolled && !target!.PauseDesktop;
+        IdleOptions.Visibility = AllowDesktop.Visibility;
+        ShowIdleSetting();
         ConfigureDisplay();
         DesktopTip.Text = !service.SupportsDesktop ? "使用遠端桌面前，請先更新個人雲端服務。" :
             enrolled ? "雙擊另一台電腦的圖示，即可開啟遠端桌面。" :
             "本機目前只同步裝置清單，尚無遠端控制權限。";
+    }
+
+    internal int HostIdleMinutes => target?.IdleMinutes ?? 30;
+
+    private void ShowIdleSetting()
+    {
+        int minutes = HostIdleMinutes;
+        NeverIdle.IsChecked = minutes == 0;
+        IdleMinutesBox.Text = (minutes == 0 ? 30 : minutes).ToString();
+    }
+
+    private void ChangeIdleMode(object sender, RoutedEventArgs e) =>
+        IdleMinutesBox.IsEnabled = NeverIdle.IsChecked != true;
+
+    private void SaveIdle(object sender, RoutedEventArgs e)
+    {
+        if (target == null || call is { Viewer: false }) return;
+        int minutes = 0;
+        if (NeverIdle.IsChecked != true &&
+            (!int.TryParse(IdleMinutesBox.Text, out minutes) || minutes is < 1 or > 1440))
+        {
+            Notice("請輸入 1 到 1440 的整數分鐘，或勾選「永不斷線」。", true);
+            return;
+        }
+        try
+        {
+            var profile = target with { DesktopIdleMinutes = minutes };
+            store.Save(profile);
+            target = saved = profile;
+            ShowIdleSetting();
+            Notice(minutes == 0 ? "已儲存。本機被控制時不會因閒置斷線。" :
+                $"已儲存。本機被控制時，連續閒置 {minutes} 分鐘才會斷線。操作鍵鼠或播放影片會重新計時。");
+        }
+        catch { ShowIdleSetting(); Notice("無法儲存，仍使用原本的閒置設定。", true); }
     }
 
     private void ToggleDesktop(object sender, RoutedEventArgs e)
@@ -135,6 +173,8 @@ public partial class MainWindow
         var current = call = new Call(target!.Instance, id, peer, viewer);
         if (!viewer)
         {
+            // Snapshot the saved policy. Never allow a remote change to extend this call.
+            ShowIdleSetting();
             current.Surface = CreateSurface();
             if (!current.Surface.Available) throw new InvalidOperationException();
         }
@@ -163,6 +203,14 @@ public partial class MainWindow
             else if (viewer && !current.Direct && !current.Negotiating && !current.Connected &&
                 now >= current.RetryAt && CanUseDesktop)
                 BeginLan(current);
+            if (call == current && !viewer && current.IdleMinutes > 0)
+            {
+                if (current.Presented && !current.WaitingForDisplay &&
+                    (current.Player?.IsPlaying == true || current.Surface!.PlayingVideo))
+                    current.Idle.Playback(now);
+                if (current.Idle.Report(now) is int age)
+                    _ = Signal("activity", current.Id, ageMs: age);
+            }
         };
         current.Timer.Start();
         return current;
@@ -279,12 +327,13 @@ public partial class MainWindow
         if (message != null) Notice(message);
     }
 
-    private async Task Signal(string type, Guid id, Guid? peer = null, string? key = null)
+    private async Task Signal(string type, Guid id, Guid? peer = null, string? key = null,
+        int? idleMinutes = null, int? ageMs = null)
     {
         if (target == null) return;
         try
         {
-            var signal = JsonSerializer.Serialize(new { type, id, peer, key });
+            var signal = JsonSerializer.Serialize(new { type, id, peer, key, idleMinutes, ageMs });
             await service.DesktopSend(target, Encoding.UTF8.GetBytes("desk:" + signal), false);
         }
         catch { if (call?.Id == id) EndDesktop(false, message: "連線已中斷。"); }
@@ -322,7 +371,7 @@ public partial class MainWindow
                 }
                 var host = StartDesktop(msg.Id, peer, false);
                 host.Cipher.Connect(msg.Key);
-                _ = Signal("accept", host.Id, host.Peer.Id, host.Cipher.PublicKey);
+                _ = Signal("accept", host.Id, host.Peer.Id, host.Cipher.PublicKey, HostIdleMinutes);
                 return;
             }
             if (call is not { } current || current.Id != msg.Id) return;
@@ -331,6 +380,7 @@ public partial class MainWindow
                 EndDesktop(false, message: msg.Type switch
                 {
                     "unavailable" => "無法連線。請確認對方已驗證登入、保持在線且沒有其他控制連線。",
+                    "idle" => $"遠端控制已閒置 {current.IdleMinutes} 分鐘，自動斷線。需要時可重新連線。",
                     "expired" => "本次遠端控制時間已到。需要時可重新連線。",
                     _ => "遠端控制已結束。"
                 });
@@ -338,6 +388,11 @@ public partial class MainWindow
             }
             if (!CanUseDesktop || current.Ready || current.Peer.Id != msg.Peer) throw new InvalidDataException();
             if (current.Viewer) current.Cipher.Connect(msg.Key!);
+            current.IdleMinutes = msg.IdleMinutes;
+            if (msg.IdleMinutes == null)
+                Notice("此連線仍有 30 分鐘上限。請更新被控端與個人雲端服務至 v0.2.21 以上。");
+            else if (!current.Viewer && msg.IdleMinutes > 0)
+                current.Surface!.MonitorPlayback();
             current.Ready = true;
             if (!current.Viewer && CanShare(current)) display?.Renew();
             if (current.Viewer)
@@ -855,6 +910,8 @@ public partial class MainWindow
             var surface = current.Surface!;
             bool accepted = input.Action == DesktopAction.Release ? surface.Apply(input) :
                 !current.WaitingForDisplay && current.PresentedOutput == surface.CapturedOutput && surface.Apply(input);
+            if (accepted && current.IdleMinutes > 0)
+                current.Idle.Input(input, Environment.TickCount64);
             if (current.Diagnostics)
             {
                 // Send only the result and device class, never a key or position.

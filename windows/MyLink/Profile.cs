@@ -18,8 +18,9 @@ internal readonly record struct ConnectionKey(string Address, Guid Instance, str
 }
 
 internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null,
-    bool PauseDesktop = false, bool VirtualDisplay = false)
+    bool PauseDesktop = false, bool VirtualDisplay = false, int? DesktopIdleMinutes = null)
 {
+    internal int IdleMinutes => DesktopIdleMinutes is >= 0 and <= 1440 ? DesktopIdleMinutes.Value : 30;
     internal ConnectionKey Connection => new(Address, Instance, Browser, Session);
 
     private const string Label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";

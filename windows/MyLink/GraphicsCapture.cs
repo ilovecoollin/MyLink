@@ -70,7 +70,7 @@ internal sealed class GraphicsCapture : IDisposable
     }
 
     public byte[] Read(Rectangle area, bool direct, PlayerCapture? player = null, bool highBandwidth = false,
-        DesktopVideo? video = null)
+        DesktopVideo? video = null, VideoMotion? motion = null)
     {
         var encoder = video?.CanEncode == true && DesktopVideo.Supported(area.Width, area.Height)
             ? video : null;
@@ -83,13 +83,13 @@ internal sealed class GraphicsCapture : IDisposable
             try { session.As<ICaptureTiming>().SetInterval(TimeSpan.FromMilliseconds(fastCapture ? 2 : 16).Ticks); }
             catch (Exception e) when (e is InvalidCastException or COMException or NotSupportedException) { }
         }
-        bool updated = Update(area, true, encoder, player, out var result);
+        bool updated = Update(area, true, encoder, player, out var result, motion);
         if (result != null) return result;
         if (!updated && player?.Pending != true) return [];
         var preference = video?.Rate.Settings?.Quality ?? VideoQuality.Auto;
         return WithPixels(area, bitmap => player == null ?
             WindowsSurface.Encode(bitmap, direct, highBandwidth: highBandwidth, preference: preference) :
-            player.Encode(bitmap, area, direct, updated, highBandwidth, preference));
+            player.Encode(bitmap, area, direct, updated, highBandwidth, preference, motion));
     }
 
     internal byte[] WithPixels(Rectangle area, Func<Bitmap, byte[]> encode) =>
@@ -98,7 +98,8 @@ internal sealed class GraphicsCapture : IDisposable
     // A second, optional player window must never stall desktop capture.
     internal bool Update(Rectangle area, bool waitForFirst) => Update(area, waitForFirst, null, null, out _);
 
-    private bool Update(Rectangle area, bool waitForFirst, DesktopVideo? encoder, PlayerCapture? player, out byte[]? result)
+    private bool Update(Rectangle area, bool waitForFirst, DesktopVideo? encoder, PlayerCapture? player, out byte[]? result,
+        VideoMotion? motion = null)
     {
         result = null;
         arrival.Reset();
@@ -168,6 +169,7 @@ internal sealed class GraphicsCapture : IDisposable
                 // until the encoder has consumed it; the pool has two free slots.
                 result = encoder.Encode(area.Width, area.Height, device.NativePointer, texture.NativePointer);
                 if (result == null) readback.Copy(device, context, texture, area);
+                else motion?.Observe(device, context, texture, Environment.TickCount64);
             }
             else encoder?.Dispose();
         }

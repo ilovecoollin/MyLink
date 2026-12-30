@@ -188,6 +188,7 @@ export class Registry extends DurableObject<Env> {
           liveRename: true,
           nameEvents: true,
           desktop: 1,
+          desktopIdle: 1,
           deviceControl: 1,
           instance: this.env.PERSONAL_INSTANCE,
           local: false,

@@ -36,6 +36,7 @@ internal sealed class LocalVideoWindow : Window
         FontSize = 17, Foreground = Brushes.White, IsHitTestVisible = false
     };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    internal bool IsPlaying => playing && !closed;
     private bool playing, updating, closed, ended;
     internal bool Ready => seek.IsEnabled;
 

@@ -344,6 +344,11 @@ internal static partial class Program
                 ctx.ClearView(target, new Vortice.Mathematics.Color4(1, 1, 1, 1), [new Vortice.RawRect(x, 760, x + 160, 980)]);
             }
         }
+        internal void SampleMotion(VideoMotion motion, int index, long now)
+        {
+            Draw(index);
+            motion.Observe(device, ctx, frame, now);
+        }
         internal byte[] Encode(DesktopVideo video, int index)
         {
             Draw(index);

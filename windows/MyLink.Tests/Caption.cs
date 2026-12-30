@@ -57,7 +57,13 @@ internal static partial class Program
         {
             foreach (var routed in new[] { UIElement.MouseDownEvent, UIElement.MouseUpEvent })
                 image.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = routed });
-            await Until(() => host.InTray && !host.IsVisible, "Minimize command failed");
+            try { await Until(() => host.InTray && !host.IsVisible, "Minimize command failed"); }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException($"Minimize failed after {moves} moves, state {host.WindowState}, " +
+                    $"in tray {host.InTray}, visible {host.IsVisible}, sharing {host.HostControlsAvailable}, " +
+                    $"last input {viewer.LastInput}", ex);
+            }
             Expect(moves == 6, "Unexpected number of caption input events");
         }
         finally { fake.DashboardButton = null; }

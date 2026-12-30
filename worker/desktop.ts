@@ -1,7 +1,12 @@
 // A desktop session binds two specific, already authenticated Windows sockets.
 // Keep only routing metadata in the hibernation attachment. No screen or input
 // data is written to the registry, nor is it broadcast to directory subscribers.
-type Route = { id: string; peer: string; viewer: boolean; active: boolean; until: number }
+type Route = {
+  id: string; peer: string; viewer: boolean; active: boolean
+  until: number // Offer, legacy session or authentication deadline. Never extended.
+  idleMinutes?: number
+  idleUntil?: number
+}
 export type DesktopLink = {
   id: string
   space: string
@@ -66,11 +71,13 @@ export class DesktopRelay {
   }
 
   expire(ws: WebSocket, now: number) {
-    if ((state(ws).route?.until ?? Infinity) <= now) this.stop(ws, "expired")
+    const route = state(ws).route
+    if (!route) return
+    if (route.until <= now) this.stop(ws, "expired")
+    else if (route.idleUntil !== undefined && route.idleUntil <= now) this.stop(ws, "idle")
   }
 
-  message(ws: WebSocket, raw: string | ArrayBuffer) {
-    const now = Date.now()
+  message(ws: WebSocket, raw: string | ArrayBuffer, now = Date.now()) {
     this.expire(ws, now)
     const me = state(ws)
     if (!this.eligible(me) || me.expires <= now || ws.readyState !== WebSocket.OPEN)
@@ -98,6 +105,24 @@ export class DesktopRelay {
     if (typeof msg?.id !== "string" || !uuid.test(msg.id)) return ws.close(1008, "bad id")
     const { id, peer, type } = msg
     if (type === "end" && me.route?.id === id) return this.stop(ws)
+    // Only the sharing device can attest to applied input or playback.
+    // Neither encrypted frames, direct-route leases nor viewer requests count.
+    if (type === "activity") {
+      const route = me.route
+      const age = msg.ageMs
+      if (!route?.active || route.viewer || route.id !== id || !route.idleMinutes ||
+          !Number.isInteger(age) || age < 0 || age > 30_000) return
+      const deadline = now - age + route.idleMinutes * 60_000
+      if (deadline <= (route.idleUntil ?? 0)) return
+      const other = this.other(me)
+      if (!other) return this.stop(ws)
+      const peerLink = state(other)
+      if (!peerLink.route?.active) return this.stop(ws)
+      route.idleUntil = peerLink.route.idleUntil = deadline
+      ws.serializeAttachment(me)
+      other.serializeAttachment(peerLink)
+      return
+    }
     if (typeof msg.key !== "string" || !key.test(msg.key)) return send(ws, "unavailable", id)
     if (type === "request") {
       if (typeof peer !== "string" || !uuid.test(peer) || peer === me.id ||
@@ -127,13 +152,19 @@ export class DesktopRelay {
     const target = this.other(me)
     if (!target) return this.stop(ws)
     const viewer = state(target)
-    const until = Math.min(now + 30 * 60_000, me.expires, viewer.expires)
-    me.route = { ...me.route, active: true, until }
-    viewer.route = { ...viewer.route!, active: true, until }
+    // Older hosts cannot identify activity. Preserve their previous time limit.
+    const { idleMinutes } = msg
+    if (idleMinutes !== undefined &&
+        (!Number.isInteger(idleMinutes) || idleMinutes < 0 || idleMinutes > 1440))
+      return this.stop(ws, "unavailable")
+    const until = Math.min(me.expires, viewer.expires, idleMinutes === undefined ? now + 30 * 60_000 : Infinity)
+    const limits = { active: true, until, idleMinutes, idleUntil: idleMinutes ? now + idleMinutes * 60_000 : undefined }
+    me.route = { ...me.route, ...limits }
+    viewer.route = { ...viewer.route!, ...limits }
     ws.serializeAttachment(me)
     target.serializeAttachment(viewer)
-    send(target, "ready", id, { peer: me.id, key: msg.key })
-    send(ws, "ready", id, { peer: viewer.id })
+    send(target, "ready", id, { peer: me.id, key: msg.key, idleMinutes })
+    send(ws, "ready", id, { peer: viewer.id, idleMinutes })
   }
 }
 

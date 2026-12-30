@@ -19,6 +19,7 @@ public partial class MainWindow
     private void RefreshDisplay()
     {
         bool host = call is { Viewer: false };
+        IdleOptions.IsEnabled = !host;
         UseVirtualDisplay.IsEnabled = call == null && !configuringDisplay;
         UseVirtualDisplay.IsChecked = display != null || configuringDisplay;
         DisplayInfo.Text = configuringDisplay ? "正在準備虛擬顯示器…" :

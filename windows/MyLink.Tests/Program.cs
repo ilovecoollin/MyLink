@@ -40,7 +40,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,19));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,20));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -164,7 +164,16 @@ internal static partial class Program
         store.Save(profile);
         Expect(store.Read() == profile, "DPAPI round trip");
         Expect(!profile.VirtualDisplay, "Display enabled by default");
+        var legacy = JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(new { profile.Address, profile.Instance }));
+        Expect(legacy?.IdleMinutes == 30 && (profile with { DesktopIdleMinutes = -1 }).IdleMinutes == 30,
+            "An old or malformed profile disabled the timeout");
         var key = profile.Connection;
+        foreach (int minutes in new[] { 0, 47, 1440 })
+        {
+            store.Save(profile with { DesktopIdleMinutes = minutes });
+            Expect(store.Read() is { } loaded && loaded.IdleMinutes == minutes && loaded.Connection == key,
+                "Persistent idle setting changed socket identity");
+        }
         Expect(key == (profile with { VirtualDisplay = true }).Connection &&
             key == (profile with { PauseDesktop = true }).Connection, "Local setting changed the live socket key");
         Expect(key != (profile with { Address = "https://other.example.workers.dev" }).Connection &&

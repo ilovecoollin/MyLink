@@ -273,6 +273,17 @@
                             ToolTip="在被控端啟用，可讓切走螢幕後的 K-Lite 繼續顯示影片。"/>
                   <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}" Margin="19,3,0,0" FontSize="12"/>
                 </StackPanel>
+                <WrapPanel x:Name="IdleOptions" Visibility="Collapsed" Margin="0,7,0,3"
+                           ToolTip="設定本機被控制時的閒置期限。操作鍵鼠或播放影片會重新計時，請在分享前儲存。">
+                  <TextBlock Text="本機被控制時，閒置" VerticalAlignment="Center"/>
+                  <TextBox x:Name="IdleMinutesBox" Width="65" Margin="7,0" TextAlignment="Center" Padding="5,4"
+                           AutomationProperties.Name="閒置分鐘數" ToolTip="請輸入 1 到 1440 的整數"/>
+                  <TextBlock Text="分鐘後斷線" VerticalAlignment="Center"/>
+                  <CheckBox x:Name="NeverIdle" Content="永不斷線" VerticalAlignment="Center" Margin="16,0,12,0"
+                            ToolTip="不因閒置中斷。手動停止、鎖定和登入到期仍會結束連線。"
+                            Checked="ChangeIdleMode" Unchecked="ChangeIdleMode"/>
+                  <Button x:Name="SaveIdleButton" Content="儲存" Click="SaveIdle" Padding="13,5"/>
+                </WrapPanel>
                 <Border x:Name="PairCard" Style="{StaticResource Card}" Visibility="Collapsed">
                   <StackPanel>
                     <TextBlock Text="在自己的另一台電腦輸入相同網址與配對碼。請勿將配對碼提供給同事。" Style="{StaticResource Note}"/>

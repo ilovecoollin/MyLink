@@ -60,6 +60,11 @@ public partial class App : Application
             return;
         }
         signal = new EventWaitHandle(false, EventResetMode.AutoReset, RestoreEvent);
+        _ = Task.Run(() =>
+        {
+            try { PasteStaging.Sweep(new WindowsClipboard().Cache); }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+        });
         listener = ThreadPool.RegisterWaitForSingleObject(signal, (_, _) =>
             Dispatcher.InvokeAsync(() => (MainWindow as MyLink.MainWindow)?.RestoreWindow()),
             null, Timeout.Infinite, false);

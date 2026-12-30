@@ -23,6 +23,7 @@ internal static partial class Program
                 ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
                 Left=-20000,Top=-20000, Opacity=0, CreateSurface=()=>fake,
                 QuickIdentity=new AssistIdentity(Path.Combine(dir,name+".dat")),
+                PasteBoard=new TestClipboard(),
                 AssistUri=uri,
                 CreateAudio=()=>fake.Audio=new TestOutput(fake.NoOutput),
                 LocalNetworks=()=>direct ? [new LanAddress(IPAddress.Loopback,32,1000)] : []
@@ -122,6 +123,7 @@ internal static partial class Program
             await Ask(b,a);
             await Accept(b,a,true);
             await Until(()=>b.RemoteWindow!.ShortcutsReady,"Input negotiation");
+            await CheckPaste(b,a,left,false);
             Wheel(b);
             await Until(()=>left.Inputs.Any(i=>i.Action==DesktopAction.Wheel) &&
                 left.Inputs.Any(i=>i.Action==DesktopAction.KeyDown),"No direct input");
@@ -134,6 +136,9 @@ internal static partial class Program
             await Task.Delay(3600);
             await Ask(a,b);
             await Accept(a,b,false);
+            Expect(!a.RemoteWindow!.LocalPaste.IsEnabled, "View-only negotiated paste");
+            ClipboardChord(a.RemoteWindow,Key.V);
+            Expect(((TestClipboard)a.PasteBoard).Reads==0, "View-only read clipboard");
             Wheel(a);
             await Task.Delay(500);
             Expect(right.Inputs.Count==0 && right.CloudFrames>0 && a.RemoteWindow is {Direct:false,ShortcutsReady:false},
@@ -246,6 +251,7 @@ internal static partial class Program
             await Dial(password,true,true);
             await Until(()=>viewer.RemoteWindow?.Direct==true && viewer.RemoteWindow.ShortcutsReady,"Password LAN unavailable");
             await VerifyDefaultSound(viewer,host,hostSurface,mute:false);
+            await CheckPaste(viewer,host,hostSurface,false);
             Expect(host.InTray && !host.IsVisible,"Automatic audio restored the host window");
             await CheckAudioRoute(viewer,viewerSurface,hostSurface,true);
             Wheel(viewer);

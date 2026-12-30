@@ -1,0 +1,232 @@
+using System.Buffers.Binary;
+using System.Collections.Specialized;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+
+namespace MyLink;
+
+internal sealed record PasteContent(string? Text, string[] Files);
+
+internal interface IDesktopClipboard
+{
+    uint Sequence { get; }
+    nint Target { get; }
+    string Cache { get; }
+    PasteContent Read();
+    void Write(PasteContent content);
+}
+
+// Access the STA clipboard only in response to an explicit paste. Never ask
+// OLE to deserialize an unknown object, or request virtual file streams.
+internal sealed class WindowsClipboard : IDesktopClipboard
+{
+    public uint Sequence => GetClipboardSequenceNumber();
+    public nint Target => GetForegroundWindow();
+    public string Cache => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MyLink", "Clipboard");
+    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+
+    public PasteContent Read()
+    {
+        if (Clipboard.ContainsFileDropList()) return new(null, Clipboard.GetFileDropList().Cast<string>().ToArray());
+        if (Clipboard.ContainsText()) return new(Clipboard.GetText(), []);
+        throw new PasteError("請先在本機複製文字或檔案。");
+    }
+
+    public void Write(PasteContent content) => Clipboard.SetDataObject(Formats(content), true);
+
+    internal static DataObject Formats(PasteContent content)
+    {
+        var data = new DataObject();
+        if (content.Text is { } text) data.SetText(text, TextDataFormat.UnicodeText);
+        else
+        {
+            var paths = new StringCollection();
+            paths.AddRange(content.Files);
+            data.SetFileDropList(paths);
+            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1))); // DROPEFFECT_COPY
+        }
+        data.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
+        data.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
+        return data;
+    }
+}
+
+internal sealed class PasteError(string message) : Exception(message);
+
+internal enum PasteKind : byte { Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed }
+
+// The existing ordered, authenticated channel provides integrity and ordering.
+// Only a basename and size cross the wire. Zero files denotes UTF-8 text.
+internal static class PasteWire
+{
+    internal const byte Marker = 0xD8;
+    internal const int Header = 6, Direct = 64 * 1024, Relay = 4000, Batch = 32;
+    internal const int MaxFiles = 128, MaxText = 4 * 1024 * 1024;
+    internal const long MaxBytes = 2L * 1024 * 1024 * 1024;
+    internal static readonly UTF8Encoding Utf8 = new(false, true);
+    internal static readonly DesktopInput Probe = new(DesktopAction.Frame, 0x4D4C, 13);
+
+    internal static byte[] Message(PasteKind kind, int id, int extra = 0)
+    {
+        var packet = new byte[Header + extra];
+        packet[0] = Marker;
+        packet[1] = (byte)kind;
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(2), id);
+        return packet;
+    }
+
+    internal static byte[] Begin(int id, int count, long length)
+    {
+        var packet = Message(PasteKind.Begin, id, 12);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(Header), count);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(Header + 4), length);
+        return packet;
+    }
+
+    internal static byte[] FileInfo(int id, string name, long length)
+    {
+        var packet = Message(PasteKind.File, id, 8 + Utf8.GetByteCount(name));
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(Header), length);
+        Utf8.GetBytes(name, packet.AsSpan(Header + 8));
+        return packet;
+    }
+
+    internal static bool SafeName(string name)
+    {
+        if (name.Length is 0 or > 255 || name.EndsWith('.') || name.EndsWith(' ') ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+        var stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return stem is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$") &&
+            !(stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) &&
+              "0123456789¹²³".Contains(stem[3]));
+    }
+}
+
+// One private holding directory per paste. The shell can still be copying
+// CF_HDROP after Ctrl+V returns, so retain successful drops for a grace period.
+internal sealed class PasteStaging : IDisposable
+{
+    private readonly string? folder;
+    private readonly List<string> paths = [];
+    private readonly HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+    private readonly int count;
+    private readonly MemoryStream? text;
+    private FileStream? file;
+    private long remaining, fileLeft;
+    private bool published;
+
+    internal PasteStaging(string root, ReadOnlySpan<byte> begin)
+    {
+        if (begin.Length != 12) throw new InvalidDataException();
+        count = BinaryPrimitives.ReadInt32LittleEndian(begin);
+        remaining = BinaryPrimitives.ReadInt64LittleEndian(begin[4..]);
+        if (count is < 0 or > PasteWire.MaxFiles || remaining is < 0 or > PasteWire.MaxBytes)
+            throw new InvalidDataException();
+        if (count == 0)
+        {
+            if (remaining is 0 or > PasteWire.MaxText) throw new InvalidDataException();
+            text = new MemoryStream((int)remaining);
+            return;
+        }
+        Directory.CreateDirectory(root);
+        if (Linked(root) || Sweep(root) + remaining > 2 * PasteWire.MaxBytes) throw new IOException();
+        var drive = new DriveInfo(Path.GetPathRoot(root)!);
+        if (drive.AvailableFreeSpace < remaining + 64 * 1024 * 1024) throw new IOException();
+        folder = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+    }
+
+    private static bool Linked(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    internal static long Sweep(string root)
+    {
+        long used = 0;
+        if (!Directory.Exists(root) || Linked(root)) return 0;
+        foreach (var dir in Directory.EnumerateDirectories(root))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out _) || Linked(dir)) continue;
+            bool expired = Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow.AddDays(-1);
+            foreach (var path in Directory.EnumerateFiles(dir))
+            {
+                if (Linked(path)) continue;
+                if (expired)
+                {
+                    try { File.Delete(path); continue; } catch (IOException) { }
+                }
+                used += new System.IO.FileInfo(path).Length;
+            }
+            if (expired) try { Directory.Delete(dir); } catch (IOException) { }
+        }
+        return used;
+    }
+
+    internal void Append(PasteKind kind, ReadOnlySpan<byte> body)
+    {
+        if (kind == PasteKind.File)
+        {
+            if (folder == null || fileLeft != 0 || paths.Count >= count || body.Length is <= 8 or > 1028)
+                throw new InvalidDataException();
+            fileLeft = BinaryPrimitives.ReadInt64LittleEndian(body);
+            var name = PasteWire.Utf8.GetString(body[8..]);
+            if (fileLeft < 0 || fileLeft > remaining || !PasteWire.SafeName(name) || !names.Add(name) ||
+                Linked(folder)) throw new InvalidDataException();
+            var path = Path.Combine(folder, name);
+            file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
+            paths.Add(path);
+        }
+        else
+        {
+            if (kind != PasteKind.Data || body.IsEmpty || body.Length > remaining) throw new InvalidDataException();
+            if (text != null) text.Write(body);
+            else
+            {
+                if (file == null || body.Length > fileLeft) throw new InvalidDataException();
+                file.Write(body);
+                fileLeft -= body.Length;
+            }
+            remaining -= body.Length;
+        }
+        if (file != null && fileLeft == 0)
+        {
+            file.Dispose();
+            file = null;
+            // Preserve Windows attachment checks even when the original
+            // file's alternate data streams aren't part of the transfer.
+            File.WriteAllText(paths[^1] + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n", Encoding.ASCII);
+        }
+    }
+
+    internal PasteContent Complete()
+    {
+        if (remaining != 0 || fileLeft != 0 || paths.Count != count) throw new InvalidDataException();
+        var value = text == null ? null : PasteWire.Utf8.GetString(text.GetBuffer(), 0, (int)text.Length);
+        if (value?.Contains('\0') == true) throw new InvalidDataException();
+        return new(value, paths.ToArray());
+    }
+
+    internal void Published() => published = true;
+    public void Dispose()
+    {
+        text?.Dispose();
+        try { file?.Dispose(); }
+        finally
+        {
+            if (!published && folder != null)
+            {
+                try
+                {
+                    if (!Linked(folder))
+                    {
+                        foreach (string path in paths) File.Delete(path);
+                        Directory.Delete(folder);
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+}

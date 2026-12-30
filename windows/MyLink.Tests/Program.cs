@@ -15,6 +15,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--clipboard"]) return IsolatedClipboard();
         // dotnet.exe doesn't inherit the packaged client's PerMonitorV2 manifest.
         if (args is ["--hardware"] || (args is ["--desktop"] && Environment.GetEnvironmentVariable("MYLINK_TEST_PLAYER") != null))
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
@@ -41,7 +42,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,30));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,31));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");

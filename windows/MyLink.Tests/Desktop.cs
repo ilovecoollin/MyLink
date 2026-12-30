@@ -613,6 +613,7 @@ internal static partial class Program
             var view = new MainWindow(store, _ => new PersonalService(origin))
             {
                 QuickIdentity = quick,
+                PasteBoard = new TestClipboard(),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -20000, Top = -20000, Opacity = 0, CreateSurface = () => fake,
                 RelayReceiver = receiver => DelayRelay(receiver, fake),
@@ -729,7 +730,8 @@ internal static partial class Program
 
             async Task Verify(params short[] codes)
             {
-                await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyUp) >= codes.Length, "Lost chord");
+                await Until(() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyUp) >= codes.Length,
+                    "Lost chord " + string.Join("+", codes));
                 var received = fake.Inputs.Where(i => i.Action is DesktopAction.KeyDown or DesktopAction.KeyUp)
                     .Select(i => i.Action == DesktopAction.KeyDown ? i.Value : -i.Value);
                 Expect(received.SequenceEqual(codes.Select(c => (int)c).Concat(codes.Reverse().Select(c => -c))),
@@ -931,6 +933,7 @@ internal static partial class Program
             Expect(!b.IdleOptions.IsEnabled && right.MonitorEnabled, "Missing host idle negotiation or unlocked settings");
             Expect(right.CloudFrames == 0 && right.HighBandwidth, "Direct startup leaked frames to the relay or missed fast link");
             Console.WriteLine("PASS first frame direct, zero relayed images and gigabit quality");
+            await CheckPaste(a, b, right, true);
             Expect(displayB.Active && right.VirtualDisplay && displayA.Renewals == 0 && a.UseVirtualDisplay.IsChecked == true &&
                 b.UseVirtualDisplay.IsChecked == true, "Virtual screen must be active on the host only");
             var remote = a.RemoteWindow!;
@@ -1098,6 +1101,7 @@ internal static partial class Program
                 "Missing third verified device");
             await Connect(c, b, "測試電腦 B", right);
             await VerifyDefaultSound(c, b, right, mute:true);
+            await CheckPaste(c, b, right, true);
             var relayedWindow = c.RemoteWindow!;
             int beforeSwap = right.CloudFrames, beforeRelease = right.Releases;
             right.SwapDuringCapture = true;

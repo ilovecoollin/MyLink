@@ -21,6 +21,7 @@ internal sealed class DesktopActivity
     }
 
     internal void Playback(long now) => pending = now;
+    internal void Transfer(long now) => pending = now;
 
     // Coalesce sustained activity without adding the batching delay to idle time.
     internal int? Report(long now)

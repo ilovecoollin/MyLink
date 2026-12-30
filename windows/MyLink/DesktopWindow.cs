@@ -218,6 +218,7 @@ internal sealed partial class DesktopWindow : Window
             if (!HasFrame) return;
             move = null;
             held.Clear();
+            consumingV = false;
             moves.Stop();
             composing = false;
             ime.Clear();
@@ -359,6 +360,7 @@ internal sealed partial class DesktopWindow : Window
     private void Release()
     {
         move = null;
+        consumingV = false;
         held.Clear();
         if (screen.IsMouseCaptured) screen.ReleaseMouseCapture();
         if (HasFrame) Control?.Invoke(new(DesktopAction.Release));
@@ -367,6 +369,7 @@ internal sealed partial class DesktopWindow : Window
     private void LeaveImage()
     {
         pointerInside = false;
+        consumingV = false;
         modifiers?.Dispose();
         if (screen.IsMouseCaptured)
         {
@@ -394,6 +397,7 @@ internal sealed partial class DesktopWindow : Window
 
     private void ForwardKey(DesktopInput input)
     {
+        if (HandlePaste(input)) return;
         if (input.Action == DesktopAction.KeyDown)
         {
             if (DesktopInput.SecureAttention(held, input.Value)) return;

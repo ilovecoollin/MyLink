@@ -200,7 +200,10 @@ internal sealed partial class DesktopWindow
             BorderThickness = new Thickness(0), Padding = new Thickness(12,6,12,6), Margin = new Thickness(0,0,8,0) };
         input.Children.Add(local);
         input.Children.Add(ResetInput);
-        keyboard.Click += (_, _) => { local.IsEnabled = Modern; Toggle(input); };
+        var keyboardPanel = new StackPanel();
+        keyboardPanel.Children.Add(input);
+        BuildPaste(root, keyboardPanel);
+        keyboard.Click += (_, _) => { local.IsEnabled = Modern; Toggle(keyboardPanel); };
         local.Click += (_, _) =>
         {
             CloseDrawer();

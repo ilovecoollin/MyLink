@@ -99,6 +99,7 @@ internal interface IDesktopSurface
 {
     bool Available { get; }
     bool OutputReady { get; }
+    bool ControlHeld => false;
     DesktopOutput? CapturedOutput { get; }
     void DisplayLost() => Release();
     void MonitorPlayback() { }
@@ -134,6 +135,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
     public VideoStatus Video => player?.Status ?? VideoStatus.Normal;
     private long retryAt;
     private readonly HashSet<short> keys = [], buttons = [];
+    public bool ControlHeld => keys.Contains(17) || keys.Contains(162) || keys.Contains(163);
     internal delegate uint Insert(uint count, ref Input first, int size);
     private readonly Insert insert;
     private CaptionButton? pressedCaption;

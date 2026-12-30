@@ -45,6 +45,10 @@ public partial class MainWindow
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
+        public bool PasteOffered, PasteReady;
+        public int PasteId;
+        public PasteSender? Sending;
+        public PasteReceiver? Receiving;
         public bool SoundOffered, SoundReady, SoundBlocked;
         public RemoteSound? Sound;
         public byte SoundId;
@@ -203,6 +207,8 @@ public partial class MainWindow
             }
             long now = Environment.TickCount64;
             if (viewer) current.Window.CheckInput(now);
+            if (current.Receiving is { Finishing: false } receiving && now - receiving.Updated > 20000)
+                receiving.Stop.Cancel();
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 (viewer ? !current.Window.IsVisible : !CanShare(current)))
                 EndDesktop(message: "已中斷遠端桌面。");
@@ -234,6 +240,7 @@ public partial class MainWindow
     {
         var window = current.Window;
         window.ViewOnly = current.ViewOnly;
+        SetupPaste(current);
         if (current.Quick)
             window.ShowSound(false, false, current.AllowsSound
                 ? "無人值守的遠端聲音需要兩端都更新至 v0.2.29 以上。"
@@ -318,6 +325,7 @@ public partial class MainWindow
     {
         if (call is not { } current) return;
         call = null;
+        AbortPaste(current);
         current.FirstFrame = null;
         RefreshRecent();
         ClearNavigation();
@@ -465,6 +473,7 @@ public partial class MainWindow
     {
         current.LastRelay = Environment.TickCount64;
         if (data is [DesktopLan.Lease]) return;
+        if (ReceivePaste(current, data, false)) return;
         if (current.Modern && ReceiveSound(current, data)) return;
         if (current.Viewer && current.SettingsOffered && data is [VideoSettings.Ready])
         {
@@ -705,6 +714,7 @@ public partial class MainWindow
 
     private void ActivateLan(Call current)
     {
+        AbortPaste(current);
         current.Direct = true;
         current.RouteEpoch++;
         current.Streaming = current.VideoRequested = false;
@@ -727,9 +737,10 @@ public partial class MainWindow
         {
             while (call == current && current.Direct)
             {
-                var packet = await route.Read(current.Viewer ? DesktopVideo.Limit : 1025);
+                var packet = await route.Read(current.Viewer ? DesktopVideo.Limit : current.PasteReady ? PasteWire.Direct : 1025);
                 if (call != current || route != current.Lan || !current.Direct) return;
                 if (!CanUseDesktop) { EndDesktop(); return; }
+                if (ReceivePaste(current, packet, true)) continue;
                 if (current.Viewer && packet[0] == SoundData) { ReceiveSoundData(current, packet); continue; }
                 if (current.Viewer) await DisplayFrame(current, packet, true);
                 else ProcessControl(current, packet);
@@ -741,6 +752,7 @@ public partial class MainWindow
     private void ReturnToRelay(Call current, bool peerRequested = false)
     {
         if (call != current || !(current.Direct || current.SwitchRequested)) return;
+        AbortPaste(current);
         current.Direct = current.SwitchRequested = current.Connected = false;
         current.RouteEpoch++;
         current.Streaming = current.VideoRequested = false;
@@ -776,7 +788,8 @@ public partial class MainWindow
             await route.Write(payload);
             // Drop the extra JPEG quality if transmission stalls. Keep the
             // request window bounded to avoid queuing old pixels behind TCP.
-            if (route == current.Lan && !current.Viewer && payload.Length > 1 && payload[0] != SoundData)
+            if (route == current.Lan && !current.Viewer && payload.Length > 1 &&
+                payload[0] is not (SoundData or PasteWire.Marker))
             {
                 current.WriteMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 if (current.WriteMs > 40) current.CongestedUntil = Environment.TickCount64 + 2000;
@@ -825,6 +838,11 @@ public partial class MainWindow
         {
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
+        }
+        else if (!current.ViewOnly && current.Modern && !current.PasteOffered && current.Window.HasFrame)
+        {
+            current.PasteOffered = true;
+            _ = SendInputPacket(current, PasteWire.Probe.Encode());
         }
         else if (!current.Direct && current.Pipeline && !current.RelayOffered)
         {
@@ -968,6 +986,9 @@ public partial class MainWindow
             if (current.ViewOnly) return;
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
             if (input.ExtendedKey && !current.KeyboardOptions) return;
+            if (current.Receiving is { } paste &&
+                input.Action is DesktopAction.Down or DesktopAction.KeyDown or DesktopAction.Text)
+                paste.Target = 0;
             var surface = current.Surface!;
             bool accepted = input.Action == DesktopAction.Release ? surface.Apply(input) :
                 !current.WaitingForDisplay && current.PresentedOutput == surface.CapturedOutput && surface.Apply(input);
@@ -1035,6 +1056,11 @@ public partial class MainWindow
         {
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);
+        }
+        if (current.Modern && !current.ViewOnly && !current.PasteReady && input == PasteWire.Probe)
+        {
+            current.PasteReady = true;
+            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.Ready]);
         }
         if (current.Modern && input == VideoSettings.Probe)
         {

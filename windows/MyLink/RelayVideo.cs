@@ -70,7 +70,8 @@ internal sealed class RelayVideo
     // credit to be served. Subtract it before estimating transport delay.
     // A long, steady network round trip needs more in-flight requests, not
     // a lower bitrate. A growing delay indicates queuing on the network.
-    internal int ObserveStream(VideoSettings settings, long elapsed, int serviceMs, int decodeMs, bool hevc)
+    internal int ObserveStream(VideoSettings settings, long elapsed, int serviceMs, int decodeMs, bool hevc,
+        int width = 1920, bool first = false)
     {
         if (selection != settings)
         {
@@ -79,17 +80,28 @@ internal sealed class RelayVideo
             settling = 12;
             baseline = long.MaxValue;
         }
+        // Creating a new hardware transform can take several round trips.
+        // Let queued frames drain before measuring the new steady-state path.
+        if (first)
+        {
+            pressure = good = 0;
+            settling = depth * 2 + 6;
+        }
         lastMotion = Environment.TickCount64;
         int fps = settings.RelayTarget(Level, hevc).Fps;
         long transit = Math.Clamp(elapsed - serviceMs, 1, 2000);
-        baseline = Math.Min(transit, baseline);
+        if (!first || baseline == long.MaxValue) baseline = Math.Min(transit, baseline);
         double interval = 1000d / fps;
-        bool slow = transit > baseline + Math.Max(55, interval * 2.5) || decodeMs > interval + 2;
+        // A UHD intra frame can span several relay messages. A short
+        // burst must not trigger a resolution change and a second keyframe.
+        bool large = width > 1920;
+        bool slow = transit > baseline + Math.Max(large ? 80 : 55, interval * 2.5) || decodeMs > interval + 2;
         if (settling > 0) --settling;
         else if (slow)
         {
             good = 0;
-            if (++pressure >= 4)
+            int sustain = large && transit < baseline + 160 ? 12 : 4;
+            if (++pressure >= sustain)
             {
                 Level = Math.Min(Level + 1, Levels - 1);
                 pressure = 0;

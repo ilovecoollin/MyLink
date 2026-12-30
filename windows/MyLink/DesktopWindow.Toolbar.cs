@@ -91,16 +91,27 @@ internal sealed partial class DesktopWindow
 
     internal ComboBox CodecPicker { get; } = new();
     internal ComboBox QualityPicker { get; } = new();
+    internal ComboBox ResolutionPicker { get; } = new() { IsEnabled = false };
     internal ComboBox FpsPicker { get; } = new();
     private readonly StackPanel videoSettings = new() { IsEnabled = false, Width = 270 };
     private readonly TextBlock videoHelp = new() { MaxWidth = 270, TextWrapping = TextWrapping.Wrap,
         Foreground = Brushes.LightSteelBlue, FontSize = 12, Margin = new Thickness(0, 7, 0, 1),
         Text = "編碼、畫質及幀率選項需要兩端都更新至 v0.2.16。" };
     private bool PickerOpen => SourcePicker.IsDropDownOpen || CodecPicker.IsDropDownOpen ||
-        QualityPicker.IsDropDownOpen || FpsPicker.IsDropDownOpen;
+        QualityPicker.IsDropDownOpen || ResolutionPicker.IsDropDownOpen || FpsPicker.IsDropDownOpen;
 
     internal VideoSettings Selection => new((VideoCodec)CodecPicker.SelectedIndex,
-        (VideoQuality)QualityPicker.SelectedIndex, (FrameTarget)FpsPicker.SelectedIndex);
+        (VideoQuality)QualityPicker.SelectedIndex, (FrameTarget)FpsPicker.SelectedIndex,
+        ResolutionPicker.IsEnabled ? (VideoResolution)(ResolutionPicker.SelectedIndex + 1) : VideoResolution.Legacy);
+
+    internal void EnableResolution()
+    {
+        int previous = QualityPicker.SelectedIndex;
+        QualityPicker.ItemsSource = new[] { "平衡", "優先流暢", "優先畫質", "極致畫質" };
+        QualityPicker.SelectedIndex = previous;
+        ResolutionPicker.IsEnabled = true;
+        UpdateHelp();
+    }
 
     internal void EnableVideoSettings()
     {
@@ -113,7 +124,8 @@ internal sealed partial class DesktopWindow
         if (!videoSettings.IsEnabled) return;
         videoHelp.Text = Selection.Codec == VideoCodec.Jpeg ? "JPEG 相容模式，實際幀率受影像大小和網路限制。" :
             ActiveMode != null && ActiveMode != CaptureMode.WGC ? "請選擇 WGC 以使用硬體編碼。" :
-            "設定只套用於本次連線。幀率為目標上限，網路壅塞時會自動調降。";
+            !ResolutionPicker.IsEnabled ? "雙方更新至 v0.2.18 後即可選擇解析度和極致畫質。" :
+            "僅套用於本次連線。最高 4K，不放大原畫面。自動模式會依網路與解碼速度調整解析度。";
     }
 
     private void AddPicker(string title, ComboBox box, params string[] items)
@@ -174,6 +186,8 @@ internal sealed partial class DesktopWindow
         var panel = new StackPanel();
         panel.Children.Add(sources);
         AddPicker("編碼器", CodecPicker, "自動（優先 H.265）", "H.265 硬體加速", "H.264 硬體加速", "JPEG 相容模式");
+        AddPicker("解析度", ResolutionPicker, "自動調整", "原始解析度（最高 4K）", "4K · 3840 × 2160",
+            "2K · 2560 × 1440", "Full HD · 1920 × 1080", "HD · 1280 × 720");
         AddPicker("畫質", QualityPicker, "自動調整", "優先流暢", "優先畫質");
         AddPicker("目標幀率", FpsPicker, "自動（最高 60 FPS）", "30 FPS", "45 FPS", "60 FPS");
         panel.Children.Add(videoSettings);

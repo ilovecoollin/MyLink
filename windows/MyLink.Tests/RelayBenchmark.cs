@@ -12,8 +12,10 @@ internal static partial class Program
         foreach (var codec in Enum.GetValues<VideoCodec>())
         foreach (var quality in Enum.GetValues<VideoQuality>())
         foreach (var fps in Enum.GetValues<FrameTarget>())
+        foreach (var size in Enum.GetValues<VideoResolution>())
         {
-            var options = new VideoSettings(codec, quality, fps);
+            if (quality == VideoQuality.Ultra && size == VideoResolution.Legacy) continue;
+            var options = new VideoSettings(codec, quality, fps, size);
             var packet = options.Request(5, 255);
             Expect(VideoSettings.Parse(packet) == options && packet.Y == 0x5ff, "Video options round trip");
             for (int l = 0; l < RelayVideo.Levels; ++l)
@@ -21,6 +23,8 @@ internal static partial class Program
         }
         foreach (var bad in new[] { new DesktopInput(DesktopAction.Frame, VideoSettings.Marker | 12, 0),
             new DesktopInput(DesktopAction.Frame, VideoSettings.Marker | 64, 0),
+            new DesktopInput(DesktopAction.Frame, 0x6000, 0),
+            new DesktopInput(DesktopAction.Frame, 0x61C0, 0),
             new DesktopInput(DesktopAction.Frame, VideoSettings.Marker, RelayVideo.Levels << 8) })
         {
             try
@@ -88,6 +92,66 @@ internal static partial class Program
         };
     }
 
+    private static async Task CompareUhdRelay(DesktopWindow window, FakeSurface local, FakeSurface peer)
+    {
+        using var texture = new TestTexture(true);
+        var sync = new object();
+        bool done = false;
+        int index = 0, latestWidth = 0;
+        var ids = new HashSet<int>();
+        long bytes = 0;
+        void Presented(byte[] packet, DesktopVideo decoder, double decode, double copy)
+        {
+            int w = DesktopVideo.FrameWidth(packet);
+            if (w != latestWidth)
+                Console.WriteLine($"WAN width={w} target={packet[6]} actual={window.ActualCodec} at={index} decode={decode:F1} ms, shared={decoder.Surface != 0}");
+            latestWidth = w;
+            if (w != 3840 || !DesktopVideo.IsHevc(packet)) return;
+            var row = decoder.ReadRows(860, 1);
+            int id = 0;
+            for (int bit = 0; bit < 12; ++bit)
+                if (row[4 * (280 + bit * 200)] > 128)
+                    id |= 1 << bit;
+            ids.Add(id);
+            bytes += packet.Length;
+        }
+        local.DownloadKbps = 60000;
+        window.VideoPresented += Presented;
+        peer.RelayStream = video =>
+        {
+            lock (sync)
+                return done || !video.CanEncode ? [] : texture.Encode(video, ++index);
+        };
+        try
+        {
+            await Until(() => ids.Count > 20, "Missing auto 4K HEVC on fast relay");
+            await Task.Delay(1300);
+            ids.Clear();
+            bytes = 0;
+            var clock = Stopwatch.StartNew();
+            await Task.Delay(8000);
+            double fps = ids.Count / clock.Elapsed.TotalSeconds;
+            Console.WriteLine($"WAN 2160p HEVC, 130 ms RTT: {fps:F2} unique FPS, {bytes * 8e-6 / clock.Elapsed.TotalSeconds:F1} Mbps");
+            Expect(fps >= 45, "Fast relay failed to sustain UHD");
+            local.DownloadKbps = 9500;
+            await Until(() => latestWidth is > 0 and <= 2560, "Relay did not reduce resolution");
+            local.DownloadKbps = 60000;
+            window.ResolutionPicker.SelectedIndex = (int)VideoResolution.Qhd - 1;
+            await Until(() => latestWidth == 2560, "Missing QHD");
+            window.ResolutionPicker.SelectedIndex = (int)VideoResolution.Hd - 1;
+            await Until(() => latestWidth == 1280, "Missing HD");
+            window.ResolutionPicker.SelectedIndex = (int)VideoResolution.Auto - 1;
+            await Until(() => latestWidth == 3840, "Auto resolution did not recover");
+            Console.WriteLine("PASS automatic relay downshift, manual 1440p/720p and return to 4K");
+        }
+        finally
+        {
+            peer.RelayStream = null;
+            window.VideoPresented -= Presented;
+            lock (sync) done = true;
+        }
+    }
+
     private static async Task CompareRelay(MainWindow viewer, MainWindow host, FakeSurface local, FakeSurface peer)
     {
         var window = viewer.RemoteWindow!;
@@ -95,11 +159,13 @@ internal static partial class Program
         var sync = new object();
         bool done = false, broken = false, breakHevc = false;
         var samples = new List<(long At, int Id, bool Hevc, int Fps, int Mbps)>();
-        void Presented(byte[] packet, byte[] pixels, double decode, double copy)
+        void Presented(byte[] packet, DesktopVideo decoder, double decode, double copy)
         {
+            int w = DesktopVideo.FrameWidth(packet);
+            var row = decoder.ReadRows(32 * w / 1920, 1);
             int id = 0;
             for (int bit = 0; bit < 12; ++bit)
-                if (pixels[(32 * 1920 + 48 + bit * 76) * 4] > 128) id |= 1 << bit;
+                if (row[4 * ((48 + bit * 76) * w / 1920)] > 128) id |= 1 << bit;
             samples.Add((Stopwatch.GetTimestamp(), id, DesktopVideo.IsHevc(packet), packet[5], packet[6]));
         }
         int target = 0, jpeg = 0;
@@ -165,6 +231,7 @@ internal static partial class Program
                 while (clock.Elapsed.TotalSeconds < 29.5)
                 {
                     await Task.Delay(220);
+                    screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
                     long sent = Stopwatch.GetTimestamp();
                     screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseMoveEvent });
                     foreach (var routed in new[] { UIElement.PreviewKeyDownEvent, UIElement.PreviewKeyUpEvent })
@@ -199,6 +266,7 @@ internal static partial class Program
         try
         {
             local.NetworkDelay = peer.NetworkDelay = 65;
+            await CompareUhdRelay(window, local, peer);
             local.DownloadKbps = 12000;
             peer.RelayStream = Capture;
             window.VideoPresented += Presented;

@@ -269,7 +269,7 @@ internal sealed class WindowsSurface : IDesktopSurface, IDisposable
         ReadOnlySpan<long> qualities = preference switch
         {
             VideoQuality.Smooth => direct ? [72, 60, 45] : [45, 32, 24],
-            VideoQuality.Clear => direct ? [96, 90, 80, 65] : [80, 65, 48, 30],
+            VideoQuality.Clear or VideoQuality.Ultra => direct ? [96, 90, 80, 65] : [80, 65, 48, 30],
             _ => !direct ? [60, 42, 30] : highBandwidth ? [94, 88, 72, 52] : [88, 72, 52]
         };
         foreach (long quality in qualities)

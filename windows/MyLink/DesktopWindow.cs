@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace MyLink;
@@ -494,6 +495,9 @@ internal sealed partial class DesktopWindow : Window
     }
 
     private WriteableBitmap? videoBitmap;
+    private D3DImage? sharedImage;
+    private bool useCpu;
+    private int videoWidth;
     private readonly TextBlock timings = new() { Foreground = Brushes.LightSteelBlue,
         TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
     private int samples, targetFps, targetRate;
@@ -511,16 +515,65 @@ internal sealed partial class DesktopWindow : Window
         if (ActiveMode != CaptureMode.WGC) return "硬體編碼需要 WGC 擷取。";
         if (VideoDecodeFailed) return "本機 H.264 解碼未成功，本次連線使用 JPEG。";
         if (Video == VideoStatus.Restored) return "影片補圖期間使用 JPEG。";
-        return "硬體編碼需要雙方硬體支援，且被控端螢幕為 16:9、至少 1920 × 1080。";
+        return "硬體編碼需要雙方硬體支援，且被控端螢幕為 16:9、至少 1280 × 720。";
     }
-    internal event Action<byte[], byte[], double, double>? VideoPresented;
+    internal event Action<byte[], DesktopVideo, double, double>? VideoPresented;
     private double lastDecode, lastCopy;
 
-    internal BitmapSource PresentVideo(byte[] pixels)
+    // D3DImage must stay locked from before the worker writes the shared
+    // texture until the dirty rect is committed. No UI work runs on the worker.
+    internal async Task<ImageSource?> DecodeVideo(DesktopVideo codec, byte[] packet, int width)
     {
-        videoBitmap ??= new WriteableBitmap(DesktopVideo.Width, DesktopVideo.Height, 96, 96, PixelFormats.Bgr32, null);
-        videoBitmap.WritePixels(new Int32Rect(0, 0, DesktopVideo.Width, DesktopVideo.Height),
-            pixels, DesktopVideo.Width * 4, 0);
+        int height = width * 9 / 16;
+        var rect = new Int32Rect(0, 0, width, height);
+        if (width > 1920 && !useCpu && RenderCapability.Tier > 0)
+        {
+            sharedImage ??= new D3DImage();
+            if (sharedImage.IsFrontBufferAvailable)
+            {
+                sharedImage.Lock();
+                try
+                {
+                    if (!await Task.Run(() => codec.DecodeFrame(packet, true))) return null;
+                    if (codec.Surface != 0)
+                    {
+                        try
+                        {
+                            sharedImage.SetBackBuffer(D3DResourceType.IDirect3DSurface9, codec.Surface);
+                            sharedImage.AddDirtyRect(rect);
+                            return sharedImage;
+                        }
+                        catch (Exception e) when (e is ArgumentException or System.Runtime.InteropServices.COMException)
+                        {
+                            useCpu = true;
+                        }
+                    }
+                }
+                finally { sharedImage.Unlock(); }
+                // Reuse the decoded frame when the driver cannot share it.
+                var pixels = await Task.Run(() => codec.ReadRows(0, height));
+                var copy = VideoBuffer(width);
+                copy.WritePixels(rect, pixels, width * 4, 0);
+                return copy;
+            }
+        }
+        var bitmap = VideoBuffer(width);
+        bitmap.Lock();
+        try
+        {
+            var ptr = bitmap.BackBuffer;
+            int stride = bitmap.BackBufferStride;
+            if (!await Task.Run(() => codec.DecodeFrame(packet, false, ptr, stride))) return null;
+            bitmap.AddDirtyRect(rect);
+            return bitmap;
+        }
+        finally { bitmap.Unlock(); }
+    }
+
+    private WriteableBitmap VideoBuffer(int width)
+    {
+        if (videoBitmap?.PixelWidth != width)
+            videoBitmap = new WriteableBitmap(width, width * 9 / 16, 96, 96, PixelFormats.Bgr32, null);
         return videoBitmap;
     }
 
@@ -533,7 +586,9 @@ internal sealed partial class DesktopWindow : Window
     internal void MeasureVideo(byte[]? data, double decode, long start)
     {
         bool nextHevc = data != null && DesktopVideo.IsHevc(data);
-        if (hardware != (data != null) || hevc != nextHevc) ClearTimings();
+        int width = data != null ? DesktopVideo.FrameWidth(data) : 0;
+        if (width != videoWidth || hardware != (data != null) || hevc != nextHevc) ClearTimings();
+        videoWidth = width;
         hevc = nextHevc;
         hardware = data != null;
         samples++;
@@ -549,7 +604,7 @@ internal sealed partial class DesktopWindow : Window
         targetRate = data[6];
     }
 
-    internal void NotifyVideo(byte[] packet, byte[] pixels) => VideoPresented?.Invoke(packet, pixels, lastDecode, lastCopy);
+    internal void NotifyVideo(byte[] packet, DesktopVideo decoder) => VideoPresented?.Invoke(packet, decoder, lastDecode, lastCopy);
 
     private string path = "";
     internal void SetPath(bool direct, DesktopLan.Route route = default, bool checking = false)
@@ -575,7 +630,7 @@ internal sealed partial class DesktopWindow : Window
 
     internal long FramesPresented { get; private set; }
 
-    internal void Display(BitmapSource? frame, long elapsed, int bytes)
+    internal void Display(ImageSource? frame, long elapsed, int bytes)
     {
         bool first = !HasFrame;
         if (frame != null)
@@ -607,7 +662,7 @@ internal sealed partial class DesktopWindow : Window
         if (samples > 0)
         {
             timings.Text = hardware ?
-                $"{ActualCodec} 硬體加速 · 1080p · 目標 {targetFps} FPS / {targetRate} Mbps\n" +
+                $"{ActualCodec} 硬體加速 · {videoWidth} × {videoWidth * 9 / 16} · 目標 {targetFps} FPS / {targetRate} Mbps\n" +
                 $"平均耗時 (ms)  擷取 {captureTime/samples:0.0} · 編碼 {encodeTime/samples:0.0} · 寫出 {writeTime/samples:0.0} · 解碼 {decodeTime/samples:0.0} · 更新 {copyTime/samples:0.0}" :
                 $"JPEG · 平均解碼 {decodeTime/samples:0.0} ms\n" + RelayHint();
             if (hardware && !hevc && videoSettings.IsEnabled && Selection.Codec is VideoCodec.Auto or VideoCodec.Hevc)

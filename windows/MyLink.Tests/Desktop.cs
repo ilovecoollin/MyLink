@@ -762,7 +762,8 @@ internal static partial class Program
             await Until(() => viewer.SourcePicker.IsVisible && viewer.OpenPlayer.IsVisible, "Capture menu missing");
             viewer.UpdateLayout();
             Expect(viewer.CodecPicker.IsVisible && viewer.CodecPicker.Items.Count == 4 &&
-                viewer.QualityPicker.IsVisible && viewer.QualityPicker.Items.Count == 3 &&
+                viewer.QualityPicker.IsVisible && viewer.QualityPicker.Items.Count is 3 or 4 &&
+                viewer.ResolutionPicker.IsVisible && viewer.ResolutionPicker.Items.Count == 6 &&
                 viewer.FpsPicker.IsVisible && viewer.FpsPicker.Items.Count == 4 &&
                 viewer.FpsPicker.TranslatePoint(new Point(0, viewer.FpsPicker.ActualHeight), viewer).Y <= viewer.ActualHeight,
                 "Video settings missing or clipped");
@@ -941,9 +942,21 @@ internal static partial class Program
             await VerifySound(a, b, left, right);
             if (Environment.GetEnvironmentVariable("MYLINK_H264_CHECK") == "1")
             {
+                if (Environment.GetEnvironmentVariable("MYLINK_TEST_PLAYER") == null)
+                {
+                    Expect(remote.ResolutionPicker.IsEnabled && remote.QualityPicker.Items.Count == 4,
+                        "UHD handshake failed");
+                    await MeasureStream(remote, right, left, true);
+                }
+                remote.ResolutionPicker.SelectedIndex = (int)VideoResolution.FullHd - 1;
                 remote.CodecPicker.SelectedIndex = (int)VideoCodec.Avc;
                 await Task.Delay(250);
-                await MeasureStream(remote, right, left);
+                try { await MeasureStream(remote, right, left); }
+                catch
+                {
+                    Console.WriteLine($"AVC failure: viewer={a.Message.Text}, host={b.Message.Text}, direct={remote.Direct}, visible={remote.IsVisible}");
+                    throw;
+                }
             }
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;

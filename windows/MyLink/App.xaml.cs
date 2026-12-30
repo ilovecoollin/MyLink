@@ -35,7 +35,7 @@ public partial class App : Application
             var window = new MainWindow();
             ((FrameworkElement)window.Content).Measure(new Size(944, 672));
             Shutdown(window.InspectButton.IsEnabled && window.AddressBox.Text.Length == 0 &&
-                VirtualMonitor.DisplayBridgeVersion() == 1 && VideoHandle.VideoBridgeVersion() == 2 ? 0 : 1);
+                VirtualMonitor.DisplayBridgeVersion() == 1 && VideoHandle.VideoBridgeVersion() == 3 ? 0 : 1);
             return;
         }
         single = new Mutex(true, @"Local\MyLink.Personal.Client", out bool first);

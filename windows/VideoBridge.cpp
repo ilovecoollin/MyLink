@@ -10,16 +10,16 @@
 #include <codecapi.h>
 #include <wmcodecdsp.h>
 #include <d3d11_4.h>
+#include <d3d9.h>
 #include <wrl.h>
 #include <memory>
 
 using Microsoft::WRL::ComPtr;
 #define API extern "C" __declspec(dllexport)
 #define CHECK(x) do { HRESULT hr_ = (x); if (FAILED(hr_)) return hr_; } while (0)
-constexpr UINT W = 1920, H = 1080;
 constexpr LONGLONG Tick = 10000000 / 60;
 
-static HRESULT mediaType(GUID format, UINT bitrate, IMFMediaType** result) {
+static HRESULT mediaType(UINT W, UINT H, GUID format, UINT bitrate, IMFMediaType** result) {
     ComPtr<IMFMediaType> t;
     CHECK(MFCreateMediaType(&t));
     CHECK(t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
@@ -79,6 +79,7 @@ struct Notification final : Microsoft::WRL::RuntimeClass<
 };
 
 struct Stream {
+    UINT W = 0, H = 0, quality = 50;
     bool started = false, encode = false, hevc = false;
     UINT width = 0, height = 0, rate = 0, requests = 0;
     LONGLONG time = 0;
@@ -88,7 +89,9 @@ struct Stream {
     ComPtr<ID3D11VideoContext> vctx;
     ComPtr<ID3D11VideoProcessorEnumerator> formats;
     ComPtr<ID3D11VideoProcessor> processor;
-    ComPtr<ID3D11Texture2D> rgb, readback;
+    ComPtr<ID3D11Texture2D> rgb, readback, sharedImage;
+    ComPtr<IDirect3DSurface9> presenter;
+    bool attempted = false;
     ComPtr<IMFDXGIDeviceManager> manager;
     ComPtr<IMFActivate> activation;
     ComPtr<IMFTransform> mft;
@@ -196,7 +199,6 @@ struct Stream {
             CHECK(texture(W, H, DXGI_FORMAT_NV12, &nv12));
             CHECK(mft.As(&events));
         } else {
-            CHECK(texture(W, H, DXGI_FORMAT_B8G8R8A8_UNORM, &readback, true));
             if (hevc) {
                 CHECK(findTransform(false, format));
             } else {
@@ -211,15 +213,15 @@ struct Stream {
         mft.As(&settings);
         option(CODECAPI_AVLowLatencyMode, TRUE, true);
         ComPtr<IMFMediaType> compressed, inputType;
-        CHECK(mediaType(format, encode ? rate : 0, &compressed));
+        CHECK(mediaType(W, H, format, encode ? rate : 0, &compressed));
         if (encode) {
             option(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_LowDelayVBR);
-            option(CODECAPI_AVEncCommonQualityVsSpeed, 10);
+            option(CODECAPI_AVEncCommonQualityVsSpeed, quality);
             option(CODECAPI_AVEncCommonLowLatency, TRUE, true);
             option(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             option(CODECAPI_AVEncMPVGOPSize, 120);
             option(CODECAPI_AVEncCommonRealTime, TRUE, true);
-            CHECK(mediaType(MFVideoFormat_NV12, 0, &inputType));
+            CHECK(mediaType(W, H, MFVideoFormat_NV12, 0, &inputType));
             CHECK(mft->SetOutputType(0, compressed.Get(), 0));
             CHECK(mft->SetInputType(0, inputType.Get(), 0));
         } else {
@@ -229,6 +231,36 @@ struct Stream {
         CHECK(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         return mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     }
+    // WPF D3DImage accepts a D3D9 surface. Its level-zero render target
+    // shares storage with an ordinary D3D11 texture on the same adapter.
+    // Keep the CPU path for different adapters or unsupported drivers.
+    HRESULT createPresenter() {
+        ComPtr<IDirect3D9Ex> api;
+        CHECK(Direct3DCreate9Ex(D3D_SDK_VERSION, &api));
+        D3DPRESENT_PARAMETERS pp = {};
+        pp.Windowed = TRUE;
+        pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        pp.hDeviceWindow = GetDesktopWindow();
+        pp.BackBufferWidth = pp.BackBufferHeight = 1;
+        ComPtr<IDirect3DDevice9Ex> renderer;
+        CHECK(api->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, pp.hDeviceWindow,
+            D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED | D3DCREATE_FPU_PRESERVE |
+            D3DCREATE_NOWINDOWCHANGES, &pp, nullptr, &renderer));
+        HANDLE handle = nullptr;
+        ComPtr<IDirect3DTexture9> target;
+        CHECK(renderer->CreateTexture(W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+            D3DPOOL_DEFAULT, &target, &handle));
+        ComPtr<ID3D11Texture2D> shared;
+        CHECK(device->OpenSharedResource(handle, IID_PPV_ARGS(&shared)));
+        D3D11_TEXTURE2D_DESC desc;
+        shared->GetDesc(&desc);
+        if (desc.Width != W || desc.Height != H || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM)
+            return E_NOTIMPL;
+        CHECK(target->GetSurfaceLevel(0, &presenter));
+        sharedImage = shared;
+        return S_OK;
+    }
+
     HRESULT decoderOutput() {
         for (DWORD i = 0; i < 32; ++i) {
             ComPtr<IMFMediaType> t;
@@ -238,7 +270,7 @@ struct Stream {
             if (format != MFVideoFormat_NV12) continue;
             UINT w = 0, h = 0;
             CHECK(MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h));
-            if (w != W || (h != H && h != 1088)) return MF_E_INVALIDMEDIATYPE;
+            if (w != W || (h != H && h != ((H + 15u) & ~15u))) return MF_E_INVALIDMEDIATYPE;
             return mft->SetOutputType(0, t.Get(), 0);
         }
         return MF_E_INVALIDMEDIATYPE;
@@ -319,12 +351,17 @@ struct Stream {
     }
 };
 
-API int VideoBridgeVersion() { return 2; }
-API HRESULT VideoOpenEx(int encode, int hevc, UINT width, UINT height, UINT rate, ID3D11Device* device, Stream** out) {
-    if (!out || width < W || width > 7680 || height * UINT64(16) != width * UINT64(9) ||
-        (!encode && width != W)) return E_INVALIDARG;
+API int VideoBridgeVersion() { return 3; }
+API HRESULT VideoOpenSized(int encode, int hevc, UINT width, UINT height, UINT rate, ID3D11Device* device,
+                           UINT w, UINT h, UINT quality, Stream** out) {
+    if (!out || width < w || width > 7680 || height * UINT64(16) != width * UINT64(9) ||
+        (!encode && (width != w || device)) || quality > 100 ||
+        (w != 1280 && w != 1920 && w != 2560 && w != 3840) || h != w * 9 / 16) return E_INVALIDARG;
     auto state = std::unique_ptr<Stream>(new(std::nothrow) Stream());
     if (!state) return E_OUTOFMEMORY;
+    state->W = w;
+    state->H = h;
+    state->quality = quality;
     state->hevc = hevc != 0;
     CHECK(state->open(encode != 0, width, height, rate, device));
     *out = state.release();
@@ -352,7 +389,7 @@ API HRESULT VideoEncode(Stream* s, ID3D11Texture2D* source, const BYTE* pixels, 
     ComPtr<IMFSample> input, output;
     ComPtr<IMFMediaBuffer> buf;
     CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), s->nv12.Get(), 0, FALSE, &buf));
-    CHECK(buf->SetCurrentLength(W * H * 3 / 2));
+    CHECK(buf->SetCurrentLength(s->W * s->H * 3 / 2));
     CHECK(MFCreateSample(&input));
     CHECK(input->AddBuffer(buf.Get()));
     CHECK(s->transform(input.Get(), &output));
@@ -368,8 +405,18 @@ API HRESULT VideoEncode(Stream* s, ID3D11Texture2D* source, const BYTE* pixels, 
     return S_OK;
 }
 
-API HRESULT VideoDecode(Stream* s, const BYTE* src, DWORD size, BYTE* dest, UINT pitch) {
-    if (!s || s->encode || !src || !size || size > 2097152 || !dest || pitch < W * 4) return E_INVALIDARG;
+// Borrowed until VideoClose. D3DImage holds its own reference after binding.
+API IDirect3DSurface9* VideoSurface(Stream* s) {
+    if (!s || s->encode) return nullptr;
+    if (!s->attempted) {
+        s->attempted = true;
+        if (FAILED(s->createPresenter())) return nullptr;
+    }
+    return s->presenter.Get();
+}
+
+API HRESULT VideoDecode(Stream* s, const BYTE* src, DWORD size, int present) {
+    if (!s || s->encode || !src || !size || size > 2097152 || (present && !s->sharedImage)) return E_INVALIDARG;
     ComPtr<IMFSample> input, output;
     CHECK(memorySample(size, &input, src, s->hevc));
     CHECK(s->transform(input.Get(), &output));
@@ -382,11 +429,26 @@ API HRESULT VideoDecode(Stream* s, const BYTE* src, DWORD size, BYTE* dest, UINT
     UINT slice = 0;
     CHECK(surface->GetSubresourceIndex(&slice));
     CHECK(s->convert(texture.Get(), slice, s->rgb.Get()));
-    s->ctx->CopyResource(s->readback.Get(), s->rgb.Get());
+    if (present) {
+        s->ctx->CopyResource(s->sharedImage.Get(), s->rgb.Get());
+        s->ctx->Flush();
+    }
+    return S_OK;
+}
+
+// Only the software presentation fallback needs the full frame. Automated
+// verification can read a single row from the shared texture after decode.
+API HRESULT VideoRead(Stream* s, BYTE* dest, UINT pitch, UINT row, UINT lines, int shared) {
+    if (!s || s->encode || !dest || pitch < s->W * 4 || row >= s->H ||
+        !lines || lines > s->H - row || (shared && !s->sharedImage)) return E_INVALIDARG;
+    if (!s->readback) CHECK(s->texture(s->W, s->H, DXGI_FORMAT_B8G8R8A8_UNORM, &s->readback, true));
+    D3D11_BOX rect = {0, row, 0, s->W, row + lines, 1};
+    s->ctx->CopySubresourceRegion(s->readback.Get(), 0, 0, 0, 0,
+        shared ? s->sharedImage.Get() : s->rgb.Get(), 0, &rect);
     D3D11_MAPPED_SUBRESOURCE map = {};
     CHECK(s->ctx->Map(s->readback.Get(), 0, D3D11_MAP_READ, 0, &map));
-    for (UINT y = 0; y < H; ++y)
-        memcpy(dest + y * pitch, static_cast<const BYTE*>(map.pData) + y * map.RowPitch, W * 4);
+    for (UINT y = 0; y < lines; ++y)
+        memcpy(dest + y * pitch, static_cast<const BYTE*>(map.pData) + y * map.RowPitch, s->W * 4);
     s->ctx->Unmap(s->readback.Get(), 0);
     return S_OK;
 }

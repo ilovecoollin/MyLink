@@ -552,6 +552,7 @@ internal static partial class Program
     private static async Task Desktop()
     {
         TestDisplay();
+        TestViewport();
         TestPatch();
         var lan = new LanAddress(IPAddress.Parse("192.168.5.8"), 24);
         Expect(lan.Contains(IPAddress.Parse("192.168.5.45")) &&
@@ -760,6 +761,13 @@ internal static partial class Program
             Expect(viewer.Pinned && viewer.ToolsVisible, "Pinned tools hidden");
             Press(Tool("顯示與擷取"));
             await Until(() => viewer.SourcePicker.IsVisible && viewer.OpenPlayer.IsVisible, "Capture menu missing");
+            viewer.UpdateLayout();
+            var original = viewer.Selection;
+            Expect(viewer.ScalePicker.IsVisible && viewer.ScalePicker.Items.Count == 3, "Scale selector missing");
+            viewer.ScalePicker.SelectedIndex = (int)DesktopScale.Fit;
+            viewer.UpdateLayout();
+            Expect(viewer.Selection == original, "Local zoom changed the stream settings");
+            viewer.ScalePicker.SelectedIndex = (int)DesktopScale.Automatic;
             viewer.UpdateLayout();
             Expect(viewer.CodecPicker.IsVisible && viewer.CodecPicker.Items.Count == 4 &&
                 viewer.QualityPicker.IsVisible && viewer.QualityPicker.Items.Count is 3 or 4 &&

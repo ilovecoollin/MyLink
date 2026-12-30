@@ -207,6 +207,12 @@ internal static partial class Program
                 screen.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
                 double end = watch.Elapsed.TotalSeconds + (uhd ? 30 : test == null ? 6 : 18);
                 Expect(viewer.ActualCodec == (uhd ? "H.265" : "H.264"), "Unexpected LAN encoder");
+                var viewport = (DesktopViewport)screen.Parent;
+                var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(screen);
+                int width = uhd ? 3840 : 1920;
+                var displayRect = DesktopViewport.Bounds(width, width * 9 / 16, viewport.RenderSize, dpi, DesktopScale.Automatic);
+                Expect(displayRect.Width > 0 && Math.Round(screen.ActualWidth * dpi.DpiScaleX) == displayRect.Width &&
+                    Math.Round(screen.ActualHeight * dpi.DpiScaleY) == displayRect.Height, "Live video size mismatch");
                 var audio = MeasureSound(host.Audio!, local.Audio!.Sink!, watch, end, viewer.ActualCodec);
                 while (watch.Elapsed.TotalSeconds < end)
                 {

@@ -168,7 +168,8 @@ internal sealed partial class DesktopWindow : Window
         else status.ToolTip = FrameTip;
     }
     private const string FrameTip = "FPS 計算影像更新次數。Mbps 是實際收到的影像資料量。畫面回應從要求畫面算到解碼完成，包含網路和擷取。";
-    private readonly Image screen = new() { Stretch = Stretch.Uniform, Focusable = true, ClipToBounds = true };
+    private readonly DesktopViewport viewport = new();
+    private Image screen => viewport.Screen;
     private readonly DispatcherTimer moves = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(24) };
     private readonly TextBox ime = new()
     {
@@ -284,11 +285,9 @@ internal sealed partial class DesktopWindow : Window
         ime.PreviewKeyDown += KeyboardEvent;
         ime.PreviewKeyUp += KeyboardEvent;
         ime.LostKeyboardFocus += (_, _) => { composing = false; ime.Clear(); Release(); };
-        root.Children.Add(screen);
+        root.Children.Add(viewport);
         BuildViewerBar(root, typing);
         Content = root;
-        screen.HorizontalAlignment = HorizontalAlignment.Center;
-        screen.VerticalAlignment = VerticalAlignment.Center;
         // The remote image is a key target, never a local IME text store.
         // Only an explicit click in the separate text box opts into local composition.
         InputMethod.SetIsInputMethodEnabled(screen, false);
@@ -459,9 +458,8 @@ internal sealed partial class DesktopWindow : Window
     private void Pointer(MouseEventArgs e, DesktopAction action, short value)
     {
         if (!HasFrame || screen.ActualWidth <= 0 || screen.ActualHeight <= 0) return;
-        var p = e.GetPosition(screen);
-        static ushort Map(double pos, double size) => (ushort)(Math.Clamp(pos / Math.Max(1, size - 1), 0, 1) * ushort.MaxValue);
-        var input = new DesktopInput(action, Map(p.X, screen.ActualWidth), Map(p.Y, screen.ActualHeight), value);
+        var (x, y) = viewport.Map(e.GetPosition(screen));
+        var input = new DesktopInput(action, x, y, value);
         e.Handled = true;
         // Send the first movement immediately. Coalesce only subsequent mouse
         // samples in a burst, never button transitions, wheel events or keys.
@@ -635,7 +633,7 @@ internal sealed partial class DesktopWindow : Window
         bool first = !HasFrame;
         if (frame != null)
         {
-            screen.Source = frame;
+            viewport.Display(frame);
             frames++;
             FramesPresented++;
             receivedBytes += bytes;

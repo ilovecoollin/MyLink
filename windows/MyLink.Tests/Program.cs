@@ -29,6 +29,7 @@ internal static partial class Program
                 else if (args is ["--rename-cloud"]) await RenameCloud();
                 else if (args is ["--receiver", var receiver]) await VerifyReceiver(int.Parse(receiver));
                 else if (args is ["--desktop"]) await Desktop();
+                else if (args is ["--viewport"]) TestViewport();
                 else if (args is ["--hardware"]) await Task.Run(Hardware);
                 else if (args is ["--test-speakers"]) await TestSpeakers();
                 else if (args is ["--transport"]) await Transport();
@@ -39,7 +40,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,17));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,18));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");

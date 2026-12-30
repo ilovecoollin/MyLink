@@ -89,6 +89,7 @@ internal sealed partial class DesktopWindow
         PlaceHost();
     }
 
+    internal ComboBox ScalePicker { get; } = new();
     internal ComboBox CodecPicker { get; } = new();
     internal ComboBox QualityPicker { get; } = new();
     internal ComboBox ResolutionPicker { get; } = new() { IsEnabled = false };
@@ -97,7 +98,7 @@ internal sealed partial class DesktopWindow
     private readonly TextBlock videoHelp = new() { MaxWidth = 270, TextWrapping = TextWrapping.Wrap,
         Foreground = Brushes.LightSteelBlue, FontSize = 12, Margin = new Thickness(0, 7, 0, 1),
         Text = "編碼、畫質及幀率選項需要兩端都更新至 v0.2.16。" };
-    private bool PickerOpen => SourcePicker.IsDropDownOpen || CodecPicker.IsDropDownOpen ||
+    private bool PickerOpen => ScalePicker.IsDropDownOpen || SourcePicker.IsDropDownOpen || CodecPicker.IsDropDownOpen ||
         QualityPicker.IsDropDownOpen || ResolutionPicker.IsDropDownOpen || FpsPicker.IsDropDownOpen;
 
     internal VideoSettings Selection => new((VideoCodec)CodecPicker.SelectedIndex,
@@ -128,7 +129,7 @@ internal sealed partial class DesktopWindow
             "僅套用於本次連線。最高 4K，不放大原畫面。自動模式會依網路與解碼速度調整解析度。";
     }
 
-    private void AddPicker(string title, ComboBox box, params string[] items)
+    private DockPanel Picker(string title, ComboBox box, params string[] items)
     {
         var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
         row.Children.Add(new TextBlock { Text = title, Width = 76, VerticalAlignment = VerticalAlignment.Center,
@@ -139,10 +140,10 @@ internal sealed partial class DesktopWindow
         AutomationProperties.SetName(box, title);
         box.ItemsSource = items;
         box.SelectedIndex = 0;
-        box.SelectionChanged += (_, _) => UpdateHelp();
+        if (box != ScalePicker) box.SelectionChanged += (_, _) => UpdateHelp();
         box.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
         row.Children.Add(box);
-        videoSettings.Children.Add(row);
+        return row;
     }
 
     private void BuildViewerBar(Grid root, Grid typing)
@@ -172,6 +173,8 @@ internal sealed partial class DesktopWindow
             Padding = new Thickness(7,0,7,0), Cursor = Cursors.Hand, ToolTip = "連線品質與鍵鼠狀態", Focusable = false };
         var details = new StackPanel();
         details.Children.Add(status);
+        var dimensions = new TextBlock { Foreground = Brushes.White, Margin = new Thickness(0, 4, 0, 0) };
+        details.Children.Add(dimensions);
         details.Children.Add(timings);
         routeState.Margin = new Thickness(0, 4, 0, 3);
         details.Children.Add(routeState);
@@ -185,14 +188,24 @@ internal sealed partial class DesktopWindow
         sources.Children.Add(OpenPlayer);
         var panel = new StackPanel();
         panel.Children.Add(sources);
-        AddPicker("編碼器", CodecPicker, "自動（優先 H.265）", "H.265 硬體加速", "H.264 硬體加速", "JPEG 相容模式");
-        AddPicker("解析度", ResolutionPicker, "自動調整", "原始解析度（最高 4K）", "4K · 3840 × 2160",
-            "2K · 2560 × 1440", "Full HD · 1920 × 1080", "HD · 1280 × 720");
-        AddPicker("畫質", QualityPicker, "自動調整", "優先流暢", "優先畫質");
-        AddPicker("目標幀率", FpsPicker, "自動（最高 60 FPS）", "30 FPS", "45 FPS", "60 FPS");
+        // Viewer scaling is independent of remote video negotiation, even with older hosts.
+        panel.Children.Add(Picker("顯示比例", ScalePicker, "自動（整數放大）", "原始大小（不放大）", "適應視窗"));
+        ScalePicker.ToolTip = "自動以 1:1 或整數倍顯示，適應視窗可填滿更多空間。視窗較小時都會等比縮小。";
+        ScalePicker.SelectionChanged += (_, _) => viewport.SelectScale((DesktopScale)ScalePicker.SelectedIndex);
+        var sizes = new TextBlock { Foreground = Brushes.White, FontSize = 12, Margin = new Thickness(0, 5, 0, 0) };
+        viewport.ScaleChanged += text => sizes.Text = dimensions.Text = text;
+        panel.Children.Add(sizes);
+        videoSettings.Children.Add(Picker("編碼器", CodecPicker, "自動（優先 H.265）", "H.265 硬體加速", "H.264 硬體加速", "JPEG 相容模式"));
+        videoSettings.Children.Add(Picker("解析度", ResolutionPicker, "自動調整", "原始解析度（最高 4K）", "4K · 3840 × 2160",
+            "2K · 2560 × 1440", "Full HD · 1920 × 1080", "HD · 1280 × 720"));
+        videoSettings.Children.Add(Picker("畫質", QualityPicker, "自動調整", "優先流暢", "優先畫質"));
+        videoSettings.Children.Add(Picker("目標幀率", FpsPicker, "自動（最高 60 FPS）", "30 FPS", "45 FPS", "60 FPS"));
         panel.Children.Add(videoSettings);
         panel.Children.Add(videoHelp);
-        display.Click += (_, _) => Toggle(panel);
+        var scroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        root.SizeChanged += (_, _) => scroll.MaxHeight = Math.Max(80, root.ActualHeight - 86);
+        display.Click += (_, _) => Toggle(scroll);
         row.Children.Add(display);
         var keyboard = IconButton("鍵盤與滑鼠", "M1 5 H21 V17 H1 Z M5 9 h.3 M9 9 h.3 M13 9 h.3 M17 9 h.3 M7 13 H15");
         var input = new StackPanel { Orientation = Orientation.Horizontal };

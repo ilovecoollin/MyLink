@@ -95,14 +95,15 @@ console.log("Testing installer in", root)
 const profile = join(root, "MyLink", "Client", "personal.dat")
 mkdirSync(dirname(profile), { recursive: true })
 writeFileSync(profile, "preserve")
-install("/CLIENTONLY")
-assert.ok(!existsSync(deploy))
-console.log("PASS client-only install without Node.js")
+// With no component switches /S uses the same initial selection as the UI.
+install()
+assert.ok(!existsSync(deploy), "Default install added the deployment wizard")
+console.log("PASS fresh install defaults to the Windows client only")
 upgrade(false, false)
 upgrade(true, false)
 rmSync(shortcut)
-install()
-console.log("PASS desktop shortcut target, icon and repair on upgrade")
+install("/WITHWIZARD")
+console.log("PASS explicit wizard install and desktop shortcut repair")
 for (const path of [
   "node.exe",
   "node_modules/@napi-rs/keyring-win32-x64-msvc/package.json",
@@ -121,6 +122,10 @@ for (const path of [
   assert.ok(!existsSync(join(deploy, path)), "Unexpected " + path)
 upgrade(true, true)
 upgrade(false, true)
+const retained = digest(join(deploy, "setup", "installed.mjs"))
+install()
+assert.equal(digest(join(deploy, "setup", "installed.mjs")), retained, "Default reinstall replaced existing wizard")
+console.log("PASS default reinstall preserves existing wizard")
 run(test, ["--installed", folder])
 await uninstall()
 assert.ok(!existsSync(shortcut), "Desktop shortcut was left behind")
@@ -130,19 +135,25 @@ assert.equal(readFileSync(profile, "utf8"), "preserve")
 console.log("PASS full uninstall, clean installation directory and preserved profile")
 // When the previous official release is available, also cover its real wizard,
 // executable and release-specific cleanup manifest in this isolated account.
-const prior = resolve("artifacts", "MyLink-Setup-0.2.21-win-x64.exe")
-if (version === "0.2.22" && existsSync(prior)) {
-  assert.equal(digest(prior), "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47")
+for (const [previous, sha256, legacy] of [
+  ["0.2.21", "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47", true],
+  ["0.2.22", "6d7bb02d267b81a90b33efd34ce96c3ee490072aec19533968ce121d15b6b557", false],
+]) {
+  const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
+  if (!existsSync(prior)) continue
+  assert.equal(digest(prior), sha256)
   run(prior, ["/S", "/TEST"])
   assert.notEqual(digest(client), expected)
-  upgrade(true, true)
+  upgrade(legacy, true)
   run(test, ["--installed", folder])
   await uninstall()
   for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
   assert.ok(!existsSync(folder), "Previous wizard assets not uninstalled")
-  console.log("PASS v0.2.21 upgrade, preserved wizard launch and uninstall")
+  console.log("PASS v%s upgrade, preserved wizard launch and uninstall", previous)
 }
-install()
+install("/WITHWIZARD")
+assert.ok(existsSync(join(deploy, "node.exe")), "Missing wizard on explicit fresh install")
+console.log("PASS fresh install with administrator opt-in")
 install("/CLIENTONLY")
 assert.ok(!existsSync(deploy), "Changing to client-only left deployment tools behind")
 const keep = join(folder, "unrelated.txt")

@@ -30,7 +30,7 @@ Var DesktopLink
 !define MUI_ABORTWARNING
 !define MUI_PAGE_HEADER_TEXT "選擇這台電腦需要的功能"
 !define MUI_PAGE_HEADER_SUBTEXT "MyLink 會安裝在目前的 Windows 使用者帳戶。"
-!define MUI_COMPONENTSPAGE_TEXT_TOP "第一次建立服務或要更新部署工具時，請勾選部署精靈。未勾選時只安裝用戶端，保留既有精靈。"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "一般教師請直接按「安裝」。只有需要建立或更新服務的管理者，才需勾選「Cloudflare 部署精靈」。"
 !define MUI_COMPONENTSPAGE_TEXT_COMPLIST "安裝項目"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -115,7 +115,7 @@ Section "MyLink Windows 用戶端（必要）" Client
   StrCpy $FinishAction "開啟 MyLink，填入服務網址或接受邀請"
 SectionEnd
 
-Section "Cloudflare 部署精靈" Wizard
+Section /o "Cloudflare 部署精靈" Wizard
   SetOutPath "$INSTDIR\Deploy"
   File /r "${STAGE}\Deploy\*.*"
   StrCpy $FinishAction "開啟 MyLink 並在瀏覽器啟動部署精靈"
@@ -217,14 +217,16 @@ Function .onInit
     ${GetOptions} $0 "/CLIENTONLY" $1
     ${IfNot} ${Errors}
       StrCpy $RemoveWizard "1"
-      !insertmacro UnselectSection ${Wizard}
+    ${Else}
+      ClearErrors
+      ${GetOptions} $0 "/WITHWIZARD" $1
+      ${IfNot} ${Errors}
+        !insertmacro SelectSection ${Wizard}
+      ${EndIf}
     ${EndIf}
   ${ElseIf} $TestMode == "1"
     ; A non-silent test must have taken the automatic path, never show pages.
     Abort
-  ${ElseIf} $KeepWizard == "1"
-  ${OrIf} ${FileExists} "$INSTDIR\MyLink.exe"
-    !insertmacro UnselectSection ${Wizard}
   ${EndIf}
 FunctionEnd
 
@@ -246,7 +248,7 @@ FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Client} "每台電腦都要安裝。使用自己的服務網址配對電腦，或接受同事的協作邀請。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${Wizard} "只需在管理服務的電腦安裝。內含網站與部署工具，可在本機演練，無須另裝 Node.js。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${Wizard} "勾選可安裝或更新部署精靈。若已安裝，未勾選也會保留原有精靈。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function Launch

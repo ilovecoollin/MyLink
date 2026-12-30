@@ -155,7 +155,7 @@
             <StackPanel Margin="30,22,30,17">
               <StackPanel x:Name="AddressPage">
                 <TextBlock Text="設定個人網址" Style="{StaticResource Title}"/>
-                <TextBlock Style="{StaticResource Note}" Text="貼上部署精靈顯示的網址。檢查相容性時不會送出登入資料。"/>
+                <TextBlock Style="{StaticResource Note}" Text="請貼上你的 MyLink 服務網址。檢查相容性時不會送出登入資料。"/>
                 <TextBlock Style="{StaticResource Label}" Text="MyLink 服務網址"/>
                 <TextBox x:Name="AddressBox" AutomationProperties.Name="MyLink 服務網址" MaxLength="200" FontFamily="Consolas" FontSize="16"/>
                 <TextBlock FontSize="13" Text="例如 https://mylink.name.workers.dev" Foreground="{StaticResource Quiet}" Margin="0,7,0,18"/>
@@ -165,7 +165,7 @@
                 <Border Style="{StaticResource Card}" Margin="0,24,0,0">
                   <StackPanel>
                     <TextBlock Text="還沒有網址？" FontWeight="Bold" Margin="0,0,0,6"/>
-                    <TextBlock x:Name="SetupNote" Style="{StaticResource Note}" Text="請在第一台電腦執行 MyLink 安裝程式，勾選「Cloudflare 部署精靈」。其他電腦只需填入服務網址。"/>
+                    <TextBlock x:Name="SetupNote" Style="{StaticResource Note}" Text="收到同事邀請可直接使用邀請連結。若你是要建立服務的管理者，請重新執行安裝程式並勾選「Cloudflare 部署精靈」。"/>
                     <Button x:Name="SetupButton" Content="開啟 Cloudflare 部署精靈" Click="SetupClick" Visibility="Collapsed" Margin="0,12,0,0"/>
                   </StackPanel>
                 </Border>

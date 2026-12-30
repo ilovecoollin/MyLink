@@ -178,7 +178,7 @@
           </Viewbox>
           <TextBlock x:Name="SideNote" Style="{StaticResource Note}" Text="每台電腦都使用同一個個人網址。完成配對後，就能在這裡看見彼此的連線狀態。"/>
           <StackPanel x:Name="QuickGuide" Visibility="Collapsed">
-            <TextBlock Style="{StaticResource Note}" Text="免登入、免部署。請先用電話或當面核對雙方的 ID，確認對方身分後再同意。"/>
+            <TextBlock Style="{StaticResource Note}" Text="免登入、免部署。請先核對雙方 ID。無人值守密碼僅供自己使用，請勿交給陌生人。"/>
             <Button x:Name="PersonalMode" Margin="0,20,0,8" Click="ToggleAssist" Content="個人模式"/>
             <TextBlock Style="{StaticResource Note}" FontSize="13" Text="管理自己的電腦、登入或建立個人服務。"/>
           </StackPanel>
@@ -222,10 +222,39 @@
                       <TextBlock x:Name="MyAssistId" FontSize="32" FontFamily="Consolas" FontWeight="Bold"
                                  Foreground="#2148BB" Text="--- --- ---" AutomationProperties.Name="我的裝置 ID"/>
                     </DockPanel>
-                    <CheckBox x:Name="AcceptAssist" Content="允許他人提出協助請求，每次都要我同意"
+                    <CheckBox x:Name="AcceptAssist" Content="接收快速協助連線（含密碼連線）"
                               Click="ChangeAssistPermission" FontSize="14" IsEnabled="False"/>
+                    <Border BorderBrush="#D6E2F7" BorderThickness="0,1,0,0" Margin="0,11,0,0" Padding="0,9,0,0">
+                      <DockPanel>
+                        <Button DockPanel.Dock="Right" x:Name="DisableAccess" Click="DisableAccessClick" Content="關閉" Foreground="#AE2733"
+                                Background="White" Padding="12,6" Margin="6,0,0,0" FontSize="14" Visibility="Collapsed"/>
+                        <Button DockPanel.Dock="Right" x:Name="EditAccess" Click="EditAccessClick" Content="設定密碼"
+                                Background="White" Padding="12,6" FontSize="14" IsEnabled="False"/>
+                        <TextBlock x:Name="AccessState" FontWeight="SemiBold" VerticalAlignment="Center" FontSize="14" Text="無人值守　未開啟"/>
+                      </DockPanel>
+                    </Border>
                   </StackPanel>
                 </Border>
+                <StackPanel x:Name="AccessSetup" Visibility="Collapsed">
+                  <TextBlock FontWeight="SemiBold" FontSize="18" Text="設定本機的無人值守密碼"/>
+                  <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可直接查看主螢幕並操作鍵鼠，不需你再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
+                  <TextBlock Style="{StaticResource Note}" FontSize="14" Text="至少 8 碼，含 1 個大寫英文字母及 1 個符號（如 !、@、#）。"/>
+                  <Grid Margin="0,8,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <TextBlock Text="新密碼" Margin="0,0,0,4" FontSize="14"/>
+                      <PasswordBox x:Name="NewAccessPassword" AutomationProperties.Name="新密碼" MaxLength="256"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="再次輸入密碼" Margin="0,0,0,4" FontSize="14"/>
+                      <PasswordBox x:Name="RepeatAccessPassword" AutomationProperties.Name="再次輸入密碼" MaxLength="256"/>
+                    </StackPanel>
+                  </Grid>
+                  <StackPanel Orientation="Horizontal">
+                    <Button x:Name="SaveAccess" Click="SaveAccessClick" Content="啟用無人值守" Style="{StaticResource Primary}" Padding="16,8"/>
+                    <Button x:Name="CancelAccess" Click="CancelAccessClick" Content="取消" Margin="10,0,0,0" Padding="16,8"/>
+                  </StackPanel>
+                </StackPanel>
                 <StackPanel x:Name="AssistDial">
                   <TextBlock Text="對方的裝置 ID" FontWeight="SemiBold" Margin="0,0,0,7"/>
                   <DockPanel>
@@ -234,7 +263,10 @@
                     <TextBox x:Name="AssistInput" FontFamily="Consolas" FontSize="20" MaxLength="18"
                              KeyDown="AssistKey" AutomationProperties.Name="對方的九位數 ID" InputMethod.IsInputMethodEnabled="False"/>
                   </DockPanel>
-                  <TextBlock Style="{StaticResource Note}" Text="輸入對方提供的 9 位數 ID，等待對方同意。" Margin="0,8,0,0"/>
+                  <CheckBox x:Name="UseAccess" Content="使用密碼連線" Click="UseAccessClick" Margin="0,10,0,0" FontSize="14"/>
+                  <PasswordBox x:Name="AccessPassword" MaxLength="256" KeyDown="AssistKey" Visibility="Collapsed"
+                               AutomationProperties.Name="對方的無人值守密碼" Margin="0,8,0,0"/>
+                  <TextBlock x:Name="AssistHint" Style="{StaticResource Note}" FontSize="14" Text="輸入對方提供的 9 位數 ID，等待對方同意。" Margin="0,7,0,0"/>
                 </StackPanel>
                 <Border x:Name="AssistOffer" Visibility="Collapsed" Background="#FFF6E6" CornerRadius="12" Padding="16">
                   <StackPanel>
@@ -250,7 +282,7 @@
                 </Border>
                 <TextBlock x:Name="AssistInfo" Style="{StaticResource Note}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
                 <Button x:Name="AssistCancel" Content="取消請求" Click="CancelAssist" Visibility="Collapsed" Margin="0,10,0,0"/>
-                <Border BorderBrush="#DFE7F4" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,13,0,0">
+                <Border x:Name="AssistFooter" BorderBrush="#DFE7F4" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,10,0,0">
                   <TextBlock Style="{StaticResource Note}" FontSize="13" Text="ID 中心由 MyLink 提供。連線優先使用區網，無法直連時會透過 Cloudflare 中繼加密資料。關閉程式或切回個人模式即停止快速協助。"/>
                 </Border>
                 <Button x:Name="ClearBlocks" Click="UnblockAssist" HorizontalAlignment="Left" Visibility="Collapsed" Padding="10,6" Margin="0,6,0,0"/>

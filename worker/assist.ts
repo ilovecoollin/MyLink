@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers"
 
 // Separate namespace and credential from Personal. No directory/list or public
-// lookup endpoint. A public number can only address a new, attended request.
+// lookup endpoint. Only the host can grant a manual or password session.
 interface Env {
   HUB: DurableObjectNamespace<AssistHub>
   CONNECT_LIMIT: RateLimit
@@ -18,10 +18,12 @@ type Route = {
   viewer: boolean
   active: boolean
   expires: number
+  auth?: "offered" | "challenged" | "answered" | "granted"
 }
 type Link = {
   number: string
   connected: number
+  access?: boolean
   lastOffer?: number
   asking?: string
   route?: Route
@@ -104,8 +106,9 @@ export class AssistHub extends DurableObject<Env> {
     }
     const [client, ws] = Object.values(new WebSocketPair())
     this.ctx.acceptWebSocket(ws, [number])
-    ws.serializeAttachment({ number, connected: Date.now() })
-    send(ws, { type: "hello", number })
+    const access = req.headers.get("X-MyLink-Access") === "srp1"
+    ws.serializeAttachment({ number, connected: Date.now(), access })
+    send(ws, { type: "hello", number, access })
     return new Response(null, { status: 101, webSocket: client })
   }
   private find(number: string) {
@@ -122,6 +125,7 @@ export class AssistHub extends DurableObject<Env> {
       r.ticket === me.route.ticket &&
       r.id === me.route.id &&
       r.viewer !== me.route.viewer &&
+      r.auth === me.route.auth &&
       r.active === me.route.active
     )
       return ws
@@ -168,7 +172,7 @@ export class AssistHub extends DurableObject<Env> {
       peer.send(raw)
       return
     }
-    if (raw.length > 512) return this.invalid(ws)
+    if (raw.length > 1024) return this.invalid(ws)
     let data
     try {
       data = JSON.parse(raw)
@@ -207,8 +211,37 @@ export class AssistHub extends DurableObject<Env> {
       }
       return
     }
+    // Relay only one SRP challenge and one response. No verifier, password,
+    // evidence or public value is retained in durable storage or attachments.
+    const evidence = (s: unknown) => typeof s === "string" && /^[A-Za-z0-9+/]{43}=$/.test(s)
+    if (type === "challenge" || type === "proof") {
+      if (!r || r.id !== id || r.active) return
+      const challenge = type === "challenge"
+      if (
+        typeof data.exchange !== "string" ||
+        !/^[A-Za-z0-9+/]{512}$/.test(data.exchange) ||
+        (challenge
+          ? r.viewer || r.auth !== "offered" || !evidence(data.salt) || data.ticket !== r.ticket
+          : !r.viewer || r.auth !== "challenged" || !evidence(data.proof))
+      )
+        return this.invalid(ws)
+      const other = this.peer(me)
+      if (!other) return this.end(ws)
+      const link = state(other)
+      link.route!.auth = r.auth = challenge ? "challenged" : "answered"
+      ws.serializeAttachment(me)
+      other.serializeAttachment(link)
+      send(
+        other,
+        challenge
+          ? { type, id, exchange: data.exchange, salt: data.salt }
+          : { type, id, exchange: data.exchange, proof: data.proof },
+      )
+      return
+    }
     if (typeof key !== "string" || !publicKey.test(key)) return this.invalid(ws)
-    if (type === "request") {
+    if (type === "request" || type === "access") {
+      const password = type === "access"
       const refuse = () => send(ws, { type: "unavailable", id })
       if (r || me.asking || typeof peer !== "string" || !code.test(peer) || peer === me.number)
         return refuse()
@@ -233,40 +266,57 @@ export class AssistHub extends DurableObject<Env> {
       if (
         dest.asking ||
         dest.route ||
+        (password && (!me.access || !dest.access)) ||
         now - last > 135000 ||
         now - (dest.lastOffer ?? 0) < 3500 ||
         [me, dest].some((link) => link.draining && link.draining.id === id && link.draining.until > now)
       )
         return refuse()
-      const base = { id, ticket: crypto.randomUUID(), active: false, expires: now + 45000 }
+      const base = {
+        id,
+        ticket: crypto.randomUUID(),
+        active: false,
+        expires: now + 45000,
+        auth: password ? ("offered" as const) : undefined,
+      }
       const source = state(ws)
       source.route = { ...base, viewer: true, peer }
       dest.route = { ...base, viewer: false, peer: me.number }
       dest.lastOffer = now
       ws.serializeAttachment(source)
       other.serializeAttachment(dest)
-      send(other, { type: "offer", id, peer: me.number, key, ticket: base.ticket })
+      send(other, { type: password ? "accessOffer" : "offer", id, peer: me.number, key, ticket: base.ticket })
       return
     }
     if (
-      type !== "accept" ||
       !r ||
       r.id !== id ||
       r.viewer ||
       r.active ||
       r.ticket !== data.ticket ||
-      typeof data.control !== "boolean"
+      (r.auth
+        ? type !== "grant" || r.auth !== "answered" || !evidence(data.proof) || data.control !== true
+        : type !== "accept" || typeof data.control !== "boolean")
     )
       return this.invalid(ws)
     const other = this.peer(me)
     if (!other) return this.end(ws)
     const link = state(other)
+    const ready = r.auth ? "accessReady" : "ready"
+    if (r.auth) link.route!.auth = r.auth = "granted"
     r.active = link.route!.active = true
     r.expires = link.route!.expires = Date.now() + idle
     ws.serializeAttachment(me)
     other.serializeAttachment(link)
-    send(ws, { type: "ready", id, peer: r.peer, control: data.control })
-    send(other, { type: "ready", id, peer: me.number, key, control: data.control })
+    send(ws, { type: ready, id, peer: r.peer, control: data.control })
+    send(other, {
+      type: ready,
+      id,
+      peer: me.number,
+      key,
+      control: data.control,
+      proof: r.auth ? data.proof : undefined,
+    })
   }
   webSocketClose(ws: WebSocket, code: number) {
     this.end(ws)

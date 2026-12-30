@@ -57,6 +57,8 @@ copy("windows/Audio-LICENSE.txt", join(stage, "Audio-LICENSE.txt"))
 const sdk = env.DOTNET_ROOT || join(env.ProgramFiles, "dotnet")
 for (const file of ["LICENSE.txt", "ThirdPartyNotices.txt"])
   copy(join(sdk, file), join(stage, "dotnet-" + file))
+writeFileSync(join(stage, "dotnet-ThirdPartyNotices.txt"),
+  "\n\nMyLink – BouncyCastle.Cryptography\n" + readFileSync("windows/BouncyCastle-LICENSE.txt","utf8"), {flag:"a"})
 
 // Construct the runtime from a clean, locked npm install, never the developer's
 // node_modules, .wrangler state, environment files, login data or source tree.

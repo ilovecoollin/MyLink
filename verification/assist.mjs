@@ -40,8 +40,10 @@ try {
     assert.equal((await once(ws, "unexpected-response"))[1].statusCode, 403)
     ws.terminate()
   }
-  async function open(Authorization = auth()) {
-    const ws = new WebSocket(uri, { headers: { Authorization } })
+  async function open(Authorization = auth(), access = false) {
+    const ws = new WebSocket(uri, {
+      headers: { Authorization, ...(access ? { "X-MyLink-Access": "srp1" } : {}) },
+    })
     clients.push(ws)
     const queue = []
     ws.on("message", (bytes, binary) =>
@@ -115,6 +117,30 @@ try {
   await h.receive("ended")
   await g.receive("ended")
   console.log("PASS late relay packet discarded without losing the next request")
+  const viewer = await open(auth(), true)
+  viewer.send({ type: "access", id: randomUUID(), peer: h.number, key })
+  await viewer.receive("unavailable")
+  assert.equal(h.queue.length, 0)
+  const host = await open(auth(), true)
+  const accessId = randomUUID()
+  viewer.send({ type: "access", id: accessId, peer: host.number, key })
+  const request = await host.receive("accessOffer")
+  host.send({ type: "accept", id: accessId, ticket: request.ticket, control: true, key })
+  await viewer.receive("ended")
+  const host2 = await open(auth(), true)
+  const next = randomUUID()
+  viewer.send({ type: "access", id: next, peer: host2.number, key })
+  const authRequest = await host2.receive("accessOffer")
+  const exchange = randomBytes(384).toString("base64")
+  const salt = randomBytes(32).toString("base64")
+  host2.send({ type: "challenge", id: next, ticket: authRequest.ticket, salt, exchange })
+  const challenge = await viewer.receive("challenge")
+  assert.equal(challenge.ticket, undefined)
+  assert.equal(challenge.salt, salt)
+  viewer.ws.send(Buffer.from(next + " ".repeat(32)))
+  await host2.receive("ended")
+  assert.equal(host2.queue.length, 0)
+  console.log("PASS password mode cannot silently downgrade or send frames before host verification")
   console.log(
     "PASS identity, origin and cookie isolation, self/busy, cancel, stale approval, pre-consent data blocked, relay and disconnect",
   )

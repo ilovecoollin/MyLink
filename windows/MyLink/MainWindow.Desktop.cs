@@ -23,6 +23,7 @@ public partial class MainWindow
         public DesktopWindow Window => ViewerWindow ?? throw new InvalidOperationException("Viewer window required");
         public LocalVideoWindow? Player;
         public bool Quick { get; } = assistCipher != null;
+        public bool PasswordAccess { get; init; }
         public bool ViewOnly { get; } = viewOnly;
         public Guid Instance { get; } = instance;
         public DesktopCipher Cipher { get; } = assistCipher ?? new(instance, id, viewer);
@@ -172,10 +173,10 @@ public partial class MainWindow
         catch { EndDesktop(); Notice("無法開啟遠端桌面。", true); }
     }
 
-    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false)
+    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false, bool password = false)
     {
         var instance = assistCipher == null ? target!.Instance : AssistConnection.Protocol;
-        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly);
+        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password };
         if (!viewer)
         {
             // Snapshot the saved policy. Never allow a remote change to extend this call.
@@ -939,6 +940,7 @@ public partial class MainWindow
 
     private bool CanShare(Call current) =>
         call == current && !current.Viewer && CanUseDesktop && (current.Quick || AllowDesktop.IsChecked == true) &&
+        (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused)) &&
         HostControlsAvailable && current.Surface is { Available: true };
 
     private void ProcessControl(Call current, byte[] data)

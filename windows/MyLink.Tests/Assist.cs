@@ -152,11 +152,112 @@ internal static partial class Program
             await Until(()=>a.AssistDial.IsVisible,"Paused request hanging");
             Expect(!b.AssistOffer.IsVisible && !b.HostControlsAvailable,"Paused device accepted request");
             Console.WriteLine("PASS pause survives restart and rejects new requests");
+
+            var hostSurface = new FakeSurface();
+            var host = await Open("host",hostSurface);
+            var viewer = await Open("viewer",new FakeSurface());
+            string password = "A!" + Guid.NewGuid().ToString("N");
+            string updated = "B@" + Guid.NewGuid().ToString("N");
+            Expect(AssistPassword.Valid("A!abcdef") && AssistPassword.Valid("AAAAAAAA!") &&
+                AssistPassword.Valid("中英文輸入測A！") && !AssistPassword.Valid("A!abcde") &&
+                !AssistPassword.Valid("Aabcde12") && !AssistPassword.Valid("abc!defg") &&
+                !AssistPassword.Valid("Abcdefg "),"Incorrect password policy");
+            async Task Dial(string value, bool ok)
+            {
+                viewer.UseAccess.IsChecked = true;
+                viewer.UseAccess.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                viewer.AssistInput.Text = host.MyAssistId.Text;
+                viewer.AccessPassword.Password = value;
+                await Click(viewer,viewer.DialAssist);
+                Expect(viewer.AccessPassword.Password.Length==0,"Password still on screen");
+                await Until(()=>viewer.AssistDial.IsVisible || host.AssistOffer.IsVisible ||
+                    viewer.RemoteWindow?.HasFrame==true, "No password result", 380);
+                Expect(!host.AssistOffer.IsVisible && (viewer.RemoteWindow?.HasFrame==true) == ok &&
+                    host.HostControlsAvailable==ok,"Unattended result: "+viewer.AssistInfo.Text+" / "+host.AssistInfo.Text);
+                if (ok) Expect(host.SharingLabel.Text.Contains("無人值守") && !host.EditAccess.IsEnabled &&
+                    host.TrayStopControl!.Available,"Missing host notice or remote settings unlocked");
+            }
+            async Task SetPassword(string value)
+            {
+                host.NewAccessPassword.Password=value;
+                host.RepeatAccessPassword.Password=value;
+                await Click(host,host.SaveAccess);
+                Expect(!host.AccessSetup.IsVisible && host.QuickIdentity.Credential!=null &&
+                    host.NewAccessPassword.Password.Length==0 && host.RepeatAccessPassword.Password.Length==0,
+                    "Cannot save new password: "+host.Message.Text);
+            }
+            Expect(host.QuickIdentity.Credential==null && host.EditAccess.IsEnabled,"Unattended enabled by default or unsupported hub");
+            await Dial(password,false);
+            await Click(host,host.EditAccess);
+            if (uri.IsLoopback) Preview(host,"access-setup");
+            host.NewAccessPassword.Password=host.RepeatAccessPassword.Password="abcdefg!";
+            await Click(host,host.SaveAccess);
+            Expect(host.QuickIdentity.Credential==null && host.Message.Text.Contains("8"),"Invalid password accepted");
+            host.NewAccessPassword.Password=password;
+            await Click(host,host.SaveAccess);
+            Expect(host.QuickIdentity.Credential==null && host.Message.Text.Contains("不同"),"Mismatch accepted");
+            await SetPassword(password);
+            var savedNumber = host.QuickIdentity.Number;
+            host.Close();
+            devices.Remove(host);
+            host=await Open("host",hostSurface);
+            Expect(host.QuickIdentity.Number==savedNumber && host.QuickIdentity.Credential!=null,"Settings lost");
+            if (uri.IsLoopback) Preview(host,"access-enabled");
+            await Dial(updated,false);
+            Expect(hostSurface.CloudFrames+hostSurface.DirectFrames==0 && hostSurface.Inputs.Count==0 &&
+                host.AssistInfo.Text.Contains("失敗"),"Wrong password reached desktop or no authentication attempt");
+            Console.WriteLine("PASS opt-in, rules, confirmation, restart and wrong password without any frames");
+            await Task.Delay(3700);
+            direct=true;
+            host.WindowState=WindowState.Minimized;
+            await Dial(password,true);
+            await Until(()=>viewer.RemoteWindow?.Direct==true && viewer.RemoteWindow.ShortcutsReady,"Password LAN unavailable");
+            Wheel(viewer);
+            await Until(()=>hostSurface.Inputs.Any(i=>i.Action==DesktopAction.Wheel) &&
+                hostSurface.Inputs.Any(i=>i.Action==DesktopAction.KeyDown),"No unattended LAN input");
+            host.RestoreWindow();
+            await Click(host,host.StopControl);
+            await Until(()=>viewer.RemoteWindow==null,"Host stop did not revoke access");
+            await Click(host,host.EditAccess);
+            await SetPassword(updated);
+            Console.WriteLine("PASS minimized password access, LAN input, local stop and password change");
+            await Task.Delay(3700);
+            await Dial(password,false);
+            await Task.Delay(3700);
+            direct=false;
+            await Dial(updated,true);
+            Expect(viewer.RemoteWindow is {Direct:false},"Relay unavailable");
+            var count=hostSurface.Inputs.Count(i=>i.Action==DesktopAction.Wheel);
+            Wheel(viewer);
+            await Until(()=>hostSurface.Inputs.Count(i=>i.Action==DesktopAction.Wheel)>count,"No password relay input");
+            await Click(host,host.DisableAccess);
+            await Until(()=>viewer.RemoteWindow==null && !host.HostControlsAvailable,"Disable did not stop session");
+            Expect(host.QuickIdentity.Credential==null,"Disable did not remove verifier");
+            await Task.Delay(3700);
+            await Dial(updated,false);
+            viewer.UseAccess.IsChecked=false;
+            viewer.UseAccess.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(3700);
+            await Ask(viewer,host);
+            await Click(host,host.RejectAssist);
+            Console.WriteLine("PASS old password refused, relay control, disable revokes, manual consent intact");
+            if(uri.IsLoopback)
+            {
+                await Click(host,host.EditAccess);
+                await SetPassword(password);
+                for(int i=0;i<5;i++)host.QuickIdentity.FailedAccess();
+                host.Close();
+                devices.Remove(host);
+                host=await Open("host",hostSurface);
+                Expect(host.QuickIdentity.Locked,"Lockout lost after restart");
+                await Dial(password,false);
+                Console.WriteLine("PASS persisted retry limit");
+            }
         }
         finally
         {
             foreach(var view in devices) view.Close();
-            foreach(var name in new[]{"a.dat","b.dat"}) File.Delete(Path.Combine(dir,name));
+            foreach(var name in new[]{"a.dat","b.dat","host.dat","viewer.dat"}) File.Delete(Path.Combine(dir,name));
             Directory.Delete(dir);
         }
     }

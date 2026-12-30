@@ -14,7 +14,25 @@ internal sealed class DesktopCipher(Guid instance, Guid id, bool viewer) : IDisp
     private ulong sent, received;
     public string PublicKey => Convert.ToBase64String(local.ExportSubjectPublicKeyInfo());
 
-    public void Connect(string key)
+    public void Connect(string key) => Connect(key, tag);
+
+    // Require both the authenticated password session and the ephemeral
+    // desktop key. Bind the two IDs in the same order on both endpoints.
+    internal void ConnectPassword(string key, byte[] sessionKey, string host, string controller)
+    {
+        try
+        {
+            if (sessionKey.Length != 32 || !AssistIdentity.Valid(host) || !AssistIdentity.Valid(controller))
+                throw new CryptographicException();
+            var salt = HKDF.DeriveKey(HashAlgorithmName.SHA256, sessionKey, 32, tag,
+                Encoding.ASCII.GetBytes($"MyLink Quick Access v1/{host}/{controller}"));
+            try { Connect(key, salt); }
+            finally { CryptographicOperations.ZeroMemory(salt); }
+        }
+        finally { CryptographicOperations.ZeroMemory(sessionKey); }
+    }
+
+    private void Connect(string key, byte[] salt)
     {
         if (write != null || key.Length != 124) throw new CryptographicException();
         using var remote = ECDiffieHellman.Create();
@@ -23,7 +41,7 @@ internal sealed class DesktopCipher(Guid instance, Guid id, bool viewer) : IDisp
         if (used != bytes.Length || remote.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
             throw new CryptographicException();
         var material = local.DeriveKeyFromHash(remote.PublicKey, HashAlgorithmName.SHA256, instance.ToByteArray(), tag);
-        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, material, 64, tag, "MyLink Desktop 1"u8.ToArray());
+        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, material, 64, salt, "MyLink Desktop 1"u8.ToArray());
         try
         {
             write = new AesGcm(keys.AsSpan(viewer ? 0 : 32, 32), 16);

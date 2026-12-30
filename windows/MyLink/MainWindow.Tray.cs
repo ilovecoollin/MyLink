@@ -45,6 +45,7 @@ public partial class MainWindow
         {
             var audio = current.Sound != null;
             var label = audio ? "分享桌面與聲音中" : "分享桌面中";
+            if (current.PasswordAccess) label = "無人值守 · " + label;
             if (display is { Active: true, Failed: false }) label += " · 虛擬顯示器";
             label += $" · {current.Peer.Name} " + (current.ViewOnly ? "正在觀看本機" : "正在控制本機");
             StopControl.Content = current.ViewOnly ? "停止分享" : "停止控制";

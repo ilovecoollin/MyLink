@@ -18,6 +18,11 @@ public partial class MainWindow
         internal bool Viewer => Ticket == null;
         internal bool? Approved;
         internal DesktopCipher? Cipher;
+        internal bool Password;
+        internal AccessVerifier? Credential;
+        internal AssistPassword.Host? HostAuth;
+        internal AssistPassword.Viewer? ViewerAuth;
+        internal System.Security.SecureString? Supplied;
     }
 
     internal AssistIdentity QuickIdentity { get; init; } = AssistIdentity.Default;
@@ -38,7 +43,17 @@ public partial class MainWindow
             return;
         }
         if (busy || configuringDisplay) return;
-        if (QuickMode) LeaveAssist();
+        if (QuickMode)
+        {
+            try { QuickIdentity.Prefer(false); }
+            catch { Notice("無法儲存模式選擇，請先關閉無人值守。",true); return; }
+            LeaveAssist();
+            if (resumePersonal && saved != null)
+            {
+                resumePersonal = false;
+                _ = Connect(saved.Address);
+            }
+        }
         else if (AssistSwitch.Visibility == Visibility.Visible) EnterAssist();
     }
 
@@ -63,6 +78,7 @@ public partial class MainWindow
         assistLoop = new();
         ShowMode();
         offerClock.Tick += CheckOffer;
+        accessClock.Tick += CheckAccessLock;
         AssistInfo.Text = "";
         _ = WatchAssist(assistLoop.Token);
     }
@@ -73,12 +89,17 @@ public partial class MainWindow
         if (call?.Quick == true) EndDesktop(false);
         ClearInvitation();
         offerClock.Tick -= CheckOffer;
+        accessClock.Stop();
+        accessClock.Tick -= CheckAccessLock;
         assistLoop.Cancel();
         assistLoop.Dispose();
         assistLoop = null;
         assist?.Dispose();
         assist = null;
         online = false;
+        ClearAccessFields();
+        UseAccess.IsChecked = false;
+        RefreshAccessChoice();
         AssistInput.Clear();
         ShowMode();
         RefreshAssist();
@@ -94,6 +115,7 @@ public partial class MainWindow
             try
             {
                 QuickIdentity.Load();
+                QuickIdentity.Prefer(true);
                 RefreshAssist();
                 await link.Run(AssistUri, QuickIdentity, () => {
                     if (ct.IsCancellationRequested || assist != link) return;
@@ -117,7 +139,7 @@ public partial class MainWindow
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 if (!ct.IsCancellationRequested)
-                    AssistInfo.Text = "ID 中心連線中斷，正在重新連線。原有協助已停止，需重新取得同意。";
+                    AssistInfo.Text = "ID 中心連線中斷，正在重新連線。原有協助已停止，須重新驗證或取得同意。";
             }
             finally
             {
@@ -140,9 +162,10 @@ public partial class MainWindow
 
     private void RefreshAssist()
     {
-        bool free = invitation == null && call == null;
+        bool free = invitation == null && call == null && !EditingAccess;
         AssistSwitch.IsEnabled = PersonalMode.IsEnabled = free;
         if (!QuickMode) return;
+        RefreshAccess(free);
         AssistState.Text = CanAssist ? "●  已連線" : "連線中…";
         MyAssistId.Text = QuickIdentity.Number is { } id ? AssistIdentity.Format(id) : "--- --- ---";
         CopyAssistId.IsEnabled = QuickIdentity.Number != null;
@@ -150,8 +173,8 @@ public partial class MainWindow
         AcceptAssist.IsEnabled = CanAssist && free;
         AssistDial.Visibility = VisibleIf(free);
         DialAssist.IsEnabled = CanAssist && free;
-        AssistOffer.Visibility = VisibleIf(invitation is { Viewer:false, Approved:null });
-        AssistCancel.Visibility = VisibleIf(invitation is { Viewer:true } or { Approved:not null } || call is { Quick:true, Viewer:true });
+        AssistOffer.Visibility = VisibleIf(invitation is { Viewer:false, Approved:null, Password:false });
+        AssistCancel.Visibility = VisibleIf(invitation is { Viewer:true } or { Approved:not null } or { Password:true } || call is { Quick:true, Viewer:true });
         AssistCancel.Content = call != null ? "結束協助" : "取消請求";
         ClearBlocks.Visibility = VisibleIf(free && QuickIdentity.BlockCount != 0);
         ClearBlocks.Content = $"解除全部封鎖（{QuickIdentity.BlockCount}）";
@@ -184,7 +207,7 @@ public partial class MainWindow
 
     private void RequestAssist(object sender, RoutedEventArgs e)
     {
-        if (!CanAssist || call != null || invitation != null || busy) return;
+        if (!CanAssist || call != null || invitation != null || busy || EditingAccess) return;
         Notice();
         var number = AssistInput.Text.Replace(" ","").Replace("-","");
         if (!AssistIdentity.Valid(number) || number == QuickIdentity.Number || QuickIdentity.Blocked(number))
@@ -193,12 +216,23 @@ public partial class MainWindow
                 QuickIdentity.Blocked(number) ? "你已封鎖這個 ID。" : "請輸入 9 位數字，例如 382 615 947。";
             return;
         }
+        bool password = UseAccess.IsChecked == true;
+        var supplied = password ? AccessPassword.SecurePassword : null;
+        if (supplied != null && (assist?.SupportsAccess != true || supplied.Length == 0))
+        {
+            supplied.Dispose();
+            AccessPassword.Clear();
+            AssistInfo.Text = assist?.SupportsAccess == true ? "請輸入對方的無人值守密碼。" : "ID 中心暫時無法使用密碼連線。";
+            return;
+        }
         var id = Guid.NewGuid();
         var pending = new Invitation(id,number,null,null) {
+            Password = password,
+            Supplied = supplied,
             Cipher = new DesktopCipher(AssistConnection.Protocol,id,true)
         };
         BeginInvitation(pending);
-        _ = SendAssist(new { type="request", id, peer=number, key=pending.Cipher.PublicKey });
+        _ = SendAssist(new { type=password ? "access" : "request", id, peer=number, key=pending.Cipher.PublicKey });
     }
 
     private async Task SendAssist(object message)
@@ -211,6 +245,7 @@ public partial class MainWindow
 
     private void BeginInvitation(Invitation pending)
     {
+        AccessPassword.Clear();
         invitation = pending;
         RefreshAssist();
         CheckOffer(null,EventArgs.Empty);
@@ -223,12 +258,13 @@ public partial class MainWindow
         if (invitation is not { } req) return;
         long elapsed = Environment.TickCount64 - req.Created;
         if (elapsed >= 45000) { CancelInvitation("請求已逾時，請重新連線。"); return; }
-        if (!req.Viewer)
+        if (!req.Viewer && !req.Password)
         {
             // Don't let a click aimed at the previous screen approve an offer.
             ViewAssist.IsEnabled = ControlAssist.IsEnabled = elapsed >= 1000;
         }
-        var label = req.Viewer ? $"正在等待 {AssistIdentity.Format(req.Peer)} 同意" :
+        var label = req.Password ? $"正在驗證 {AssistIdentity.Format(req.Peer)} 的密碼連線" :
+            req.Viewer ? $"正在等待 {AssistIdentity.Format(req.Peer)} 同意" :
             req.Approved != null ? "正在建立連線" : "請確認對方身分";
         AssistInfo.Text = $"{label}，剩餘 {45-elapsed/1000} 秒。";
     }
@@ -236,6 +272,7 @@ public partial class MainWindow
     private void ClearInvitation()
     {
         invitation?.Cipher?.Dispose();
+        invitation?.Supplied?.Dispose();
         invitation = null;
         offerClock.Stop();
         RefreshAssist();
@@ -257,7 +294,7 @@ public partial class MainWindow
 
     private void RejectRequest(object sender, RoutedEventArgs e)
     {
-        if (invitation is not {Viewer:false,Approved:null} req) return;
+        if (invitation is not {Viewer:false,Approved:null,Password:false} req) return;
         bool block = sender == BlockAssist;
         if (block)
         {
@@ -269,7 +306,7 @@ public partial class MainWindow
 
     private void AllowRequest(object sender, RoutedEventArgs e)
     {
-        if (invitation is not { Viewer:false,Approved:null } req || !CanAssist || QuickIdentity.Paused ||
+        if (invitation is not { Viewer:false,Approved:null,Password:false } req || !CanAssist || QuickIdentity.Paused ||
             call != null || busy || configuringDisplay || InTray || !AssistOffer.IsVisible ||
             (sender != ControlAssist && sender != ViewAssist) ||
             Environment.TickCount64 - req.Created is < 1000 or >= 45000) return;
@@ -287,13 +324,18 @@ public partial class MainWindow
     private void AssistMessage(AssistEvent msg)
     {
         if (msg.Id == Guid.Empty) throw new InvalidDataException();
-        if (msg.Type == "offer")
+        if (msg.Type is "offer" or "accessOffer")
         {
-            if (busy || configuringDisplay || invitation != null || call != null || !CanAssist || !IsEnabled ||
+            if (busy || EditingAccess || configuringDisplay || invitation != null || call != null || !CanAssist || !IsEnabled ||
                 QuickIdentity.Paused || !AssistIdentity.Valid(msg.Peer) || msg.Peer == QuickIdentity.Number ||
                 QuickIdentity.Blocked(msg.Peer!) || msg.Key == null || msg.Ticket == null)
             {
                 _ = SendAssist(new {type="end",id=msg.Id});
+                return;
+            }
+            if (msg.Type == "accessOffer")
+            {
+                StartHostAuth(msg);
                 return;
             }
             Notice();
@@ -303,12 +345,18 @@ public partial class MainWindow
             RejectAssist.Focus();
             return;
         }
+        if (msg.Type is "challenge" or "proof")
+        {
+            if (invitation is {Password:true} auth && auth.Id == msg.Id) _ = Authenticate(auth, msg);
+            return;
+        }
         if (msg.Type is "ended" or "expired" or "idle" or "unavailable")
         {
+            bool passwordFailed = invitation is {Viewer:true, Password:true};
             if (invitation?.Id == msg.Id) ClearInvitation();
             else if (call is {Quick:true} active && active.Id == msg.Id) EndDesktop(false);
             else return;
-            AssistInfo.Text = msg.Type switch {
+            AssistInfo.Text = passwordFailed ? "密碼連線失敗。請確認 ID、密碼及對方是否開啟無人值守，稍後再試。" : msg.Type switch {
                 "idle" => "閒置 30 分鐘，已結束協助。",
                 "expired" => "請求已逾時，請重新連線。",
                 "unavailable" => "目前無法連線。請確認 ID、請對方開啟快速協助，稍後再試。",
@@ -316,23 +364,31 @@ public partial class MainWindow
             };
             return;
         }
-        if (msg.Type != "ready" || invitation is not { } req || msg.Id != req.Id) return;
+        if (msg.Type is not ("ready" or "accessReady") || invitation is not { } req || msg.Id != req.Id) return;
         if (call != null || msg.Peer != req.Peer || req.Cipher == null || msg.Control == null ||
+            !CanAssist || req.Password != (msg.Type == "accessReady") ||
+            (req.Password && (msg.Control != true || (!req.Viewer && !AccessAllowed(req)))) ||
             (!req.Viewer && req.Approved != msg.Control) || Environment.TickCount64 - req.Created >= 45000)
         {
             CancelInvitation("請求已失效。");
             return;
         }
-        if (req.Viewer) req.Cipher.Connect(msg.Key!);
+        if (req.Viewer && req.Password)
+        {
+            try { req.Cipher.ConnectPassword(msg.Key!, req.ViewerAuth!.Verify(msg.Proof), req.Peer, QuickIdentity.Number!); }
+            catch { CancelInvitation("無法驗證對方的無人值守密碼。"); return; }
+        }
+        else if (req.Viewer) req.Cipher.Connect(msg.Key!);
         var cipher = req.Cipher;
         req.Cipher = null;
         ClearInvitation();
         var peer = new Device(Guid.NewGuid(),AssistIdentity.Format(req.Peer),"desktop",0,true,false);
         try
         {
-            var current = StartDesktop(req.Id,peer,req.Viewer,cipher,!msg.Control.Value);
+            var current = StartDesktop(req.Id,peer,req.Viewer,cipher,!msg.Control.Value,req.Password);
             RefreshAssist();
-            AssistInfo.Text = $"{peer.Name}  ·  {(current.ViewOnly ? "僅觀看" : "遠端控制")}  ·  本次同意僅適用這次連線。";
+            AssistInfo.Text = req.Password ? $"{peer.Name}  ·  無人值守連線中，結束後再連線需重新輸入密碼。" :
+                $"{peer.Name}  ·  {(current.ViewOnly ? "僅觀看" : "遠端控制")}  ·  本次同意僅適用這次連線。";
             ReadyDesktop(current,30);
         }
         catch { cipher.Dispose(); EndDesktop(); throw; }

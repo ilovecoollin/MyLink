@@ -192,10 +192,19 @@ public partial class MainWindow : Window
             Notice("無法解開已儲存的設定。請使用原 Windows 帳戶，或清除本機設定後重新配對。", true);
             return;
         }
+        // Only resume password access when it was explicitly enabled in
+        // Quick Assist. A deliberate switch to Personal must survive restart.
+        if (quickStart && !openSetup && QuickIdentity.ResumeAccess())
+        {
+            if (profile == null) Welcome();
+            else { saved = profile; Settings(); resumePersonal = true; }
+            EnterAssist();
+            return;
+        }
         if (profile == null && !openSetup)
         {
             Welcome();
-            if (quickStart) EnterAssist();
+            if (quickStart && (QuickIdentity.Credential == null || QuickIdentity.PreferQuick)) EnterAssist();
             return;
         }
         await ResumeProfile(profile);

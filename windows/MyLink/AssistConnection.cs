@@ -12,10 +12,39 @@ internal sealed class AssistIdentity(string path)
 {
     internal static AssistIdentity Default => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "Client", "assist.dat"));
-    private sealed record State(string Secret, string? Number, bool Paused, string[] Blocked);
+    private sealed record State(string Secret, string? Number, bool Paused, string[] Blocked,
+        AccessVerifier? Credential = null, int Failures = 0, long LockedUntil = 0, bool PreferQuick = false);
     private State? state;
     internal string? Number => state?.Number;
     internal bool Paused => state?.Paused == true;
+    internal AccessVerifier? Credential => state?.Credential;
+    internal bool PreferQuick => Credential != null && state!.PreferQuick;
+    internal bool Locked => state != null && state.LockedUntil > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    internal void SetAccess(AccessVerifier? verifier) => Write(state! with
+        { Credential = verifier, Failures = 0, LockedUntil = 0, PreferQuick = verifier != null });
+    internal void Prefer(bool quick)
+    {
+        if (Credential != null && state!.PreferQuick != quick) Write(state with { PreferQuick = quick });
+    }
+    internal void FailedAccess()
+    {
+        int failures = state!.Failures + 1;
+        var next = failures < 5 ? state with { Failures = failures } :
+            state with { Failures = 0, LockedUntil = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300 };
+        // A storage error must not leave this process accepting unlimited retries.
+        state = next;
+        Write(next);
+    }
+    internal void SuccessfulAccess()
+    {
+        if (state!.Failures != 0 || state.LockedUntil != 0) Write(state with { Failures = 0, LockedUntil = 0 });
+    }
+    internal bool ResumeAccess()
+    {
+        if (!File.Exists(path)) return false;
+        try { Load(); return PreferQuick && !Paused; }
+        catch { return false; }
+    }
     internal bool Blocked(string number) => state!.Blocked.Contains(number);
     internal static bool Valid(string? n) => n is { Length: 9 } && n[0] != '0' && n.All(char.IsAsciiDigit);
     internal static string Format(string n) => $"{n[..3]} {n[3..6]} {n[6..]}";
@@ -33,7 +62,10 @@ internal sealed class AssistIdentity(string path)
                 {
                     var value = JsonSerializer.Deserialize<State>(bytes);
                     if (value?.Secret is not { Length: 64 } || !value.Secret.All(char.IsAsciiHexDigitUpper) ||
-                        (value.Number != null && !Valid(value.Number)) || value.Blocked == null)
+                        (value.Number != null && !Valid(value.Number)) || value.Blocked == null ||
+                        value.Failures is < 0 or > 4 || value.LockedUntil < 0 ||
+                        (value.Credential != null && (value.Number == null ||
+                            value.Credential is not { Salt.Length: 32, Verifier.Length: 384 })))
                         throw new InvalidDataException();
                     state = value;
                 }
@@ -72,7 +104,8 @@ internal sealed class AssistIdentity(string path)
 }
 
 internal sealed record AssistEvent(string Type, Guid Id = default, string? Number = null, string? Peer = null,
-    string? Key = null, Guid? Ticket = null, bool? Control = null);
+    string? Key = null, Guid? Ticket = null, bool? Control = null, bool Access = false,
+    string? Salt = null, string? Exchange = null, string? Proof = null);
 
 internal sealed class AssistConnection : IDisposable
 {
@@ -87,12 +120,14 @@ internal sealed class AssistConnection : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private bool disposed;
     public bool Connected => !disposed && socket.State == WebSocketState.Open;
+    public bool SupportsAccess { get; private set; }
 
     public async Task Run(Uri uri, AssistIdentity identity, Action online, Action<AssistEvent> signal,
         Action<byte[]> receive)
     {
         if (uri != Center && !(uri.Scheme == "ws" && uri.IsLoopback)) throw new InvalidDataException();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + identity.Load());
+        socket.Options.SetRequestHeader("X-MyLink-Access", "srp1");
         socket.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -101,6 +136,7 @@ internal sealed class AssistConnection : IDisposable
         if (disposed) return;
         if (hello.Binary || Parse(hello.Bytes) is not { Type: "hello" } welcome) throw new InvalidDataException();
         identity.Bind(welcome.Number);
+        SupportsAccess = welcome.Access;
         online();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         var pulse = Pulse(timer,lifetime.Token);

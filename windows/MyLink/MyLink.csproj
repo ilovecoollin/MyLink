@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.27</Version>
+    <Version>0.2.28</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Product>MyLink Personal</Product>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -18,9 +18,11 @@
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
     <EmbeddedResource Include="MyLink.ico" />
+    <EmbeddedResource Include="../BouncyCastle-LICENSE.txt" Link="BouncyCastle-LICENSE.txt" />
     <InternalsVisibleTo Include="MyLink.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
     <PackageReference Include="Concentus" Version="2.2.3" />

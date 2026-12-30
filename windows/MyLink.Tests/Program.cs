@@ -40,7 +40,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,20));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,21));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -246,6 +246,10 @@ internal static partial class Program
         try { SoftwareUpdate.Read(Release("https://example.com/update"),new Version(0,1,5)); throw new Exception("Unexpected URL accepted"); }
         catch (InvalidDataException) { }
         var update=SoftwareUpdate.Read(Release(),new Version(0,1,5))!;
+        var file = Path.Combine(Path.GetTempPath(), "MyLink test", Path.GetFileName(update.Url.AbsolutePath));
+        var installer = SoftwareUpdate.InstallClient(file);
+        Expect(installer.FileName == file && installer.WorkingDirectory == Path.GetDirectoryName(file) &&
+            installer.UseShellExecute && installer.Arguments == "/UPDATE", "Wrong installer mode");
         var progress=new Progress<int>();
         await update.CopyVerified(new MemoryStream(bytes),Stream.Null,progress,default);
         bytes[0]=0;

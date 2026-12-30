@@ -1,5 +1,7 @@
 # MyLink Personal ｜ Email 登入與遠端桌面
 
+**v0.2.22 Windows 自動安裝更新**　按「檢查更新」並確認下載，驗證通過後 MyLink 會自動關閉、更新並重新開啟。既有的 Cloudflare 部署精靈會保留，未安裝的電腦也不會加裝。從 v0.2.21 更新即可使用。
+
 **v0.2.21 遠端控制閒置時間**　操作鍵鼠或播放影片時可持續連線。預設連續閒置 30 分鐘後斷線。在被控端「我的裝置」可自訂 1～1,440 分鐘，或勾選「永不斷線」後按「儲存」。[設定及偵測方式](docs/windows-client.md#遠端控制閒置時間)
 
 **v0.2.20 被控端桌面**　不再顯示置頂的「控制中」浮動列。分享時，MyLink 主視窗會顯示控制者名稱，Windows 通知區圖示會加上紅點。可在主視窗或右鍵點選通知區圖示，選「停止控制」或「停止分享聲音」。
@@ -12,7 +14,7 @@
 
 **v0.2.14 遠端聲音**　兩端更新後，移到遠端視窗上緣，點工具列的喇叭即可播放被控端的系統聲音，再點一次關閉。每次連線預設關閉，支援直連與雲端中繼。會分享預設播放裝置上的所有聲音，包含通知音，麥克風不會開啟。[操作與疑難排解](docs/windows-client.md#遠端聲音)
 
-**v0.2.21 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.22 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 **區網影片加速**　使用 WGC 並建立區網或跨子網直連時，可自動啟用 H.265 或 H.264 硬體編解碼。點工具列上的連線狀態查看實際編碼、幀率和各階段耗時。[影片與連線品質](docs/windows-client.md#中文輸入影片與連線品質)
 
@@ -34,9 +36,9 @@
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.21](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.21/MyLink-Setup-0.2.21-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.21)
+**[下載 Windows x64 安裝程式 v0.2.22](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.22/MyLink-Setup-0.2.22-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.22)
 
-第一次使用請執行 `MyLink-Setup-0.2.21-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
+第一次使用請執行 `MyLink-Setup-0.2.22-win-x64.exe`，保留「Cloudflare 部署精靈」。完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。每位使用者只需部署一次，Windows 版與網頁版共用同一份裝置清單。
 
 已安裝 v0.1.5 以上版本，可在每台電腦按「檢查更新」取得已發佈的版本。要使用閒置設定，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.21，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
@@ -50,7 +52,7 @@
 
 ![Windows 個人裝置清單](docs/windows-devices.png)
 
-綠燈表示在線，黃燈表示雲端下載估速低於 1 Mbps 或逾時，紅燈表示離線。灰燈表示等待同步。裝置狀態只反映個人服務的連線情形。Windows 版啟動時及每 12 小時檢查一次 GitHub 正式版本，也能按「檢查更新」。下載和安裝前會先詢問。
+綠燈表示在線，黃燈表示雲端下載估速低於 1 Mbps 或逾時，紅燈表示離線。灰燈表示等待同步。裝置狀態只反映個人服務的連線情形。Windows 版啟動時及每 12 小時檢查一次 GitHub 正式版本，也能按「檢查更新」。背景檢查只會提示新版本。確認後才會下載、驗證並自動安裝。
 
 ## 邀請一位同事
 
@@ -74,7 +76,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.21 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.22 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -127,7 +129,7 @@ npm run dev
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
 - 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
-- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.21 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
+- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.22 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。僅有配對碼無法使用遠端桌面。在學校使用前請確認服務商的資料保存、位置和資安規範。
 
 ## 驗證

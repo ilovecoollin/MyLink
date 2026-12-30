@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
@@ -61,6 +63,34 @@ const uninstall = async () => {
   assert.ok(!existsSync(join(deploy, "node.exe")))
 }
 
+const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
+const expected = digest(resolve("artifacts", "MyLink-win-x64", "MyLink.exe"))
+const restart = join(root, "restart.txt")
+const staged = join(root, "MyLink", "Updates", randomUUID().replaceAll("-", ""), basename(installer))
+mkdirSync(dirname(staged), { recursive: true })
+copyFileSync(installer, staged)
+function upgrade(legacy, hasWizard) {
+  const script = join(deploy, "setup", "installed.mjs")
+  const uninstaller = join(folder, "Uninstall-MyLink.exe")
+  const original = hasWizard ? digest(uninstaller) : null
+  // Re-extracting a wizard would overwrite this local, harmless sentinel.
+  const marker = "// installed wizard must survive an in-app update\n"
+  if (hasWizard) writeFileSync(script, marker, { flag: "a" })
+  rmSync(restart, { force: true })
+  // Deliberately omit /S. The package must decide to skip its pages by itself.
+  run(legacy ? staged : installer, legacy ? ["/TEST"] : ["/TEST", "/UPDATE"])
+  assert.equal(readFileSync(restart, "utf8"), "0", "Automatic client restart did not pass the package check")
+  assert.equal(digest(client), expected, "Wrong client installed")
+  assert.equal(existsSync(deploy), hasWizard, "Changed optional tools on update")
+  if (hasWizard) {
+    assert.ok(readFileSync(script, "utf8").endsWith(marker))
+    assert.ok(existsSync(join(deploy, "node.exe")))
+    assert.equal(digest(uninstaller), original, "Lost original wizard removal manifest")
+  }
+  assert.equal(readFileSync(profile, "utf8"), "preserve")
+  console.log("PASS unattended update and restart, legacy path=%s, wizard=%s", legacy, hasWizard)
+}
+
 console.log("Testing installer in", root)
 const profile = join(root, "MyLink", "Client", "personal.dat")
 mkdirSync(dirname(profile), { recursive: true })
@@ -68,6 +98,8 @@ writeFileSync(profile, "preserve")
 install("/CLIENTONLY")
 assert.ok(!existsSync(deploy))
 console.log("PASS client-only install without Node.js")
+upgrade(false, false)
+upgrade(true, false)
 rmSync(shortcut)
 install()
 console.log("PASS desktop shortcut target, icon and repair on upgrade")
@@ -87,6 +119,8 @@ for (const path of [
   "node_modules/playwright",
 ])
   assert.ok(!existsSync(join(deploy, path)), "Unexpected " + path)
+upgrade(true, true)
+upgrade(false, true)
 run(test, ["--installed", folder])
 await uninstall()
 assert.ok(!existsSync(shortcut), "Desktop shortcut was left behind")
@@ -94,6 +128,20 @@ for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
 assert.ok(!existsSync(folder), "Unexpected files left after removing the full install")
 assert.equal(readFileSync(profile, "utf8"), "preserve")
 console.log("PASS full uninstall, clean installation directory and preserved profile")
+// When the previous official release is available, also cover its real wizard,
+// executable and release-specific cleanup manifest in this isolated account.
+const prior = resolve("artifacts", "MyLink-Setup-0.2.21-win-x64.exe")
+if (version === "0.2.22" && existsSync(prior)) {
+  assert.equal(digest(prior), "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47")
+  run(prior, ["/S", "/TEST"])
+  assert.notEqual(digest(client), expected)
+  upgrade(true, true)
+  run(test, ["--installed", folder])
+  await uninstall()
+  for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
+  assert.ok(!existsSync(folder), "Previous wizard assets not uninstalled")
+  console.log("PASS v0.2.21 upgrade, preserved wizard launch and uninstall")
+}
 install()
 install("/CLIENTONLY")
 assert.ok(!existsSync(deploy), "Changing to client-only left deployment tools behind")

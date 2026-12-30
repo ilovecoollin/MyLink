@@ -67,6 +67,13 @@ internal sealed record SoftwareUpdate(Version Version, Uri Url, string Sha256, l
             throw new InvalidDataException("安裝檔驗證失敗。");
     }
 
+    internal static ProcessStartInfo InstallClient(string path) => new(path)
+    {
+        UseShellExecute = true,
+        WorkingDirectory = Path.GetDirectoryName(path)!,
+        Arguments = "/UPDATE",
+    };
+
     internal async Task<string> Download(IProgress<int> progress, CancellationToken ct)
     {
         using var first = await Client.GetAsync(Url, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -138,7 +145,7 @@ public partial class MainWindow
         }
         if (available == null) await CheckUpdates(true);
         if (available is not { } release || busy || KeyPage.IsVisible || CollabPage.IsVisible) return;
-        if (!ConfirmAction($"從 GitHub 下載 MyLink v{release.Version}（約 {release.Size/1000000} MB）？\n驗證 SHA-256 後，將關閉 MyLink 並開啟安裝程式。")) return;
+        if (!ConfirmAction($"從 GitHub 下載 MyLink v{release.Version}（約 {release.Size/1000000} MB）？\n驗證 SHA-256 後會自動更新並重新開啟 MyLink，現有遠端連線會結束。\n只更新 Windows 用戶端，保留原有的部署精靈與設定。")) return;
         updateTimer.Stop();
         UpdateButton.IsEnabled = false;
         await Run(async () =>
@@ -147,7 +154,7 @@ public partial class MainWindow
             {
                 using var ct = new CancellationTokenSource(TimeSpan.FromMinutes(15));
                 var path = await release.Download(new Progress<int>(n => UpdateButton.Content = $"下載 {n}%"), ct.Token);
-                using var installer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path)! });
+                using var installer = Process.Start(SoftwareUpdate.InstallClient(path));
                 if (installer == null) throw new IOException();
                 busy = false;
                 Close();

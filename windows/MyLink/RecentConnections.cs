@@ -8,11 +8,11 @@ using System.Text.Json.Serialization;
 
 namespace MyLink;
 
-// Only outgoing connections. A peer's number always comes from the authenticated
-// Quick Assist call, never from a name or an ID advertised by a personal service.
+// Only authenticated outgoing peers. IP history uses a canonical endpoint
+// plus a pinned certificate. Never associate a password by address alone.
 internal sealed class RecentConnections(string path)
 {
-    internal sealed record Entry(string Number, DateTimeOffset Seen, bool Password, byte[]? ProtectedPassword, string? Nickname = null)
+    internal sealed record Entry(string Number, DateTimeOffset Seen, bool Password, byte[]? ProtectedPassword, string? Nickname = null, string? Pin = null)
     {
         [JsonIgnore] public string Title => Nickname ?? Mode;
         [JsonIgnore] public string Subtitle => Nickname == null ? LastUsed : Mode;
@@ -21,12 +21,16 @@ internal sealed class RecentConnections(string path)
         [JsonIgnore] public string Marker => "";
         [JsonIgnore] public string Detail => $"{Hint} · {Mode} · {LastUsed}";
         [JsonIgnore] public bool CanConnect => true;
-        public string Label => "ID " + AssistIdentity.Format(Number);
+        [JsonIgnore] public bool IsIp => Pin != null;
+        public string Label => IsIp ? Number : "ID " + AssistIdentity.Format(Number);
         public string LastUsed => Seen.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
         public bool Remembered => ProtectedPassword != null;
         public string Mode => Remembered ? "已記住密碼" : Password ? "需輸入密碼" : "需對方同意";
         public string Hint => Remembered ? "雙擊自動連線" : Password ? "雙擊輸入密碼" : "雙擊請求協助";
     }
+
+    private static bool Valid(string number, string? pin) => pin == null ? AssistIdentity.Valid(number) :
+        IpChannel.ValidPin(pin) && IpTarget.TryParse(number, out var endpoint) && endpoint.ToString() == number;
 
     private const int Capacity = 30;
     private Entry[]? entries;
@@ -40,7 +44,7 @@ internal sealed class RecentConnections(string path)
         try
         {
             var items = JsonSerializer.Deserialize<Entry[]>(bytes) ?? throw new InvalidDataException();
-            if (items.Length > Capacity || items.Any(e => e == null || !AssistIdentity.Valid(e.Number) ||
+            if (items.Length > Capacity || items.Any(e => e == null || !Valid(e.Number, e.Pin) || (e.IsIp && !e.Password) ||
                 e.ProtectedPassword is { Length: 0 or > 2048 } || (e.Remembered && !e.Password)) ||
                 items.DistinctBy(e => e.Number).Count() != items.Length) throw new InvalidDataException();
             return items;
@@ -66,13 +70,14 @@ internal sealed class RecentConnections(string path)
         }
     }
 
-    internal void Connected(string number, bool password, byte[]? secret)
+    internal void Connected(string number, bool password, byte[]? secret, string? pin = null)
     {
-        if (!AssistIdentity.Valid(number)) throw new InvalidDataException();
+        if (!Valid(number, pin) || pin != null && !password) throw new InvalidDataException();
         var old = Items.FirstOrDefault(i => i.Number == number);
+        if (old != null && old.Pin != pin) throw new InvalidDataException();
         // An attended session must not discard a previous explicit opt-in.
         if (!password) secret = old?.ProtectedPassword;
-        var next = new Entry(number, DateTimeOffset.UtcNow, password || secret != null, secret, old?.Nickname);
+        var next = new Entry(number, DateTimeOffset.UtcNow, password || secret != null, secret, old?.Nickname, pin);
         Save(Items.Where(i => i.Number != number).Prepend(next).Take(Capacity).ToArray());
     }
 

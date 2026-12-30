@@ -11,6 +11,7 @@ namespace MyLink;
 internal sealed class AssistIdentity(string path)
 {
     internal RecentConnections Recents { get; } = new(path + ".recent");
+    internal ConnectionFeatures Features { get; } = new(path + ".features");
     internal static AssistIdentity Default => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "Client", "assist.dat"));
     private sealed record State(string Secret, string? Number, bool Paused, string[] Blocked,

@@ -1,4 +1,6 @@
-# MyLink Personal ｜ 九位數 ID 連線與管理模式
+# MyLink Personal ｜ ID 連線、IP 直連與管理模式
+
+**v0.2.36 離線 IP 直連**　兩台都在右上角齒輪開啟「IP 直連」。被控端再開啟「允許他人連入本機」，設定專用密碼。主控端在共用輸入框輸入對方私有 IPv4 和密碼。支援可互通的不同子網，連線不依賴 ID 中心或個人服務。接收預設關閉。[操作圖解與網路需求](docs/windows-client.md#ip-直連)
 
 **v0.2.35 管理者資訊與模式切換**　在「我的裝置」中，身分和帳號移至頂端 MyLink 標誌旁。要用九位數 ID 連到另一台電腦，請按右上方「ID 連線」。要回到裝置清單，請按左側「管理模式」。[Windows 操作指南](docs/windows-client.md#id-連線)
 
@@ -40,7 +42,7 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 
 **v0.2.14 遠端聲音**　兩端更新後，移到遠端視窗上緣，點工具列的喇叭即可切換被控端的系統聲音。支援直連與雲端中繼。會分享預設播放裝置上的所有聲音，包含通知音，麥克風不會開啟。[操作與疑難排解](docs/windows-client.md#遠端聲音)
 
-**v0.2.35 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.36 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 **區網影片加速**　使用 WGC 並建立區網或跨子網直連時，可自動啟用 H.265 或 H.264 硬體編解碼。點工具列上的連線狀態查看實際編碼、幀率和各階段耗時。[影片與連線品質](docs/windows-client.md#中文輸入影片與連線品質)
 
@@ -62,9 +64,9 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.35](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.35/MyLink-Setup-0.2.35-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.35)
+**[下載 Windows x64 安裝程式 v0.2.36](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.36/MyLink-Setup-0.2.36-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.36)
 
-開啟 `MyLink-Setup-0.2.35-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。管理模式與網頁版共用同一份裝置清單。
+開啟 `MyLink-Setup-0.2.36-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。管理模式與網頁版共用同一份裝置清單。
 
 已安裝 v0.1.5 以上版本，可在每台電腦按「檢查更新」取得已發佈的版本。要使用閒置設定，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.21，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
@@ -103,7 +105,7 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.35 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.36 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 

@@ -40,7 +40,7 @@ public partial class MainWindow
 
     private void RefreshAccessChoice()
     {
-        bool password = UseAccess.IsChecked == true;
+        bool password = IpInput || UseAccess.IsChecked == true;
         AccessPassword.Clear();
         RememberAccess.IsChecked = false;
         RememberAccess.Visibility = AccessPassword.Visibility = VisibleIf(password);
@@ -119,7 +119,7 @@ public partial class MainWindow
     {
         if (!QuickMode || QuickIdentity.Credential == null || busy) return;
         if (invitation is {Viewer:false, Password:true}) CancelInvitation("已取消密碼連線。");
-        if (call is {Viewer:false, PasswordAccess:true}) EndDesktop();
+        if (call is {Quick:true, Viewer:false, PasswordAccess:true}) EndDesktop();
         try
         {
             QuickIdentity.SetAccess(null);

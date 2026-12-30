@@ -28,6 +28,7 @@ internal static partial class Program
             {
                 if (args is ["--installed", var folder]) await Installed(folder);
                 else if (args is ["--cards"]) CardLayouts();
+                else if (args is ["--ip"]) await IpDirect();
                 else if (args is ["--rename-cloud"]) await RenameCloud();
                 else if (args is ["--receiver", var receiver]) await VerifyReceiver(int.Parse(receiver));
                 else if (args is ["--desktop"]) await Desktop();
@@ -43,7 +44,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,34));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,35));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -242,7 +243,7 @@ internal static partial class Program
             }
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.35";
+            view.UpdateButton.Content = "更新至 v0.2.36";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&

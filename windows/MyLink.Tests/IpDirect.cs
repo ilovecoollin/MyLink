@@ -1,0 +1,225 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using MyLink;
+
+internal static partial class Program
+{
+    // Two real TCP/TLS peers on different loopback addresses, isolated profiles,
+    // synthetic pixels, speakers, clipboard and input. No public service or LAN bind.
+    private static async Task IpDirect()
+    {
+        Expect(IpTarget.TryParse("192.168.1.7", out var same) && same.Port == 21118, "Default port");
+        Expect(IpTarget.TryParse("10.12.0.7:21234", out var other) && other.Port == 21234, "Custom port");
+        var local = new LanAddress(IPAddress.Parse("192.168.1.2"), 24, 1000, 3);
+        var second = new LanAddress(IPAddress.Parse("172.18.2.2"), 24, 100, 7);
+        Expect(same.Source([second, local], _ => 3) == local && local.OnLink(same.Address) &&
+            other.Source([local, second], _ => 7) == second && !second.OnLink(other.Address), "Route selection");
+        foreach (var invalid in new[] { "192.168.1.2", "192.168.1.255", "127.0.0.1", "1.1.1.1",
+            "example.net", "10.1", "10.0.0.1:80", "10.0.0.1:65536", "10.1.2.3:9999:9", "10.0.0.1/8" })
+        {
+            if (!IpTarget.TryParse(invalid, out var endpoint)) continue;
+            try { endpoint.Source([local], _ => 3); throw new Exception("Bad endpoint " + invalid); }
+            catch (ClientError) { }
+        }
+        try { other.Source([local], _ => 7); throw new Exception("No route accepted"); }
+        catch (ClientError) { }
+        Console.WriteLine("PASS private IPv4, custom port, same and routed subnets, wrong interface, invalid targets");
+
+        var dir = Directory.CreateDirectory(Path.GetFullPath($"artifacts/ip-{Guid.NewGuid():N}")).FullName;
+        var windows = new List<MainWindow>();
+        var surface = new FakeSurface();
+        var remote = IPAddress.Parse("127.0.1.2");
+        var address = remote.ToString();
+        int port;
+        using (var reserve = new TcpListener(remote, 0))
+        {
+            reserve.Start();
+            port = ((IPEndPoint)reserve.LocalEndpoint).Port;
+        }
+        address += ":" + port;
+        var password = "Pw!" + Guid.NewGuid().ToString("N");
+        async Task<MainWindow> Open(string name, bool restart = false)
+        {
+            var fake = name == "viewer" ? new FakeSurface() : surface;
+            var view = new MainWindow(new ProfileStore(Path.Combine(dir,name)), _ => throw new Exception("Unexpected cloud"))
+            {
+                ShowActivated = false, ShowInTaskbar = false, Left = -20000, Top = -20000, Opacity = 0,
+                WindowStartupLocation = WindowStartupLocation.Manual, CreateSurface = () => fake,
+                PasteBoard = new TestClipboard(), CreateAudio = () => fake.Audio = new TestOutput(),
+                AssistUri = new Uri("ws://127.0.0.1:1/"),
+                LocalNetworks = () => [new LanAddress(name == "viewer" ? IPAddress.Loopback : remote, 24, 1000)]
+            };
+            view.OpeningDesktop += w =>
+            {
+                w.WindowStartupLocation = WindowStartupLocation.Manual;
+                w.ShowActivated = w.ShowInTaskbar = false;
+                w.Left = w.Top = -20000;
+                w.Opacity = 0;
+            };
+            windows.Add(view);
+            view.Show();
+            await view.Start(quickStart:restart);
+            return view;
+        }
+        static void Press(ButtonBase button)
+        {
+            Window.GetWindow(button)?.UpdateLayout();
+            Expect(button.IsVisible && button.IsEnabled, $"Not available: {button.Name} {button.IsVisible} {button.IsEnabled}");
+            if (button is CheckBox check) check.IsChecked = check.IsChecked != true;
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        }
+        static void Enable(MainWindow v)
+        {
+            Expect(v.AssistSwitch.IsVisible && !v.IpSwitch.IsVisible, "Unrequested IP access");
+            Press(v.FeatureButton);
+            Press(v.IpFeature);
+            Preview(v, "ip-features");
+            Expect(v.IpSwitch.IsVisible && v.AssistSwitch.IsVisible && v.ReceiveIp.IsChecked == false, "Activate IP");
+            Press(v.IdFeature);
+            Expect(!v.AssistSwitch.IsVisible && v.IpSwitch.IsVisible, "Mode buttons out of sync");
+        }
+        async Task Configure(MainWindow v)
+        {
+            Press(v.ReceiveIp);
+            Preview(v, "ip-setup");
+            v.IpPort.Text = port.ToString();
+            v.NewIpPassword.Password = v.RepeatIpPassword.Password = "lowercase";
+            Press(v.SaveIp);
+            Expect(v.QuickIdentity.Features.Value.Receiver == null && v.FeatureStatus.Text.Contains("8"), "Weak password");
+            v.NewIpPassword.Password = v.RepeatIpPassword.Password = password;
+            Press(v.SaveIp);
+            await Until(() => v.CloseMenu.IsEnabled, "Save did not finish", 400);
+            Expect(v.ReceiveIp.IsChecked == true && v.IpList.Items.Contains(address), v.FeatureStatus.Text + v.ListenerInfo.Text);
+            Press(v.CloseMenu);
+        }
+        static void Double(MainWindow v)
+        {
+            v.UpdateLayout();
+            var tile = FindVisual<Border>(v.RecentRows, b => b.Focusable && b.DataContext is RecentConnections.Entry);
+            Expect(tile?.IsVisible == true, "Missing recent tile");
+            DoubleClickTile(tile!);
+        }
+        try
+        {
+            var viewer = await Open("viewer");
+            var host = await Open("host");
+            host.WelcomePage.Visibility = Visibility.Collapsed;
+            host.SideTitle.Visibility = host.Section.Visibility = Visibility.Collapsed;
+            host.DevicesPage.Visibility = host.AccountBanner.Visibility = host.AccountActions.Visibility = Visibility.Visible;
+            host.AccountRole.Text = "管理者";
+            host.AccountName.Text = "teacher@example.org";
+            host.SideNote.Text = "https://mylink.example.workers.dev";
+            host.Summary.Text = "1 台在線  /  共 2 台";
+            host.Rows.ItemsSource = new[] { "教師機", "教室電腦" }.Select((name, i) => new MainWindow.DeviceCard(
+                new Device(Guid.NewGuid(), $"classroom-{i+1:00}", "desktop", 0, i == 0, i == 0,
+                    AssistId: (123456781+i).ToString()), i == 0, true, true, null, name)).ToArray();
+            Enable(host);
+            await Configure(host);
+            Preview(host, "ip-management");
+            Expect(host.IpHostButton.IsVisible, "Missing receiver settings in management mode");
+            Enable(viewer);
+            Press(viewer.CloseMenu);
+            Press(viewer.IpSwitch);
+            Preview(viewer,"ip-dial");
+            Expect(viewer.AccessPassword.IsVisible && !viewer.IdCard.IsVisible && viewer.DialAssist.IsEnabled, "Offline UI");
+            viewer.AssistInput.Text = address;
+            async Task Dial(string value, bool remember)
+            {
+                viewer.AccessPassword.Password = value;
+                viewer.RememberAccess.IsChecked = remember;
+                Press(viewer.DialAssist);
+                await Until(() => viewer.AssistDial.IsVisible || viewer.RemoteWindow?.HasFrame == true, "No response", 400);
+            }
+            await Dial("Wrong!00", true);
+            Expect(viewer.AssistInfo.Text.Contains("不正確") && !host.HostControlsAvailable &&
+                viewer.RecentRows.Items.Count == 0 && surface.DirectFrames == 0, "Bad password: " + viewer.AssistInfo.Text);
+            Press(host.IpHostButton);
+            await Dial(password, true);
+            Expect(!host.FeatureMenu.IsVisible && viewer.RemoteWindow?.Direct == true && host.HostControlsAvailable && surface.CloudFrames == 0,
+                "Offline desktop: " + viewer.AssistInfo.Text + " " + host.Message.Text);
+            await Until(() => viewer.RemoteWindow!.ShortcutsReady && viewer.RemoteWindow.ResolutionPicker.IsEnabled, "Capabilities");
+            await VerifyDefaultSound(viewer,host,surface,mute:true);
+            await CheckPaste(viewer,host,surface,true);
+            Expect(host.SharingLabel.Text.Contains("IP 直連") && host.TrayStopControl!.Available, "Missing sharing notice");
+            Press(host.StopControl);
+            await Until(() => viewer.RemoteWindow == null, "Remote stop");
+            var recent = (RecentConnections.Entry)viewer.RecentRows.Items[0];
+            Expect(recent.Remembered && recent.IsIp && recent.Number == address, "Missing remembered IP");
+            CardAction(viewer,recent,"設定別名");
+            viewer.NicknameBox.Text = "電腦教室";
+            viewer.NicknameBox.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(viewer)!,0,Key.Enter){ RoutedEvent=UIElement.KeyDownEvent });
+            Expect(viewer.QuickIdentity.Recents.Items.Single().Nickname == "電腦教室", "Missing IP alias");
+            viewer.Close();
+            host.Close();
+            host = await Open("host", true);
+            viewer = await Open("viewer", true);
+            Expect(host.IpCard.IsVisible && viewer.RecentSection.IsVisible && viewer.QuickIdentity.Number == null &&
+                host.QuickIdentity.Number == null && viewer.QuickIdentity.Recents.Items.Single().Nickname == "電腦教室", "Offline restart");
+            Double(viewer);
+            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Saved login",300);
+            Expect(viewer.RemoteWindow!.Direct, "Not direct");
+            viewer.DropLocalRoute();
+            await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "No fail-closed on socket loss");
+            Expect(surface.CloudFrames == 0,"IP fell back to relay");
+            Console.WriteLine("PASS TLS/SRP, no ID, offline frames, sound, controls, password, alias, restart, double click, no relay");
+            // Keep ID mode enabled but point it at a disconnected local test center.
+            Press(viewer.FeatureButton);
+            Press(viewer.IdFeature);
+            Press(viewer.CloseMenu);
+            viewer.AssistInput.Text = "123 456 789";
+            Expect(viewer.UseAccess.IsVisible && !viewer.DialAssist.IsEnabled, "Offline ID should not dial");
+            viewer.AssistInput.Text = address;
+            Preview(viewer, "ip-combined");
+            Expect(viewer.AccessPassword.IsVisible && !viewer.UseAccess.IsVisible && viewer.DialAssist.IsEnabled,
+                "Cannot dial IP from the shared offline input");
+            Double(viewer);
+            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Reconnect");
+            await Task.Delay(3400);
+            Expect(viewer.RemoteWindow?.Direct == true && host.HostControlsAvailable && surface.CloudFrames == 0,
+                "An ID-center reconnect interrupted IP");
+            Press(host.FeatureButton);
+            Press(host.ReceiveIp);
+            await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "Revoke active");
+            Expect(host.QuickIdentity.Features.Value.Receiver == null, "Retained local verifier");
+            await Configure(host);
+            Double(viewer);
+            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Re-enable changed the device identity");
+            Press(host.StopControl);
+            await Until(() => viewer.RemoteWindow == null, "Re-enabled receiver failed to stop");
+            host.Close();
+            host = await Open("different-device");
+            Enable(host);
+            await Configure(host);
+            Double(viewer);
+            await Until(() => viewer.AssistDial.IsVisible, "Wrong device pending");
+            Expect(!host.HostControlsAvailable && viewer.AssistInfo.Text.Contains("身分已變更") &&
+                host.QuickIdentity.Features.Value.Failures == 0, "New host accepted saved login: " + viewer.AssistInfo.Text);
+            CardAction(viewer,viewer.RecentRows.Items[0],"移除紀錄");
+            for (int i = 0; i < 5; ++i) await Dial("Wrong!00",false);
+            Expect(host.QuickIdentity.Features.Value.Locked, "Missing lock: " + viewer.AssistInfo.Text);
+            host.Close();
+            host = await Open("different-device",true);
+            await Dial(password,false);
+            Expect(!host.HostControlsAvailable && host.QuickIdentity.Features.Value.Locked &&
+                viewer.AssistInfo.Text.Contains("暫停"), "Lock did not persist");
+            Press(host.FeatureButton);
+            Press(host.IpFeature);
+            Expect(!host.IpSwitch.IsVisible && !host.AssistSwitch.IsVisible && host.QuickIdentity.Features.Value.Receiver == null,
+                "Disabled features still active");
+            using var verifyClosed = new TcpListener(remote,port);
+            verifyClosed.Start();
+            Console.WriteLine("PASS disable disconnects and closes port, pin mismatch refused, cooldown persists across restart");
+        }
+        finally
+        {
+            foreach (var v in windows.Where(w => w.IsLoaded)) v.Close();
+            Directory.Delete(dir,true);
+        }
+    }
+}

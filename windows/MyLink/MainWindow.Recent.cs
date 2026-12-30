@@ -9,19 +9,19 @@ public partial class MainWindow
 
     private bool CanOpenRecent => !busy && !configuringDisplay && !InTray && call == null &&
         invitation == null && !EditingAccess && pendingRecent == null &&
-        (QuickMode ? CanAssist : DevicesPage.Visibility == Visibility.Visible);
+        ipDial == null && (QuickMode || DevicesPage.Visibility == Visibility.Visible);
 
     private void RefreshRecent()
     {
         RecentSection.Visibility = Visibility.Collapsed;
         if (!QuickMode && DevicesPage.Visibility != Visibility.Visible || invitation != null ||
-            call != null || EditingAccess || pendingRecent != null) return;
+            call != null || ipDial != null || EditingAccess || pendingRecent != null) return;
         try
         {
-            var items = QuickIdentity.Recents.Items;
+            var items = QuickIdentity.Recents.Items.Where(i => i.IsIp ? ipEnabled : idEnabled).ToList();
             RecentRows.ItemsSource = items;
             RecentHint.Text = QuickMode ? "雙擊電腦圖示重新連線。紀錄只保存在本機。" :
-                "雙擊卡片會切換至「ID 連線」，使用對方的九位數 ID 重新連線。";
+                "雙擊卡片會使用上次的連線方式。紀錄只保存在本機。";
             RecentSection.Visibility = VisibleIf(items.Count != 0);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -36,6 +36,22 @@ public partial class MainWindow
     {
         if (!CanOpenRecent || sender is not FrameworkElement { DataContext: Recent item } ||
             !RecentRows.Items.Contains(item)) return;
+        if (item.IsIp)
+        {
+            if (!ipEnabled) return;
+            if (!QuickMode) EnterAssist();
+            if (!QuickMode) return;
+            Notice();
+            AssistInput.Text = item.Number;
+            RefreshAccessChoice();
+            RefreshButtons();
+            Scroll.ScrollToTop();
+            if (item.Remembered) DialIp(item);
+            else { IpMessage("請輸入這台電腦的 IP 直連密碼。"); AccessPassword.Focus(); }
+            return;
+        }
+        if (!idEnabled) return;
+        if (QuickMode && !CanAssist) { AssistInfo.Text = "ID 中心尚未連線，請稍後再試。"; return; }
         if (!QuickMode)
         {
             pendingRecent = item;
@@ -80,12 +96,12 @@ public partial class MainWindow
         }
     }
 
-    private void RememberConnection(string number, bool password, byte[]? secret)
+    private void RememberConnection(string number, bool password, byte[]? secret, string? pin = null)
     {
         try
         {
-            QuickIdentity.Recents.Connected(number, password, secret);
-            if (secret != null) AssistInfo.Text = $"{AssistIdentity.Format(number)}  ·  已在這台電腦記住密碼。";
+            QuickIdentity.Recents.Connected(number, password, secret, pin);
+            if (secret != null) AssistInfo.Text = $"{(pin == null ? AssistIdentity.Format(number) : number)}  ·  已在這台電腦記住密碼。";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

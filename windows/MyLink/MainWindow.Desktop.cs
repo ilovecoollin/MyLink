@@ -30,7 +30,12 @@ public partial class MainWindow
         // assistance invitation grants desktop access alone.
         public bool AllowsSound => !ViewOnly && (!Quick || PasswordAccess);
         public Guid Instance { get; } = instance;
-        public DesktopCipher Cipher { get; } = assistCipher ?? new(instance, id, viewer);
+        public IpChannel? Ip { get; init; }
+        public DesktopLan.Route Selected => Ip?.Selected ?? Lan!.Selected;
+        public long LastUse = Environment.TickCount64;
+        private DesktopCipher? cipher = assistCipher;
+        public DesktopCipher Cipher => cipher ??= new(Instance, Id, Viewer);
+        public void CloseCipher() => cipher?.Dispose();
         public IDesktopSurface? Surface;
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
         public int? IdleMinutes;
@@ -92,7 +97,7 @@ public partial class MainWindow
     internal int PendingFrames => call?.Requested.Count ?? 0;
     internal Func<IDesktopSurface> CreateSurface { get; init; } = () => new WindowsSurface();
     internal Func<LanAddress[]> LocalNetworks { get; init; } = LanAddress.Local;
-    internal void DropLocalRoute() => call?.Lan?.Dispose();
+    internal void DropLocalRoute() { call?.Lan?.Dispose(); call?.Ip?.Dispose(); }
     internal event Action<DesktopWindow>? OpeningDesktop;
 
     private void ConfigureDesktop()
@@ -148,7 +153,7 @@ public partial class MainWindow
 
     private void HideIdle(object sender, RoutedEventArgs e) => IdleOptions.Visibility = Visibility.Collapsed;
 
-    private bool CanUseDesktop => call?.Quick == true ? CanAssist : !QuickMode && target != null && service.SupportsDesktop && synced &&
+    private bool CanUseDesktop => call?.Ip != null ? IpAuthorized(call) : call?.Quick == true ? CanAssist : !QuickMode && target != null && service.SupportsDesktop && synced &&
         directory != null && DevicesPage.Visibility == Visibility.Visible &&
         directory.Devices.Any(d => d.Id == directory.Current && d.DeviceControl);
 
@@ -172,15 +177,15 @@ public partial class MainWindow
         catch { EndDesktop(); Notice("無法開啟遠端桌面。", true); }
     }
 
-    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false, bool password = false)
+    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false, bool password = false, IpChannel? ip = null)
     {
-        var instance = assistCipher == null ? target!.Instance : AssistConnection.Protocol;
-        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password };
+        var instance = ip != null ? Guid.Empty : assistCipher == null ? target!.Instance : AssistConnection.Protocol;
+        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password, Ip = ip };
         RefreshRecent();
         if (!viewer)
         {
             // Snapshot the saved policy. Never allow a remote change to extend this call.
-            if (!current.Quick) ShowIdleSetting();
+            if (!current.Quick && ip == null) ShowIdleSetting();
             current.Surface = CreateSurface();
             if (!current.Surface.Available) throw new InvalidOperationException();
         }
@@ -221,9 +226,12 @@ public partial class MainWindow
                     current.Idle.Playback(now);
                 if (current.Idle.Report(now) is int age)
                 {
-                    if (current.Quick) _ = SendAssist(new { type="activity", id=current.Id, ageMs=age });
+                    if (ip != null) current.LastUse = now - age;
+                    else if (current.Quick) _ = SendAssist(new { type="activity", id=current.Id, ageMs=age });
                     else _ = Signal("activity", current.Id, ageMs: age);
                 }
+                if (ip != null && now - current.LastUse >= current.IdleMinutes.Value * 60_000L)
+                    EndDesktop(message: "IP 直連已閒置逾時。");
             }
         };
         current.Timer.Start();
@@ -342,11 +350,19 @@ public partial class MainWindow
         if (pending is { IsCompleted: false })
             _ = pending.ContinueWith(_ => current.Codec.Dispose(), TaskScheduler.Default);
         else _ = Task.Run(current.Codec.Dispose);
-        current.Cipher.Dispose();
+        current.CloseCipher();
+        current.Ip?.Dispose();
         current.PendingRelay.Clear();
         current.Previous = null;
         current.Player?.Close();
         if (close) current.ViewerWindow?.Close();
+        if (current.Ip != null)
+        {
+            IpMessage(message ?? "IP 直連已結束。");
+            if (MenuOpen) RefreshFeatures();
+            RefreshAssist();
+            return;
+        }
         if (current.Quick)
         {
             if (notify) _ = SendAssist(new {type="end",id=current.Id});
@@ -367,12 +383,13 @@ public partial class MainWindow
             var signal = JsonSerializer.Serialize(new { type, id, peer, key, idleMinutes, ageMs });
             await service.DesktopSend(target, Encoding.UTF8.GetBytes("desk:" + signal), false);
         }
-        catch { if (call is {Quick:false} && call.Id == id) EndDesktop(false, message: "連線已中斷。"); }
+        catch { if (call is {Quick:false, Ip:null} && call.Id == id) EndDesktop(false, message: "連線已中斷。"); }
     }
 
     private async Task SendPacket(Call current, byte[] payload)
     {
         if (call != current || !current.Ready || !CanUseDesktop) return;
+        if (current.Ip != null) { await SendLocal(current, payload, true); return; }
         if (++current.Writes > 32) { EndDesktop(message: "網路過慢，已停止遠端控制。"); return; }
         try
         {
@@ -388,7 +405,7 @@ public partial class MainWindow
     {
         // A Personal packet (even an offer with the same ID) must never
         // enter the independently authorized quick-assistance session.
-        if (QuickMode)
+        if (QuickMode || call?.Ip != null || ipDial != null)
         {
             if (!binary)
             {
@@ -414,7 +431,7 @@ public partial class MainWindow
             if (msg.Type == "offer")
             {
                 var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.DeviceControl && d.Online);
-                if (call != null || busy || configuringDisplay || !CanUseDesktop || !AcceptPersonalControl ||
+                if (call != null || busy || MenuOpen || configuringDisplay || !CanUseDesktop || !AcceptPersonalControl ||
                     peer == null || peer.Id == directory!.Current || msg.Key == null)
                 {
                     _ = Signal("end", msg.Id);
@@ -453,6 +470,14 @@ public partial class MainWindow
             current.Surface!.MonitorPlayback();
         current.Ready = true;
         if (!current.Viewer && CanShare(current)) display?.Renew();
+        if (current.Ip != null)
+        {
+            current.Modern = true;
+            current.ViewerWindow?.EnableText();
+            ActivateLan(current);
+            if (call == current && current.Viewer) StartViewerFrames(current);
+            return;
+        }
         if (current.Viewer)
         {
             current.Window.SetPath(false, checking: true);
@@ -546,6 +571,7 @@ public partial class MainWindow
                 return;
             }
         }
+        if (current.Ip != null) throw new InvalidDataException(); // IP sessions never negotiate a relay.
         if (current.Viewer && data is [DesktopLan.Hello] && !current.Modern && !current.Window.HasFrame)
         {
             current.Modern = true;
@@ -721,19 +747,21 @@ public partial class MainWindow
         current.LastCapture = 0;
         current.LastChange = Environment.TickCount64;
         current.Previous = null;
-        if (current.Viewer) current.Window.SetPath(true, current.Lan!.Selected);
-        _ = ReadLocal(current, current.Lan!);
+        if (current.Viewer) current.Window.SetPath(true, current.Selected, ip: current.Ip != null);
+        _ = ReadLocal(current, current.Lan);
     }
 
-    private async Task ReadLocal(Call current, DesktopLan route)
+    private async Task ReadLocal(Call current, DesktopLan? route)
     {
         try
         {
             while (call == current && current.Direct)
             {
-                var packet = await route.Read(current.Viewer ? DesktopVideo.Limit : current.PasteReady ? PasteWire.Direct : 1025);
+                int limit = current.Viewer ? DesktopVideo.Limit : current.PasteReady ? PasteWire.Direct : 1025;
+                var (packet, control) = current.Ip is { } ip ? await ip.Read(limit) : (await route!.Read(limit), false);
                 if (call != current || route != current.Lan || !current.Direct) return;
                 if (!CanUseDesktop) { EndDesktop(); return; }
+                if (control) { ReceiveRelay(current, packet); continue; }
                 if (ReceivePaste(current, packet, true)) continue;
                 if (current.Viewer && packet[0] == SoundData) { ReceiveSoundData(current, packet); continue; }
                 if (current.Viewer) await DisplayFrame(current, packet, true);
@@ -746,6 +774,11 @@ public partial class MainWindow
     private void ReturnToRelay(Call current, bool peerRequested = false)
     {
         if (call != current || !(current.Direct || current.SwitchRequested)) return;
+        if (current.Ip != null)
+        {
+            EndDesktop(message: "IP 直連已中斷。請確認對方仍在接收，並檢查網路後重新連線。");
+            return;
+        }
         AbortPaste(current);
         current.Direct = current.SwitchRequested = current.Connected = false;
         current.RouteEpoch++;
@@ -772,17 +805,18 @@ public partial class MainWindow
         }
     }
 
-    private async Task SendLocal(Call current, byte[] payload)
+    private async Task SendLocal(Call current, byte[] payload, bool control = false)
     {
         if (++current.Writes > 32) { EndDesktop(message: "網路過慢，已停止遠端控制。"); return; }
-        var route = current.Lan!;
+        var route = current.Lan;
         try
         {
             long start = Stopwatch.GetTimestamp();
-            await route.Write(payload);
+            if (current.Ip != null) await current.Ip.Write(payload, control);
+            else await route!.Write(payload);
             // Drop the extra JPEG quality if transmission stalls. Keep the
             // request window bounded to avoid queuing old pixels behind TCP.
-            if (route == current.Lan && !current.Viewer && payload.Length > 1 &&
+            if (!control && route == current.Lan && !current.Viewer && payload.Length > 1 &&
                 payload[0] is not (SoundData or PasteWire.Marker))
             {
                 current.WriteMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -972,8 +1006,8 @@ public partial class MainWindow
         enabled && elapsed is >= 85 and <= 240 && size is > 1 and <= 180 * 1024 ? 2 : 1;
 
     private bool CanShare(Call current) =>
-        call == current && !current.Viewer && CanUseDesktop && (current.Quick || AcceptPersonalControl) &&
-        (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused)) &&
+        call == current && !current.Viewer && CanUseDesktop && (current.Ip != null || (current.Quick || AcceptPersonalControl) &&
+        (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused))) &&
         HostControlsAvailable && current.Surface is { Available: true };
 
     private void ProcessControl(Call current, byte[] data, int copyId = 0)
@@ -1185,7 +1219,7 @@ public partial class MainWindow
                     // Restart with a keyframe on the new route.
                     codec.Dispose();
                     current.EncoderEpoch = epoch;
-                    if (direct) codec.Rate.Start(current.Lan!.Selected.Mbps, current.Lan.Selected.Routed);
+                    if (direct) codec.Rate.Start(current.Selected.Mbps, current.Selected.Routed);
                 }
                 codec.Configure(current.Settings);
                 if (!direct) codec.Rate.Relay(current.RelayProfile);
@@ -1231,7 +1265,7 @@ public partial class MainWindow
                 // Cover standby and hot-plug too: the helper flag can lag
                 // the actual output switch. Never consult the viewer's setting.
                 bool virtualDisplay = display != null;
-                bool highBandwidth = direct && current.Lan!.Selected.Mbps >= 1000 &&
+                bool highBandwidth = direct && current.Selected.Mbps >= 1000 &&
                     current.LastCapture >= current.CongestedUntil;
                 codec.Enabled = (direct || current.RelayReady) && current.VideoRequested && mode == CaptureMode.WGC;
                 codec.WriteMs = current.WriteMs;

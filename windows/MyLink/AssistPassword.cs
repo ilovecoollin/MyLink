@@ -31,13 +31,15 @@ internal static class AssistPassword
         return length >= 8 && upper && symbol;
     }
 
-    private static byte[] Identity(string host) => Encoding.ASCII.GetBytes("MyLink Quick Access v1/" + host);
+    private static byte[] Identity(string host) => Encoding.ASCII.GetBytes(
+        AssistIdentity.Valid(host) ? "MyLink Quick Access v1/" + host :
+        IpChannel.ValidPin(host) ? "MyLink IP Access v1/" + host : throw new ArgumentException());
     private static byte[] Stretch(ReadOnlySpan<char> password, byte[] salt) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, 600_000, HashAlgorithmName.SHA256, 32);
 
     internal static AccessVerifier Create(string host, string password)
     {
-        if (!Valid(password) || !AssistIdentity.Valid(host)) throw new ArgumentException();
+        if (!Valid(password)) throw new ArgumentException();
         var generator = new Srp6VerifierGenerator();
         generator.Init(Group, new Sha256Digest());
         var salt = RandomNumberGenerator.GetBytes(32);

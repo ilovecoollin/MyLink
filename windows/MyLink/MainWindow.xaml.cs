@@ -48,6 +48,8 @@ public partial class MainWindow : Window
         this.wizard = wizard ?? new DeploymentWizard(Path.Combine(AppContext.BaseDirectory, "Deploy"));
         this.launch = launch ?? (uri => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose());
         InitializeComponent();
+        Dashboard.SizeChanged += (_, e) =>
+            BrandSuffix.Visibility = VisibleIf(e.NewSize.Width >= 890 || AccountBanner.Visibility != Visibility.Visible);
         // Use a software-backed surface for this small dashboard. A tooltip is a
         // separate HWND and can otherwise show fresh text over a stale GPU frame.
         SourceInitialized += (_, _) =>
@@ -68,15 +70,16 @@ public partial class MainWindow : Window
         Closing += (_, e) =>
         {
             if (emailPending != null) emailPending.Cancel();
-            if (busy || (KeyPage.Visibility == Visibility.Visible &&
+            if (busy || savingIp || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => { updateTimer.Stop(); this.wizard.Dispose(); Stop(); DisposeTray(); };
+        Closed += (_, _) => { updateTimer.Stop(); CloseIp(); this.wizard.Dispose(); Stop(); DisposeTray(); };
     }
 
     private async void FirstLoad(object sender, RoutedEventArgs e)
     {
         Loaded -= FirstLoad;
+        InitializeFeatures();
         BeginUpdates();
         await Start(App.OpenSetup, quickStart: true);
     }
@@ -153,6 +156,7 @@ public partial class MainWindow : Window
         AccountActions.Visibility = VisibleIf(devices);
         Section.Visibility = SideTitle.Visibility = VisibleIf(!QuickMode && !showAccount);
         AccountBanner.Visibility = VisibleIf(showAccount);
+        BrandSuffix.Visibility = VisibleIf(!showAccount || Dashboard.ActualWidth >= 890);
         AccountRole.Text = showAccount ? (directory!.Owner ? "管理者" : "已配對裝置") : "";
         AccountName.Text = showAccount ? directory!.Workspace : "";
     }
@@ -161,11 +165,11 @@ public partial class MainWindow : Window
     {
         CloseAlias();
         if (QuickMode) LeaveAssist();
-        AssistSwitch.Visibility = VisibleIf(panel == DevicesPage || panel == WelcomePage || panel == AddressPage);
         if (panel != DevicesPage) EndDesktop();
         foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
         RefreshAccountHeader();
+        RefreshButtons();
         RefreshRecent();
         Scroll.ScrollToTop();
         Notice();
@@ -176,7 +180,7 @@ public partial class MainWindow : Window
         Status.Text = text;
         Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
         synced = connected;
-        if (!connected && !QuickMode) EndDesktop(false);
+        if (!connected && !QuickMode && call?.Ip == null) EndDesktop(false);
     }
 
     private void Stop()
@@ -203,6 +207,7 @@ public partial class MainWindow : Window
 
     internal async Task Start(bool openSetup = false, bool quickStart = false)
     {
+        InitializeFeatures();
         Profile? profile;
         try { profile = store.Read(); }
         catch
@@ -214,7 +219,7 @@ public partial class MainWindow : Window
         }
         // Only resume password access when it was explicitly enabled in
         // Quick Assist. A deliberate switch to Personal must survive restart.
-        if (quickStart && !openSetup && QuickIdentity.ResumeAccess())
+        if (quickStart && !openSetup && ((!idEnabled && ipEnabled) || (idEnabled && QuickIdentity.ResumeAccess())))
         {
             if (profile == null) Welcome();
             else { saved = profile; Settings(); resumePersonal = true; }
@@ -224,7 +229,7 @@ public partial class MainWindow : Window
         if (profile == null && !openSetup)
         {
             Welcome();
-            if (quickStart && (QuickIdentity.Credential == null || QuickIdentity.PreferQuick)) EnterAssist();
+            if (quickStart && (ipEnabled || idEnabled) && (QuickIdentity.Credential == null || QuickIdentity.PreferQuick)) EnterAssist();
             return;
         }
         await ResumeProfile(profile);
@@ -427,6 +432,15 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
+            // A failed personal service must not tear down an independent IP
+            // session. Disable directory operations until that session ends.
+            if (call?.Ip != null || ipDial != null)
+            {
+                Connection("同步中斷");
+                while (!ct.IsCancellationRequested && (call?.Ip != null || ipDial != null))
+                    await Task.Delay(500);
+                if (ct.IsCancellationRequested) return;
+            }
             if (ex is ClientError { Status: 401 }) Expired(ex.Message);
             else { Settings(); Notice(Explain(ex), true); }
         }

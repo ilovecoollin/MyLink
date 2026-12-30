@@ -594,13 +594,13 @@ internal sealed partial class DesktopWindow : Window
     internal void NotifyVideo(byte[] packet, DesktopVideo decoder) => VideoPresented?.Invoke(packet, decoder, lastDecode, lastCopy);
 
     private string path = "";
-    internal void SetPath(bool direct, DesktopLan.Route route = default, bool checking = false)
+    internal void SetPath(bool direct, DesktopLan.Route route = default, bool checking = false, bool ip = false)
     {
         Direct = direct;
         ClearTimings();
         timings.Text = "";
         hardware = false;
-        path = !direct ? "雲端中繼" : route.Routed ? "跨子網直連" : "區網直連";
+        path = ip ? (route.Routed ? "跨子網 IP 直連" : "IP 直連") : !direct ? "雲端中繼" : route.Routed ? "跨子網直連" : "區網直連";
         summary.Text = checking ? "連線中" : path;
         ReportRoute(direct ? RouteStatus.Connected : RouteStatus.Checking);
         receivedBytes = lastMove = 0;

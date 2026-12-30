@@ -126,7 +126,7 @@ internal sealed partial class DesktopWindow
         box.VerticalContentAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(box, title);
         box.ItemsSource = items;
-        box.SelectedIndex = 0;
+        box.SelectedIndex = box == ScalePicker ? (int)viewport.Scale : 0;
         if (box != ScalePicker) box.SelectionChanged += (_, _) => UpdateHelp();
         box.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
         row.Children.Add(box);

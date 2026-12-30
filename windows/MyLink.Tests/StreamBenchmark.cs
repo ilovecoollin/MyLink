@@ -210,7 +210,7 @@ internal static partial class Program
                 var viewport = (DesktopViewport)screen.Parent;
                 var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(screen);
                 int width = uhd ? 3840 : 1920;
-                var displayRect = DesktopViewport.Bounds(width, width * 9 / 16, viewport.RenderSize, dpi, DesktopScale.Automatic);
+                var displayRect = DesktopViewport.Bounds(width, width * 9 / 16, viewport.RenderSize, dpi, viewport.Scale);
                 Expect(displayRect.Width > 0 && Math.Round(screen.ActualWidth * dpi.DpiScaleX) == displayRect.Width &&
                     Math.Round(screen.ActualHeight * dpi.DpiScaleY) == displayRect.Height, "Live video size mismatch");
                 var audio = MeasureSound(host.Audio!, local.Audio!.Sink!, watch, end, viewer.ActualCodec);

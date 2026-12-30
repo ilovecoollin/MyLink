@@ -34,6 +34,11 @@ public partial class MainWindow
             _ = SendPacket(current, [SoundRequest, 0]);
             return;
         }
+        StartSound(current);
+    }
+
+    private void StartSound(Call current)
+    {
         try
         {
             current.SoundId = (byte)(current.SoundId % 255 + 1);
@@ -136,10 +141,14 @@ public partial class MainWindow
         if (!current.Viewer) return false;
         if (data is [SoundAvailable])
         {
+            // SoundOptions is sent only after a frame has been presented.
+            // Keep this decision on the call, not the route: a delayed or
+            // repeated capability reply can never undo a mute or host stop.
             if (!current.SoundReady)
             {
                 current.SoundReady = true;
-                current.Window.ShowSound(true, false, Off);
+                if (call == current && current.Ready && !current.SoundBlocked && CanUseDesktop && current.Window.HasFrame)
+                    StartSound(current);
             }
             return true;
         }

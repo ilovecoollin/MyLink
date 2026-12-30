@@ -15,6 +15,8 @@ internal static partial class Program
             DesktopViewport.Bounds(w, w * 9 / 16, size, dpi, mode);
         Expect(Place(1920, window) == new Int32Rect(959, 459, 1920, 1080), "Fractional desktop enlargement");
         Expect(Place(1920, window, DesktopScale.Fit) == new Int32Rect(143, 0, 3552, 1998), "Fit aspect");
+        var example = new Size(3611 / 2.25, 2001 / 2.25);
+        Expect(Place(2560, example, DesktopScale.Fit) == new Int32Rect(27, 0, 3557, 2001), "1440p fit");
         Expect(Place(1920, full, DesktopScale.Native) == new Int32Rect(960, 540, 1920, 1080), "Native enlarged");
         foreach (int w in new[] { 1280, 1920, 3840 })
             Expect(Place(w, full) == new Int32Rect(0, 0, 3840, 2160), "Full-screen integer scaling");
@@ -61,6 +63,12 @@ internal static partial class Program
         string info = "";
         view.ScaleChanged += s => info = s;
         view.Display(source);
+        var initial = new Size(383 / scale, 199 / scale);
+        view.Measure(initial);
+        view.Arrange(new Rect(initial));
+        view.UpdateLayout();
+        Expect(view.Scale == DesktopScale.Fit && info.Contains("354 × 199"), "First frame not fitted");
+        view.SelectScale(DesktopScale.Automatic);
         foreach (var (width, height, zoom) in new[] { (385, 217, 2), (383, 199, 1) })
         {
             var size = new Size(width / scale, height / scale);
@@ -104,6 +112,7 @@ internal static partial class Program
         old.Children.Add(new Image { Source = source, Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         var current = new DesktopViewport();
+        current.SelectScale(DesktopScale.Automatic);
         current.Display(source);
         foreach (var element in new FrameworkElement[] { old, current })
             VisualTreeHelper.SetRootDpi(element, new DpiScale(dpi, dpi));

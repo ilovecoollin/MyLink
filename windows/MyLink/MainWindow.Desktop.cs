@@ -817,7 +817,7 @@ public partial class MainWindow
             current.KeyboardOptions = true;
             _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
         }
-        else if (current.AllowsSound && current.Modern && !current.SoundOffered)
+        else if (current.AllowsSound && current.Modern && !current.SoundOffered && current.Window.HasFrame)
         {
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());

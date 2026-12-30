@@ -15,7 +15,7 @@ internal sealed class DesktopViewport : Canvas
     internal Image Screen { get; } = new() { Stretch = Stretch.Fill, Focusable = true,
         SnapsToDevicePixels = true, ClipToBounds = true };
     internal event Action<string>? ScaleChanged;
-    private DesktopScale mode;
+    internal DesktopScale Scale { get; private set; } = DesktopScale.Fit;
     private int width, height;
 
     internal DesktopViewport()
@@ -27,7 +27,7 @@ internal sealed class DesktopViewport : Canvas
 
     internal void SelectScale(DesktopScale value)
     {
-        mode = value;
+        Scale = value;
         ResizeImage(VisualTreeHelper.GetDpi(this));
     }
 
@@ -73,7 +73,7 @@ internal sealed class DesktopViewport : Canvas
 
     private void ResizeImage(DpiScale dpi)
     {
-        var rect = Bounds(width, height, RenderSize, dpi, mode);
+        var rect = Bounds(width, height, RenderSize, dpi, Scale);
         if (rect.IsEmpty) return;
         SetLeft(Screen, rect.X / dpi.DpiScaleX);
         SetTop(Screen, rect.Y / dpi.DpiScaleY);

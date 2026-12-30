@@ -61,6 +61,7 @@ internal static partial class Program
             Expect(b.HostControlsAvailable && b.SharingLabel.Text.Contains(control?"控制":"觀看") &&
                 a.RemoteWindow!.ViewOnly!=control,"Missing sharing or permission state");
             await Until(()=>a.RemoteWindow!.ResolutionPicker.IsEnabled,"Negotiation did not finish");
+            Expect(a.RemoteWindow!.ScalePicker.SelectedIndex==(int)DesktopScale.Fit,"Assistance did not start fitted");
             Expect(!a.RemoteWindow!.Speaker.IsEnabled && !a.RemoteWindow.Listening,"Unexpected attended audio");
         }
         static void Wheel(MainWindow a)
@@ -209,6 +210,7 @@ internal static partial class Program
             if (uri.IsLoopback) Preview(host,"access-enabled");
             await Dial(updated,false);
             Expect(hostSurface.CloudFrames+hostSurface.DirectFrames==0 && hostSurface.Inputs.Count==0 &&
+                hostSurface.Audio==null && viewerSurface.Audio==null &&
                 host.AssistInfo.Text.Contains("失敗"),"Wrong password reached desktop or no authentication attempt");
             Console.WriteLine("PASS opt-in, rules, confirmation, restart and wrong password without any frames");
             await Task.Delay(3700);
@@ -216,6 +218,9 @@ internal static partial class Program
             host.WindowState=WindowState.Minimized;
             await Dial(password,true);
             await Until(()=>viewer.RemoteWindow?.Direct==true && viewer.RemoteWindow.ShortcutsReady,"Password LAN unavailable");
+            await VerifyDefaultSound(viewer,host,hostSurface,mute:false);
+            Expect(host.InTray && !host.IsVisible,"Automatic audio restored the host window");
+            await CheckAudioRoute(viewer,viewerSurface,hostSurface,true);
             Wheel(viewer);
             await Until(()=>hostSurface.Inputs.Any(i=>i.Action==DesktopAction.Wheel) &&
                 hostSurface.Inputs.Any(i=>i.Action==DesktopAction.KeyDown),"No unattended LAN input");
@@ -224,14 +229,17 @@ internal static partial class Program
             var remote=viewer.RemoteWindow!;
             await ClickHostMinimize(host,remote,hostSurface,ambiguousRelease:true);
             Expect(host.HostControlsAvailable && !host.IsVisible && hostSurface.VirtualDisplay, "Lost virtual host in tray");
-            await Until(()=>remote.Speaker.IsEnabled,"Unattended speaker not offered");
-            Expect(!remote.Listening && viewerSurface.Audio==null && hostSurface.Audio==null,"Audio auto-started");
-            await Click(viewer,remote.Speaker);
-            await Until(()=>remote.SoundStatus.Contains("測試喇叭") && host.TrayStopSound!.Available,
-                "Could not start audio with minimized host");
-            Expect(host.InTray && !host.IsVisible,"Starting sound restored the host window");
+            Expect(remote.ScalePicker.SelectedIndex==(int)DesktopScale.Fit && remote.Listening, "Missing initial defaults");
+            remote.ScalePicker.SelectedIndex=(int)DesktopScale.Native;
             await Click(viewer,remote.Speaker);
             await Until(()=>hostSurface.Audio!.Closed && !host.TrayStopSound!.Available,"Tray mute failed");
+            viewer.DropLocalRoute();
+            await Until(()=>!remote.Direct && hostSurface.CloudFrames>2,"No muted relay");
+            Expect(!remote.Listening && hostSurface.Audio!.Closed,"Relay unmuted sound");
+            await Until(()=>remote.Direct,"No muted LAN recovery",260);
+            Expect(!remote.Listening && hostSurface.Audio!.Closed && remote.ScalePicker.SelectedIndex==(int)DesktopScale.Native,
+                "LAN recovery reset mute or scale");
+            Console.WriteLine("PASS fit and automatic audio from tray, manual mute and zoom preserved across relay and LAN");
             host.RestoreWindow();
             await VerifySound(viewer,host,viewerSurface,hostSurface);
             if (uri.IsLoopback) Preview(host,"access-sharing");
@@ -260,6 +268,8 @@ internal static partial class Program
             direct=false;
             await Dial(updated,true);
             Expect(viewer.RemoteWindow is {Direct:false},"Relay unavailable");
+            Expect(viewer.RemoteWindow!.ScalePicker.SelectedIndex==(int)DesktopScale.Fit,"New call retained prior zoom");
+            await VerifyDefaultSound(viewer,host,hostSurface,mute:true);
             await VerifySound(viewer,host,viewerSurface,hostSurface);
             await ClickHostMinimize(host,viewer.RemoteWindow!,hostSurface);
             Expect(host.HostControlsAvailable && host.InTray,"Relay minimize interrupted sharing");

@@ -645,6 +645,8 @@ internal static partial class Program
             Expect(viewer?.HasFrame == true && to.RemoteWindow == null && to.HostControlsAvailable,
                 "No viewer or sharing controls: " + from.Message.Text + " / " + to.Message.Text);
             var screen = FindVisual<Image>(viewer!, i => i.Source != null)!;
+            Expect(viewer!.ScalePicker.SelectedIndex == (int)DesktopScale.Fit &&
+                ((DesktopViewport)screen.Parent).Scale == DesktopScale.Fit, "Viewer did not start fitted");
             Expect(viewer!.Modern && screen.Source.Width > 0 && screen.Source.Width <= 1920, "Bad display");
             if (direct)
                 await Until(() => viewer.Direct && screen.Source is System.Windows.Media.Imaging.BitmapSource { PixelWidth: 1920 }, "No authenticated direct desktop");
@@ -770,10 +772,11 @@ internal static partial class Program
             viewer.UpdateLayout();
             var original = viewer.Selection;
             Expect(viewer.ScalePicker.IsVisible && viewer.ScalePicker.Items.Count == 3, "Scale selector missing");
-            viewer.ScalePicker.SelectedIndex = (int)DesktopScale.Fit;
-            viewer.UpdateLayout();
-            Expect(viewer.Selection == original, "Local zoom changed the stream settings");
             viewer.ScalePicker.SelectedIndex = (int)DesktopScale.Automatic;
+            viewer.UpdateLayout();
+            Expect(viewer.Selection == original && ((DesktopViewport)screen.Parent).Scale == DesktopScale.Automatic,
+                "Local zoom did not switch independently of stream settings");
+            viewer.ScalePicker.SelectedIndex = (int)DesktopScale.Fit;
             viewer.UpdateLayout();
             Expect(viewer.CodecPicker.IsVisible && viewer.CodecPicker.Items.Count == 4 &&
                 viewer.QualityPicker.IsVisible && viewer.QualityPicker.Items.Count is 3 or 4 &&
@@ -904,6 +907,7 @@ internal static partial class Program
             b.DisplayReady(displayB, true);
             Expect(a.Status.Text == "即時同步" && b.Status.Text == "即時同步", "Display preference interrupted presence");
             await Connect(a, b, "測試電腦 B", right, true);
+            await VerifyDefaultSound(a, b, right, mute:true);
             Expect(!b.IdleOptions.IsEnabled && right.MonitorEnabled, "Missing host idle negotiation or unlocked settings");
             Expect(right.CloudFrames == 0 && right.HighBandwidth, "Direct startup leaked frames to the relay or missed fast link");
             Console.WriteLine("PASS first frame direct, zero relayed images and gigabit quality");
@@ -1047,10 +1051,7 @@ internal static partial class Program
             Expect(displayA.Active && left.VirtualDisplay && !displayB.Active, "Reversed virtual display roles");
             Console.WriteLine("PASS immediate two-way desktop after enabling virtual display on both live profiles");
             Expect(await http.GetFromJsonAsync<string>("fixture") == "", "Connection sent a redundant login message");
-            await Until(() => b.RemoteWindow?.Speaker.IsEnabled != false, "Missing audio on reverse call");
-            Expect(b.RemoteWindow != null, $"Reverse connection dropped: {a.Message.Text} / {b.Message.Text}");
-            await Click(b, b.RemoteWindow!.Speaker);
-            await Until(() => b.RemoteWindow?.SoundStatus.Contains("測試喇叭") == true, "Cannot start sound on reverse call");
+            await VerifyDefaultSound(b, a, left, mute:false);
             left.Available = false;
             await Until(() => !a.HostControlsAvailable && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
@@ -1072,6 +1073,7 @@ internal static partial class Program
             await Until(() => b.Rows.Items.Cast<MainWindow.DeviceCard>().Count(r => r.Device.DeviceControl) == 3,
                 "Missing third verified device");
             await Connect(c, b, "測試電腦 B", right);
+            await VerifyDefaultSound(c, b, right, mute:true);
             var relayedWindow = c.RemoteWindow!;
             int beforeSwap = right.CloudFrames, beforeRelease = right.Releases;
             right.SwapDuringCapture = true;

@@ -77,12 +77,24 @@ internal static partial class Program
         Expect(good >= 20 && failed == 0, "Could not verify the tone from the default output");
     }
 
+    private static async Task VerifyDefaultSound(MainWindow viewer, MainWindow host, FakeSurface peer, bool mute)
+    {
+        var window = viewer.RemoteWindow!;
+        await Until(() => window.SoundStatus.Contains("測試喇叭") && host.TrayStopSound!.Available,
+            "Remote audio did not start automatically");
+        Expect(window.HasFrame && window.Listening && window.Speaker.IsEnabled && peer.Audio is {Closed:false} &&
+            host.SharingLabel.Text.Contains("聲音"), "Missing default audio or sharing indicator");
+        if (!mute) return;
+        await Click(viewer, window.Speaker);
+        await Until(() => !window.Listening && peer.Audio!.Closed && !host.TrayStopSound!.Available, "Mute failed");
+    }
+
     private static async Task VerifySound(MainWindow viewer, MainWindow host, FakeSurface local, FakeSurface peer)
     {
         var window = viewer.RemoteWindow!;
         await Until(() => window.Speaker.IsEnabled, "Missing sound support");
         Expect(!window.Listening && host.StopSound.Visibility != Visibility.Visible &&
-            local.Audio is not { Closed: false } && peer.Audio is not { Closed: false }, "Sound started without a click");
+            local.Audio is not { Closed: false } && peer.Audio is not { Closed: false }, "Mute did not persist");
 
         peer.NoOutput = true;
         await Click(viewer, window.Speaker);

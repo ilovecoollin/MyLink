@@ -8,15 +8,21 @@ using System.Text.RegularExpressions;
 namespace MyLink;
 
 // This child is owned by the window. Its URL is never written to settings or a log.
-internal sealed class DeploymentWizard(string directory) : IDisposable
+internal sealed class DeploymentWizard(string directory, string? backupRoot = null) : IDisposable
 {
     private Process? child;
     private Uri? local;
     private string Runtime => Path.Combine(directory, "node.exe");
     private string Bundle => directory + ".zip";
     private string Checksum => directory + ".sha256";
+    // Keep in sync with KeepWizard in installer/MyLink.nsi. An interrupted
+    // extraction can leave the launcher in place without the actual UI.
     private static bool Ready(string path) => File.Exists(Path.Combine(path, "node.exe")) &&
-        File.Exists(Path.Combine(path, "setup", "installed.mjs"));
+        File.Exists(Path.Combine(path, "setup", "installed.mjs")) &&
+        File.Exists(Path.Combine(path, "setup", "service.mjs")) &&
+        File.Exists(Path.Combine(path, "setup", "cloudflare.mjs")) &&
+        File.Exists(Path.Combine(path, ".wrangler", "setup-ui", "index.html")) &&
+        File.Exists(Path.Combine(path, ".wrangler", "personal-app", "index.html"));
     public bool Installed => Ready(directory);
     public bool Available => Installed || (File.Exists(Bundle) && File.Exists(Checksum));
     public event Action<string>? Verified;
@@ -39,12 +45,11 @@ internal sealed class DeploymentWizard(string directory) : IDisposable
                 input.Position = 0;
                 ZipFile.ExtractToDirectory(input, staging);
             }
-            if (!Ready(staging) || !File.Exists(Path.Combine(staging, ".wrangler", "setup-ui", "index.html")))
-                throw new InvalidDataException();
-            // Publish a complete first install in one rename. Only the explicit
-            // administrative refresh may replace files in an existing wizard.
-            if (refresh && Directory.Exists(directory))
+            if (!Ready(staging)) throw new InvalidDataException();
+            if (Installed)
             {
+                // A second caller may have completed the install during extraction.
+                if (!refresh) return;
                 foreach (var file in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
                 {
                     string to = Path.Combine(directory, Path.GetRelativePath(staging, file));
@@ -52,9 +57,13 @@ internal sealed class DeploymentWizard(string directory) : IDisposable
                     File.Move(file, to, true);
                 }
             }
-            else Directory.Move(staging, directory);
+            else Publish(staging);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (InvalidDataException)
+        {
+            throw new ClientError("部署精靈壓縮包損毀或不完整。請重新下載並執行完整安裝檔。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new ClientError("無法準備部署精靈。請確認磁碟空間與寫入權限，或重新執行完整安裝檔。");
         }
@@ -63,6 +72,33 @@ internal sealed class DeploymentWizard(string directory) : IDisposable
             try { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private void Publish(string staging)
+    {
+        if (!Directory.Exists(directory))
+        {
+            Directory.Move(staging, directory);
+            return;
+        }
+
+        // Older uninstallers can leave hashed assets in Deploy. Keep them and
+        // any unrelated files out of the new runtime and the installation
+        // directory, which must be empty after uninstall for a clean reinstall.
+        var backups = backupRoot ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyLink", "WizardBackups");
+        Directory.CreateDirectory(backups);
+        string previous = Path.Combine(backups, "Deploy-" + Guid.NewGuid().ToString("N"));
+        Directory.Move(directory, previous);
+        try { Directory.Move(staging, directory); }
+        catch
+        {
+            if (!Directory.Exists(directory)) Directory.Move(previous, directory);
+            throw;
+        }
+        // Only an empty leftover directory can be removed.
+        try { Directory.Delete(previous); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     public async Task<Uri> Start()

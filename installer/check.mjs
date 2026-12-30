@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -163,6 +164,51 @@ for (const [previous, sha256, legacy, hasWizard] of [
   for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
   assert.ok(!existsSync(folder), "Previous wizard assets not uninstalled")
   console.log("PASS v%s upgrade, wizard launch and uninstall", previous)
+}
+// v0.2.24 could not rename a verified staging directory over a leftover
+// Deploy/.wrangler tree. Exercise both a legacy upgrade and an incomplete UI.
+const previousInstaller = resolve("artifacts", "MyLink-Setup-0.2.24-win-x64.exe")
+const backups = join(root, "MyLink", "WizardBackups")
+const leftovers = () => (existsSync(backups) ? readdirSync(backups) : [])
+for (const partial of [false, true]) {
+  const before = leftovers()
+  if (existsSync(previousInstaller)) {
+    assert.equal(digest(previousInstaller), "bc53174191704d52c60376699c59119c57a566fb8d3d9fe843b39dde3d3a39f6")
+    run(previousInstaller, ["/S", "/TEST"])
+  } else install()
+  const oldAsset = join(".wrangler", "personal-app", "assets", "index-OLD.js")
+  mkdirSync(dirname(join(deploy, oldAsset)), { recursive: true })
+  writeFileSync(join(deploy, oldAsset), "old application")
+  if (partial) {
+    // Launcher files alone must not cause the installer to skip the bundle.
+    mkdirSync(join(deploy, "setup"))
+    for (const file of ["node.exe", "setup/installed.mjs", "setup/service.mjs", "setup/cloudflare.mjs"])
+      writeFileSync(join(deploy, file), "incomplete")
+    rmSync(bundle)
+    rmSync(checksum)
+  }
+  run(installer, ["/TEST", "/UPDATE"])
+  assert.equal(digest(client), expected)
+  assert.equal(readFileSync(checksum, "utf8"), digest(bundle))
+  assert.deepEqual(leftovers(), before, "An update should not activate the wizard")
+  const hash = readFileSync(checksum)
+  writeFileSync(checksum, "0".repeat(64))
+  assert.throws(() => run(client, ["--prepare-wizard"]), (error) => error.status === 1)
+  assert.equal(readFileSync(join(deploy, oldAsset), "utf8"), "old application")
+  assert.deepEqual(leftovers(), before, "Failed validation must not move existing files")
+  writeFileSync(checksum, hash)
+  run(test, ["--installed", folder])
+  assert.ok(!existsSync(join(deploy, oldAsset)), "Old assets must not be included in new deployments")
+  const added = leftovers().filter((name) => !before.includes(name))
+  assert.equal(added.length, 1)
+  const saved = join(backups, added[0])
+  assert.equal(readFileSync(join(saved, oldAsset), "utf8"), "old application")
+  assert.equal(readFileSync(profile, "utf8"), "preserve")
+  await uninstall()
+  assert.equal(readFileSync(join(saved, oldAsset), "utf8"), "old application")
+  for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
+  assert.ok(!existsSync(folder), "Repair must allow a subsequent clean install")
+  console.log("PASS on-demand repair, preserved old files and profile, partial launcher=%s", partial)
 }
 install("/WITHWIZARD")
 assert.ok(existsSync(join(deploy, "node.exe")), "Missing wizard on explicit fresh install")

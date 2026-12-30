@@ -40,7 +40,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,23));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,24));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -78,7 +78,8 @@ internal static partial class Program
 
     private static async Task Installed(string folder)
     {
-        using var wizard = new DeploymentWizard(Path.Combine(folder, "Deploy"));
+        using var wizard = new DeploymentWizard(Path.Combine(folder, "Deploy"),
+            Path.Combine(Directory.GetParent(folder)!.FullName, "MyLink", "WizardBackups"));
         bool installed = wizard.Installed;
         Uri? opened = null;
         var store = new ProfileStore(Path.Combine(folder, "unused.dat"));

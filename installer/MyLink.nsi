@@ -208,8 +208,13 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "安裝資料夾已存在且無法辨識，請先檢查 $INSTDIR。" /SD IDOK
     Abort
   recognized:
+  ; Match DeploymentWizard.Ready so an incomplete setup still gets a repair bundle.
   ${If} ${FileExists} "$INSTDIR\Deploy\node.exe"
   ${AndIf} ${FileExists} "$INSTDIR\Deploy\setup\installed.mjs"
+  ${AndIf} ${FileExists} "$INSTDIR\Deploy\setup\service.mjs"
+  ${AndIf} ${FileExists} "$INSTDIR\Deploy\setup\cloudflare.mjs"
+  ${AndIf} ${FileExists} "$INSTDIR\Deploy\.wrangler\setup-ui\index.html"
+  ${AndIf} ${FileExists} "$INSTDIR\Deploy\.wrangler\personal-app\index.html"
     StrCpy $KeepWizard "1"
   ${EndIf}
   ${If} $AutoUpdate == "1"

@@ -3,17 +3,20 @@ import { readFile } from "node:fs/promises"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { makeCloud, planFor, root, SetupError, validateLabel } from "./cloudflare.mjs"
+import { authorize } from "./authorization.mjs"
 
 // Only the wizard process knows the confirmed deployment target. No CLI flags,
 // file paths, account tokens or API origins come from the browser.
-export function newSession(cloud) {
+export function newSession(cloud, loginTimeout = 120_000) {
   let accounts = [],
     account,
     domain,
     plan,
     status = "就緒",
     busy = false,
-    result
+    result,
+    login,
+    loginMessage
   const report = (message) => {
     status = message
   }
@@ -21,7 +24,9 @@ export function newSession(cloud) {
     accounts,
     account,
     domain,
-    busy,
+    busy: busy || !!login,
+    loginId: login?.id,
+    loginMessage,
     status,
     result,
     plan: plan && {
@@ -34,21 +39,41 @@ export function newSession(cloud) {
       subdomain: plan.subdomain,
     },
   })
+  function cancelLogin() {
+    login?.cancel()
+  }
   async function command(action, data = {}) {
     if (action === "state") return view()
-    if (busy) throw new SetupError("前一個操作還在執行中。")
+    if (action === "cancel-login") {
+      if (login && data.loginId === login.id) cancelLogin()
+      return view()
+    }
+    if (busy || login) throw new SetupError("前一個操作還在執行中。")
     if (result && action !== "verify") throw new SetupError("部署已送出，請先檢查服務。")
+    loginMessage = undefined
+    if (action === "login") {
+      account = domain = plan = undefined
+      accounts = []
+      report("請在 Cloudflare 網頁完成授權")
+      login = authorize(cloud, loginTimeout, (list, message) => {
+        login = undefined
+        accounts = list
+        loginMessage = message
+        report(message || "已讀取帳號")
+      })
+      return view()
+    }
     busy = true
     try {
       if (action === "dry") {
         report("正在本機檢查網站和 Worker 設定")
         await cloud.check(planFor("0".repeat(32), "mylink-personal", "demo", false))
         report("演練通過，未上傳任何內容")
-      } else if (action === "login" || action === "accounts") {
+      } else if (action === "accounts") {
         account = domain = plan = undefined
         accounts = []
-        report(action === "login" ? "請在 Cloudflare 網頁完成授權" : "正在確認 MyLink 專用登入")
-        accounts = await cloud[action]()
+        report("正在確認 MyLink 專用登入")
+        accounts = await cloud.accounts()
         report(accounts.length ? "已讀取帳號" : "請登入 Cloudflare")
       } else if (action === "select") {
         const selected = accounts.find((a) => a.id === data.account)
@@ -98,7 +123,7 @@ export function newSession(cloud) {
     }
     return view()
   }
-  return { command }
+  return { command, cancelLogin, canClose: () => !busy }
 }
 
 const contentTypes = {
@@ -107,12 +132,16 @@ const contentTypes = {
   css: "text/css; charset=utf-8",
   svg: "image/svg+xml",
 }
-export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000, onVerified } = {}) {
+export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000, loginTimeout, onVerified } = {}) {
   const key = randomBytes(32).toString("base64url")
-  const session = newSession(cloud)
+  const session = newSession(cloud, loginTimeout)
   let timer, host
+  let stopped = false
   const stop = () => {
+    if (stopped) return
+    stopped = true
     clearTimeout(timer)
+    session.cancelLogin()
     server.close()
     server.closeIdleConnections()
   }
@@ -160,10 +189,11 @@ export async function startSetup({ cloud = makeCloud(), timeout = 30 * 60_000, o
       const data = JSON.parse(body)
       if (!data || Array.isArray(data) || typeof data !== "object")
         return reply(400, { error: "資料格式有誤。" })
+      if (stopped) return reply(410, { error: "部署精靈已關閉。" })
       renew()
       const action = path.slice(7)
       if (action === "close") {
-        if ((await session.command("state")).busy) return reply(409, { error: "請等操作完成後再關閉。" })
+        if (!session.canClose()) return reply(409, { error: "請等操作完成後再關閉。" })
         reply(200, { closed: true })
         return stop()
       }

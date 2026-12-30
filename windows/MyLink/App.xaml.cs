@@ -13,7 +13,10 @@ internal static class Launcher
         if (args is ["--prepare-wizard"])
         {
             // Compatibility with /S /WITHWIZARD. No profile, browser or cloud access.
-            using var wizard = new DeploymentWizard(System.IO.Path.Combine(AppContext.BaseDirectory, "Deploy"));
+            // Match the installer's per-user data directory, including isolated /TEST runs.
+            var data = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            using var wizard = new DeploymentWizard(System.IO.Path.Combine(AppContext.BaseDirectory, "Deploy"),
+                string.IsNullOrEmpty(data) ? null : System.IO.Path.Combine(data, "MyLink", "WizardBackups"));
             try { wizard.Prepare(refresh: true); return 0; }
             catch (ClientError) { return 1; }
         }

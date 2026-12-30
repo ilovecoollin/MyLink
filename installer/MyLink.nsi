@@ -215,7 +215,13 @@ Function .onInit
   ${AndIf} ${FileExists} "$INSTDIR\Deploy\setup\cloudflare.mjs"
   ${AndIf} ${FileExists} "$INSTDIR\Deploy\.wrangler\setup-ui\index.html"
   ${AndIf} ${FileExists} "$INSTDIR\Deploy\.wrangler\personal-app\index.html"
-    StrCpy $KeepWizard "1"
+    ${If} ${FileExists} "$INSTDIR\Deploy\setup\authorization.mjs"
+      StrCpy $KeepWizard "1"
+    ${Else}
+      ; Upgrade installed wizards that cannot cancel login. The client saves
+      ; the old runtime outside the install tree before swapping in this one.
+      StrCpy $PrepareWizard "1"
+    ${EndIf}
   ${EndIf}
   ${If} $AutoUpdate == "1"
     SetSilent silent
@@ -226,6 +232,7 @@ Function .onInit
     ${GetOptions} $0 "/CLIENTONLY" $1
     ${IfNot} ${Errors}
       StrCpy $RemoveWizard "1"
+      StrCpy $PrepareWizard "0"
     ${Else}
       ClearErrors
       ${GetOptions} $0 "/WITHWIZARD" $1

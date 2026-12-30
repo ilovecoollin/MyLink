@@ -4,7 +4,7 @@
 
 ## 1. 啟動
 
-1. 在自己管理的電腦執行 `MyLink-Setup-0.2.25-win-x64.exe`，按「安裝」，完成後開啟 MyLink。
+1. 在自己管理的電腦執行 `MyLink-Setup-0.2.26-win-x64.exe`，按「安裝」，完成後開啟 MyLink。
 2. 在歡迎畫面按「尚未部署」。MyLink 會在本機解壓精靈並在預設瀏覽器開啟。日後可從個人網址頁的「開啟 Cloudflare 部署精靈」或裝置清單側欄的「Cloudflare 部署精靈」再次開啟。
 3. 保持 MyLink 開啟直到部署完成。精靈使用本機的臨時網址，請勿轉傳。安裝本身不會登入、部署或變更既有的 Cloudflare 專案。
 
@@ -15,6 +15,7 @@
 ## 2. 連結 Cloudflare
 
 1. 選「登入 Cloudflare」並在官方頁面授權。沒有帳號時先由本人[免費註冊](https://dash.cloudflare.com/sign-up)。精靈不會替你開帳號或選購服務。
+   若關閉授權分頁或中途返回，請按「取消登入」再重新登入，也可直接按右上角「關閉精靈」。等待超過 2 分鐘會自動停止。取消只會停止這次等待，既有登入會保留。
 2. 授權範圍包含查看使用者與帳號及管理 Workers 腳本。Wrangler 另使用離線授權維持登入。精靈使用獨立的 Wrangler 設定，Windows 位置在 `%LOCALAPPDATA%\MyLink\Personal`，不會沿用一般命令列的登入。下次可選「使用 MyLink 已儲存的登入」。
 3. 選擇帳號，按「讀取帳號子網域」。已建立的 workers.dev 子網域會沿用。若沒有，請填入想使用的新子網域，確認部署後才會向 Cloudflare 申請。這是帳號層級的設定，會影響同帳號之後建立的服務。
 4. 輸入 Worker 名稱，預設為 `mylink-personal`。精靈會顯示完整網址，如 `https://mylink-personal.teacher-example.workers.dev`。新建時遇到同名 Worker 會停止。原服務要升級請改用下方的更新流程。

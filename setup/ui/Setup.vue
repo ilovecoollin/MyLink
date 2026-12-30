@@ -43,34 +43,45 @@ const target = computed(
 const steps = ["登入帳號", "設定網址", "確認部署", "取得服務"]
 const failed = computed(() => data.value.result && !data.value.result.verified)
 const isReady = computed(() => data.value.result?.verified)
+const waitingLogin = computed(() => !!data.value.loginId && !["cancel-login", "close"].includes(pending.value))
+let operation = 0
 async function request(action, input = {}) {
   const response = await fetch("/setup/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-MyLink-Session": key || "" },
     body: JSON.stringify(input),
+    signal: ["login", "state", "cancel-login", "close"].includes(action) ? AbortSignal.timeout(8000) : undefined,
   })
   const body = await response.json()
   if (!response.ok) throw new Error(body.error)
   return body
 }
 async function act(action, input = {}) {
-  if (pending.value) return
+  if (pending.value && !(waitingLogin.value && ["cancel-login", "close"].includes(action))) return
+  const current = ++operation
   error.value = copied.value = ""
   pending.value = action
-  progress.value = "處理中…"
+  progress.value = action === "close" ? "正在關閉精靈…" : action === "cancel-login" ? "正在取消登入…" : "處理中…"
   if (action === "dry") dryDone.value = false
-  const poll = window.setInterval(async () => {
-    try {
-      const state = await request("state")
-      progress.value = state.status
-    } catch {}
-  }, 850)
+  let poll
+  if (!["login", "state", "cancel-login", "close"].includes(action)) {
+    poll = window.setInterval(async () => {
+      try {
+        const state = await request("state")
+        if (current === operation) progress.value = state.status
+      } catch {}
+    }, 850)
+  }
   try {
     let result = await request(action, input)
-    while (result.busy) {
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+    while (current === operation && result.busy) {
+      progress.value = result.status
+      if (result.loginId) data.value = result
+      await new Promise((resolve) => setTimeout(resolve, result.loginId ? 500 : 1000))
+      if (current !== operation) return
       result = await request("state")
     }
+    if (current !== operation) return
     if (result.closed) {
       sessionStorage.removeItem("setup")
       closed.value = true
@@ -86,14 +97,18 @@ async function act(action, input = {}) {
     if (action === "accounts" || action === "login" || action === "select") base.value = ""
     if (action === "prepare" || action === "upgrade") agreement.value = false
   } catch (e) {
+    if (current !== operation) return
     error.value =
-      e instanceof TypeError ? "無法連上本機精靈。請從 MyLink 重新開啟部署精靈，並保持程式開啟。" : e.message
+      e instanceof TypeError || e.name === "TimeoutError"
+        ? "無法連上本機精靈。請從 MyLink 重新開啟部署精靈，並保持程式開啟。"
+        : e.message
     try {
-      data.value = await request("state")
+      const state = await request("state")
+      if (current === operation) data.value = state
     } catch {}
   } finally {
     window.clearInterval(poll)
-    pending.value = ""
+    if (current === operation) pending.value = ""
   }
 }
 function changeAccount() {
@@ -117,7 +132,7 @@ onMounted(() => act("state"))
       <div class="brand">
         <img src="/mark.svg" alt="" width="38" height="38" />MyLink <span>Personal</span>
       </div>
-      <button v-if="!closed" class="quiet" :disabled="!!pending" @click="act('close')">
+      <button v-if="!closed" class="quiet" :disabled="!!pending && !waitingLogin" @click="act('close')">
         <Power />關閉精靈
       </button>
     </div>
@@ -165,7 +180,14 @@ onMounted(() => act("state"))
               </div>
             </div>
           </div>
-          <button class="primary" :disabled="!!pending" @click="act('login')">
+          <div v-if="waitingLogin" class="progress" role="status">
+            <LoaderCircle />
+            <span>請在 Cloudflare 網頁完成授權。若已離開登入頁，可取消登入後再試。等待上限為 2 分鐘。</span>
+          </div>
+          <button v-if="waitingLogin" class="secondary" @click="act('cancel-login', { loginId: data.loginId })">
+            取消登入
+          </button>
+          <button v-else class="primary" :disabled="!!pending" @click="act('login')">
             {{ editing ? "切換 Cloudflare 登入" : "登入 Cloudflare" }}<ArrowRight />
           </button>
           <button class="secondary" :disabled="!!pending" @click="act('accounts')">
@@ -179,7 +201,10 @@ onMounted(() => act("state"))
               <MonitorCheck />只做本機演練
             </button>
           </div>
-          <div v-if="!pending && dryDone" class="success" role="status">
+          <div v-if="!pending && !error && data.loginMessage" class="notice" role="status">
+            {{ data.loginMessage }}
+          </div>
+          <div v-else-if="!pending && dryDone" class="success" role="status">
             <Check />本機演練通過，沒有上傳或建立雲端資源。
           </div>
           <div v-else-if="!pending && !error && data.status === '請登入 Cloudflare'" class="notice">
@@ -248,7 +273,7 @@ onMounted(() => act("state"))
             {{
               step === 3
                 ? data.plan.update
-                  ? "確認更新至 v0.2.25"
+                  ? "確認更新至 v0.2.26"
                   : "確認並保存啟用碼"
                 : failed
                   ? "尚未確認服務狀態"
@@ -308,7 +333,7 @@ onMounted(() => act("state"))
             <label class="consent"
               ><input type="checkbox" :disabled="!!pending" v-model="agreement" />{{
                 data.plan.update
-                  ? "我已核對原服務，同意以 v0.2.25 更新此網站和 Worker。"
+                  ? "我已核對原服務，同意以 v0.2.26 更新此網站和 Worker。"
                   : "我已保存啟用碼，同意在此帳號上傳網站並建立 Worker 與資料庫。"
               }}</label
             >
@@ -346,10 +371,10 @@ onMounted(() => act("state"))
             /></a>
           </template>
         </template>
-        <div class="progress" role="status" v-if="pending"><LoaderCircle />{{ progress }}</div>
+        <div class="progress" role="status" v-if="pending && !waitingLogin"><LoaderCircle />{{ progress }}</div>
         <div class="warn" role="alert" v-if="error">{{ error }}</div>
       </section>
     </template>
   </main>
-  <footer>MyLink Personal · v0.2.25 <span>雲端部署精靈</span></footer>
+  <footer>MyLink Personal · v0.2.26 <span>雲端部署精靈</span></footer>
 </template>

@@ -26,6 +26,8 @@ const folder = join(root, "MyLink Personal")
 const client = join(folder, "MyLink.exe")
 const shortcut = join(root, "Desktop", "MyLink Personal.lnk")
 const deploy = join(folder, "Deploy")
+const backups = join(root, "MyLink", "WizardBackups")
+const leftovers = () => (existsSync(backups) ? readdirSync(backups) : [])
 const bundle = join(folder, "Deploy.zip")
 const checksum = join(folder, "Deploy.sha256")
 const test = resolve("windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.exe")
@@ -74,10 +76,12 @@ const staged = join(root, "MyLink", "Updates", randomUUID().replaceAll("-", ""),
 mkdirSync(dirname(staged), { recursive: true })
 copyFileSync(installer, staged)
 function upgrade(legacy, hasWizard) {
+  const migrate = hasWizard && !existsSync(join(deploy, "setup", "authorization.mjs"))
+  const before = leftovers()
   const script = join(deploy, "setup", "installed.mjs")
   const uninstaller = join(folder, "Uninstall-MyLink.exe")
   const original = hasWizard ? digest(uninstaller) : null
-  // Re-extracting a wizard would overwrite this local, harmless sentinel.
+  // A current wizard is kept in place. Older runtimes are backed up intact.
   const marker = "// installed wizard must survive an in-app update\n"
   if (hasWizard) writeFileSync(script, marker, { flag: "a" })
   rmSync(restart, { force: true })
@@ -87,9 +91,19 @@ function upgrade(legacy, hasWizard) {
   assert.equal(digest(client), expected, "Wrong client installed")
   assert.equal(existsSync(deploy), hasWizard, "Changed optional tools on update")
   if (hasWizard) {
-    assert.ok(readFileSync(script, "utf8").endsWith(marker))
     assert.ok(existsSync(join(deploy, "node.exe")))
-    assert.equal(digest(uninstaller), original, "Lost original wizard removal manifest")
+    assert.ok(existsSync(join(deploy, "setup", "authorization.mjs")))
+    if (migrate) {
+      const added = leftovers().filter((name) => !before.includes(name))
+      assert.equal(added.length, 1)
+      assert.ok(readFileSync(join(backups, added[0], "setup", "installed.mjs"), "utf8").endsWith(marker))
+      assert.equal(digest(join(deploy, "setup", "service.mjs")), digest("setup/service.mjs"))
+      assert.equal(digest(join(deploy, "setup", "cloudflare.mjs")), digest("setup/cloudflare.mjs"))
+      assert.notEqual(digest(uninstaller), original)
+    } else {
+      assert.ok(readFileSync(script, "utf8").endsWith(marker))
+      assert.equal(digest(uninstaller), original, "Lost original wizard removal manifest")
+    }
   }
   assert.equal(readFileSync(profile, "utf8"), "preserve")
   console.log("PASS unattended update and restart, legacy path=%s, wizard=%s", legacy, hasWizard)
@@ -151,14 +165,15 @@ for (const [previous, sha256, legacy, hasWizard] of [
   ["0.2.21", "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47", true, true],
   ["0.2.22", "6d7bb02d267b81a90b33efd34ce96c3ee490072aec19533968ce121d15b6b557", false, true],
   ["0.2.23", "62a074dddd0f214ce27b5e0d844ee6eb6d41d0e8cdaecd4c527c239bb713cb22", false, false],
+  ["0.2.25", "87369c97b7029796c7f8d3e3b646aa072bb22629e465fc3080e660235b4e00ef", false, true],
 ]) {
   const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
   if (!existsSync(prior)) continue
   assert.equal(digest(prior), sha256)
-  run(prior, ["/S", "/TEST"])
+  run(prior, ["/S", "/TEST", ...(previous === "0.2.25" ? ["/WITHWIZARD"] : [])])
   assert.notEqual(digest(client), expected)
   upgrade(legacy, hasWizard)
-  assert.equal(existsSync(bundle), !hasWizard, "Unexpected bundle on upgrade")
+  assert.equal(readFileSync(checksum, "utf8"), digest(bundle))
   run(test, ["--installed", folder])
   await uninstall()
   for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
@@ -168,8 +183,6 @@ for (const [previous, sha256, legacy, hasWizard] of [
 // v0.2.24 could not rename a verified staging directory over a leftover
 // Deploy/.wrangler tree. Exercise both a legacy upgrade and an incomplete UI.
 const previousInstaller = resolve("artifacts", "MyLink-Setup-0.2.24-win-x64.exe")
-const backups = join(root, "MyLink", "WizardBackups")
-const leftovers = () => (existsSync(backups) ? readdirSync(backups) : [])
 for (const partial of [false, true]) {
   const before = leftovers()
   if (existsSync(previousInstaller)) {

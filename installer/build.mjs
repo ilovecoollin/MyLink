@@ -108,7 +108,7 @@ run(
 run(process.execPath, ["-e", "require('@napi-rs/keyring');require.resolve('wrangler')"], deploy)
 for (const file of [
   "node_modules/@napi-rs/keyring-win32-x64-msvc/package.json",
-  "node_modules/wrangler/bin/wrangler.js",
+  "node_modules/wrangler/wrangler-dist/cli.js",
   "node_modules/@esbuild/win32-x64/esbuild.exe",
 ]) {
   if (!existsSync(join(deploy, file))) throw Error("Missing " + file)
@@ -116,6 +116,7 @@ for (const file of [
 if (existsSync(join(deploy, "node_modules", "vite"))) throw Error("Unexpected build-time modules")
 for (const file of [
   "setup/installed.mjs",
+  "setup/authorization.mjs",
   "setup/service.mjs",
   "setup/cloudflare.mjs",
   "setup/isolated.env",

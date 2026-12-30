@@ -19,6 +19,7 @@ internal sealed class DeploymentWizard(string directory, string? backupRoot = nu
     // extraction can leave the launcher in place without the actual UI.
     private static bool Ready(string path) => File.Exists(Path.Combine(path, "node.exe")) &&
         File.Exists(Path.Combine(path, "setup", "installed.mjs")) &&
+        File.Exists(Path.Combine(path, "setup", "authorization.mjs")) &&
         File.Exists(Path.Combine(path, "setup", "service.mjs")) &&
         File.Exists(Path.Combine(path, "setup", "cloudflare.mjs")) &&
         File.Exists(Path.Combine(path, ".wrangler", "setup-ui", "index.html")) &&

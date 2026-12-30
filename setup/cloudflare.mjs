@@ -22,7 +22,7 @@ export function validateLabel(value) {
   return value
 }
 
-async function cli(args, account, timeout = 90_000) {
+async function cli(args, account, timeout = 90_000, signal) {
   // Spawn the locally pinned Wrangler directly. Never relay its output or
   // exception object to a browser, as credentials can appear in either.
   const env = {
@@ -45,8 +45,10 @@ async function cli(args, account, timeout = 90_000) {
   if (account) env.CLOUDFLARE_ACCOUNT_ID = account
   const { stdout } = await run(
     process.execPath,
-    ["node_modules/wrangler/bin/wrangler.js", ...args, "--env-file", "setup/isolated.env"],
-    { cwd: root, env, windowsHide: true, timeout, maxBuffer: 4_000_000 },
+    // The bin shim spawns a second Node process. Run the pinned CLI directly
+    // so aborting login also stops the process listening for the OAuth callback.
+    ["--no-warnings", "node_modules/wrangler/wrangler-dist/cli.js", ...args, "--env-file", "setup/isolated.env"],
+    { cwd: root, env, windowsHide: true, timeout, signal, maxBuffer: 4_000_000 },
   )
   return stdout
 }
@@ -121,11 +123,12 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
         .digest("hex"),
     }
   }
-  async function accounts() {
+  async function accounts(signal) {
     identities.clear()
     let info
     try {
-      info = JSON.parse(await invoke(["whoami", "--json"]))
+      info = JSON.parse(await invoke(["whoami", "--json"], undefined, undefined, signal))
+      signal?.throwIfAborted()
     } catch (e) {
       if (
         /not logged in|not authenticated|no credentials|not currently logged|"loggedIn":\s*false/i.test(
@@ -151,7 +154,8 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
     for (const entry of valid) identities.set(entry.id, email)
     return valid.map(({ id, name }) => ({ id, name, email }))
   }
-  async function login() {
+  async function login(signal) {
+    identities.clear()
     try {
       await invoke(
         [
@@ -164,12 +168,14 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
           "workers_scripts:write",
         ],
         undefined,
-        240_000,
+        120_000,
+        signal,
       )
     } catch {
-      throw new SetupError("Cloudflare 授權未完成。請在預設瀏覽器同意登入，逾時後可重試。")
+      throw new SetupError("Cloudflare 授權未完成。請重新按「登入 Cloudflare」再試一次。")
     }
-    return accounts()
+    signal?.throwIfAborted()
+    return accounts(signal)
   }
 
   // The bearer is used only in this local process against the official API.

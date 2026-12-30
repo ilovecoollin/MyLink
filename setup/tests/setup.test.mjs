@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { setTimeout as delay } from "node:timers/promises"
+import { once } from "node:events"
 import { chromium } from "playwright"
 import { makeCloud, planFor, deployArgs, validateLabel } from "../cloudflare.mjs"
 import { newSession, startSetup } from "../service.mjs"
@@ -79,6 +81,110 @@ function fakeApi(options = {}) {
   return { cloud: makeCloud({ invoke, request, wait: async () => {} }), calls }
 }
 
+test("取消登入不接受舊授權結果，舊分頁不能取消新登入，等待逾時後可重試", async () => {
+  const attempts = []
+  const { command } = newSession({
+    login: (signal) => new Promise((resolve) => attempts.push({ signal, resolve })),
+  }, 200)
+  const first = await command("login")
+  await assert.rejects(command("login"), /執行中/)
+  assert.equal((await command("cancel-login", first)).busy, false)
+  assert.ok(attempts[0].signal.aborted)
+  const second = await command("login")
+  assert.notEqual(first.loginId, second.loginId)
+  attempts[0].resolve([profile])
+  const current = await command("cancel-login", first)
+  assert.equal(current.loginId, second.loginId)
+  assert.deepEqual(current.accounts, [])
+  await once(attempts[1].signal, "abort", { signal: AbortSignal.timeout(2000) })
+  const ended = await command("state")
+  assert.equal(ended.busy, false)
+  assert.match(ended.loginMessage, /逾時/)
+  await command("login")
+  attempts[2].resolve([profile])
+  await delay(0)
+  assert.deepEqual((await command("state")).accounts, [profile])
+})
+
+test("等待授權時返回、重載、取消、重試及直接關閉，均可停止後端登入", async (t) => {
+  const signals = []
+  const cloud = makeCloud({
+    invoke: async ([name], account, timeout, signal) => {
+      assert.equal(name, "login")
+      signals.push(signal)
+      await once(signal, "abort")
+      throw new Error("private CLI diagnostic")
+    },
+  })
+  const { url, stop } = await startSetup({ cloud })
+  t.after(stop)
+  const browser = await chromium.launch({
+    channel: process.env.MYLINK_BROWSER || (process.platform === "win32" ? "msedge" : undefined),
+  })
+  t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1280, height: 840 } })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  const button = (name) => page.getByRole("button", { name, exact: true })
+  await page.goto(url)
+  await button("登入 Cloudflare").click()
+  await button("取消登入").waitFor()
+  assert.ok(await button("關閉精靈").isEnabled())
+  // An external tab can disappear without sending any callback.
+  const tab = await page.context().newPage()
+  await tab.close()
+  await page.bringToFront()
+  await page.reload()
+  await button("取消登入").waitFor()
+  await page.screenshot({ path: ".wrangler/personal-login-wait.png", fullPage: true })
+  await button("取消登入").click()
+  await page.getByText(/已取消登入/).waitFor()
+  assert.ok(signals[0].aborted)
+  assert.ok(await button("登入 Cloudflare").isEnabled())
+  await button("登入 Cloudflare").click()
+  await button("取消登入").waitFor()
+  await button("關閉精靈").click()
+  await page.getByText("部署精靈已關閉").waitFor()
+  assert.ok(signals[1].aborted)
+  await delay(650)
+  assert.equal(await page.getByRole("alert").count(), 0)
+  assert.equal(await page.getByRole("status").count(), 0)
+  await assert.rejects(fetch(new URL(url).origin))
+})
+
+test("精靈結束會取消登入後的帳號查詢，且不可中斷進行中的其他操作", async () => {
+  const ready = Promise.withResolvers()
+  const cloud = makeCloud({
+    invoke: async ([name], account, timeout, signal) => {
+      if (name === "login") return ""
+      assert.equal(name, "whoami")
+      ready.resolve(signal)
+      await once(signal, "abort")
+      throw new Error("aborted")
+    },
+  })
+  const { url, stop } = await startSetup({ cloud })
+  const { origin, hash } = new URL(url)
+  const res = await fetch(origin + "/setup/login", {
+    method: "POST",
+    headers: { Origin: origin, "X-MyLink-Session": hash.slice(1), "Content-Type": "application/json" },
+    body: "{}",
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const signal = await ready.promise
+  stop()
+  assert.ok(signal.aborted)
+  const finish = Promise.withResolvers()
+  const session = newSession({ check: () => finish.promise })
+  const dry = session.command("dry")
+  assert.equal(session.canClose(), false)
+  assert.equal((await session.command("cancel-login")).busy, true)
+  finish.resolve()
+  await dry
+  assert.equal(session.canClose(), true)
+})
+
 test("檢查名稱，啟用碼不出現在上傳參數與伺服器設定", () => {
   for (const v of ["a.b", "aaa/../b", " --config", "x;cmd", "-x", "UPPER", "x-", "x".repeat(64), null])
     assert.throws(() => validateLabel(v))
@@ -135,7 +241,7 @@ test("精靈的更新頁顯示原服務且不提供新的啟用碼", async (t) =
   await button("登入 Cloudflare").click()
   await button("讀取帳號子網域").click()
   await button("檢查既有服務更新").click()
-  await page.getByText("確認更新至 v0.2.25").waitFor()
+  await page.getByText("確認更新至 v0.2.26").waitFor()
   assert.equal(await page.getByText("一次性啟用碼", { exact: true }).count(), 0)
   assert.equal(await button("確認更新").isEnabled(), false)
   assert.ok(!calls.some((c) => c.args?.[0] === "deploy"))

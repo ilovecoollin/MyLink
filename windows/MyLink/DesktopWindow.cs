@@ -128,18 +128,6 @@ internal sealed partial class DesktopWindow : Window
         OpenPlayer.Visibility = Visibility.Visible;
     }
 
-    internal LocalVideoWindow? Player { get; private set; }
-    internal void ShowPlayer()
-    {
-        if (Player == null)
-        {
-            Player = new LocalVideoWindow { Icon = Icon };
-            Player.Closed += (_, _) => Player = null;
-            Player.Show();
-        }
-        else if (Player.WindowState == WindowState.Minimized) Player.WindowState = WindowState.Normal;
-        Player.Activate();
-    }
     internal ComboBox SourcePicker { get; } = new()
     {
         Visibility = Visibility.Collapsed, MinWidth = 120, FontSize = 13,
@@ -190,39 +178,31 @@ internal sealed partial class DesktopWindow : Window
     internal event Action<DesktopInput>? Control;
     internal Button Disconnect { get; }
 
-    internal DesktopWindow(string name, bool viewer)
+    internal DesktopWindow(string name)
     {
         peer = name;
-        Title = viewer ? name + "  ·  MyLink 遠端桌面" : "MyLink  ·  正在分享主螢幕";
+        Title = name + "  ·  MyLink 遠端桌面";
         Background = new SolidColorBrush(Color.FromRgb(17, 32, 58));
         FontFamily = new FontFamily("Microsoft JhengHei UI");
         Disconnect = new Button
         {
-            Content = viewer ? "中斷連線" : "停止控制",
+            Content = "中斷連線",
             Padding = new Thickness(14, 6, 14, 6), Background = Brushes.Firebrick,
             Foreground = Brushes.White, BorderThickness = new Thickness(0), FontWeight = FontWeights.Bold
         };
         Disconnect.Click += (_, _) => Close();
-        if (viewer)
+        SourcePicker.ItemsSource = new[] { "擷取　WGC", "擷取　DXGI", "擷取　GDI" };
+        SourcePicker.SelectionChanged += (_, _) =>
         {
-            SourcePicker.ItemsSource = new[] { "擷取　WGC", "擷取　DXGI", "擷取　GDI" };
-            SourcePicker.SelectionChanged += (_, _) =>
-            {
-                if (changingSource || !SourcePicker.IsEnabled || SourcePicker.SelectedIndex is < 0 or > 2) return;
-                changingSource = true;
-                SourcePicker.IsEnabled = false;
-                SelectSource?.Invoke((CaptureMode)SourcePicker.SelectedIndex);
-            };
-            SourcePicker.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
-        }
-        status.Text = viewer ? "正在連接  " + name + "…" : "MyLink  ·  正在控制本機    " + name;
+            if (changingSource || !SourcePicker.IsEnabled || SourcePicker.SelectedIndex is < 0 or > 2) return;
+            changingSource = true;
+            SourcePicker.IsEnabled = false;
+            SelectSource?.Invoke((CaptureMode)SourcePicker.SelectedIndex);
+        };
+        SourcePicker.DropDownClosed += (_, _) => { if (HasFrame && IsActive) FocusInput(); };
+        status.Text = "正在連接  " + name + "…";
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.ToolTip = name;
-        if (!viewer)
-        {
-            BuildHostBar();
-            return;
-        }
         modifiers = new DesktopModifiers(this, Eligible, (key, up) => ForwardKey(new DesktopInput(
             up ? DesktopAction.KeyUp : DesktopAction.KeyDown, Value: key)));
         Width = Math.Min(1180, SystemParameters.WorkArea.Width * .92);

@@ -23,7 +23,7 @@ internal sealed partial class DesktopWindow
         CornerRadius = new CornerRadius(0, 0, 10, 10), HorizontalAlignment = HorizontalAlignment.Center };
     private readonly Border drawer = new() { Background = Navy, Padding = new Thickness(12, 9, 12, 9),
         CornerRadius = new CornerRadius(9), Margin = new Thickness(0, 3, 0, 0), Visibility = Visibility.Collapsed };
-    private bool pinned, fullscreen, bottom;
+    private bool pinned, fullscreen;
     private double offset;
     internal bool ToolsVisible => tools.Visibility == Visibility.Visible;
     internal bool Pinned => pinned;
@@ -57,12 +57,6 @@ internal sealed partial class DesktopWindow
     }
 
     internal Button Speaker { get; } = new() { IsEnabled = false };
-    internal Button StopSound { get; } = new()
-    {
-        Content = "分享聲音中 · 停止", Visibility = Visibility.Collapsed, Background = Blue,
-        Foreground = Brushes.White, BorderThickness = new Thickness(0), Cursor = Cursors.Hand,
-        Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(0, 0, 4, 0)
-    };
     private readonly TextBlock soundState = new() { Foreground = Brushes.LightSteelBlue,
         Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
     internal string SoundStatus => soundState.Text;
@@ -80,13 +74,6 @@ internal sealed partial class DesktopWindow
         Speaker.ToolTip = available ? label + "\n" + state : state;
         AutomationProperties.SetName(Speaker, label);
         soundState.Text = state;
-    }
-
-    internal void SharingSound(string? name)
-    {
-        StopSound.Visibility = name == null ? Visibility.Collapsed : Visibility.Visible;
-        StopSound.ToolTip = name == null ? null : "正在分享 " + name + "。點選後，本次連線將禁止再分享聲音。";
-        PlaceHost();
     }
 
     internal ComboBox ScalePicker { get; } = new();
@@ -310,73 +297,5 @@ internal sealed partial class DesktopWindow
         hide.Stop();
         CloseDrawer();
         tools.Visibility = Visibility.Collapsed;
-    }
-
-    // Keep an always-visible, one-click stop on the shared desktop. Expand
-    // away from the stop button so it never moves out from under the pointer.
-    private readonly TextBlock sharing = new() { Text = "控制中", Foreground = Brushes.White,
-        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5,0,7,0) };
-    private bool expanded;
-    private double hostAnchor = .82;
-
-    private void BuildHostBar()
-    {
-        Closed += (_, _) => Player?.Close();
-        Topmost = true;
-        ResizeMode = ResizeMode.NoResize;
-        WindowStyle = WindowStyle.None;
-        ShowActivated = false;
-        Height = 32;
-        var bar = new DockPanel { Margin = new Thickness(3) };
-        var position = new Button { Content = "↓", Foreground = Brushes.White, Background = Blue,
-            Width = 25, Margin = new Thickness(0,0,4,0), BorderThickness = new Thickness(0), ToolTip = "移到下方" };
-        position.Click += (_, _) =>
-        {
-            bottom = !bottom;
-            position.Content = bottom ? "↑" : "↓";
-            position.ToolTip = bottom ? "移到上方" : "移到下方";
-            PlaceHost();
-        };
-        Disconnect.Padding = new Thickness(7,1,7,1);
-        DockPanel.SetDock(Disconnect, Dock.Right);
-        DockPanel.SetDock(position, Dock.Right);
-        bar.Children.Add(Disconnect);
-        bar.Children.Add(position);
-        DockPanel.SetDock(StopSound, Dock.Right);
-        bar.Children.Add(StopSound);
-        bar.Children.Add(sharing);
-        bar.Children.Add(status);
-        Content = bar;
-        sharing.Cursor = status.Cursor = Cursors.SizeWE;
-        void Move(object sender, MouseButtonEventArgs e)
-        {
-            if (e.LeftButton != MouseButtonState.Pressed) return;
-            DragMove();
-            var area = SystemParameters.WorkArea;
-            hostAnchor = Math.Clamp((Left + Width - area.Left) / Math.Max(1, area.Width), 0, 1);
-            PlaceHost();
-        }
-        sharing.MouseLeftButtonDown += Move;
-        status.MouseLeftButtonDown += Move;
-        MouseEnter += (_, _) => { expanded = true; PlaceHost(); };
-        MouseLeave += (_, _) => { expanded = false; PlaceHost(); };
-        HostDisplay(false, peer);
-    }
-
-    internal void HostDisplay(bool active, string name)
-    {
-        status.Text = (active ? "MyLink  ·  虛擬顯示器控制中   " : "MyLink  ·  正在控制本機   ") + name;
-        sharing.ToolTip = status.ToolTip = status.Text;
-        PlaceHost();
-    }
-
-    private void PlaceHost()
-    {
-        var area = SystemParameters.WorkArea;
-        sharing.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
-        status.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        Width = Math.Min((expanded ? 416 : 164) + (StopSound.Visibility == Visibility.Visible ? 128 : 0), area.Width);
-        Left = Math.Max(area.Left, area.Left + area.Width * hostAnchor - Width);
-        Top = bottom ? area.Bottom - Height : area.Top;
     }
 }

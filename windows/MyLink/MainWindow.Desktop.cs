@@ -18,7 +18,9 @@ public partial class MainWindow
         public Guid Id => id;
         public Device Peer => peer;
         public bool Viewer => viewer;
-        public DesktopWindow Window { get; } = new(peer.Name, viewer);
+        public DesktopWindow? ViewerWindow { get; } = viewer ? new(peer.Name) : null;
+        public DesktopWindow Window => ViewerWindow ?? throw new InvalidOperationException("Viewer window required");
+        public LocalVideoWindow? Player;
         public DesktopCipher Cipher { get; } = new(instance, id, viewer);
         public IDesktopSurface? Surface;
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -70,7 +72,8 @@ public partial class MainWindow
     }
 
     private Call? call;
-    internal DesktopWindow? RemoteWindow => call?.Window;
+    internal DesktopWindow? RemoteWindow => call?.ViewerWindow;
+    internal LocalVideoWindow? HostPlayer => call?.Player;
     internal int PendingFrames => call?.Requested.Count ?? 0;
     internal Func<IDesktopSurface> CreateSurface { get; init; } = () => new WindowsSurface();
     internal Func<LanAddress[]> LocalNetworks { get; init; } = LanAddress.Local;
@@ -109,7 +112,12 @@ public partial class MainWindow
 
     private void RequestDesktop(Device peer)
     {
-        if (call != null) { call.Window.Activate(); return; }
+        if (call != null)
+        {
+            if (call.Viewer) call.Window.Activate();
+            else RestoreWindow();
+            return;
+        }
         if (!service.SupportsDesktop) { Notice("請先用新版部署精靈更新原服務。", true); return; }
         if (!CanUseDesktop) { Notice("本機目前沒有遠端控制權限，請確認登入狀態。", true); return; }
         if (!peer.DeviceControl) { Notice("請確認對方電腦已更新至 v0.2.1 以上並開啟 MyLink。", true); return; }
@@ -130,31 +138,7 @@ public partial class MainWindow
             current.Surface = CreateSurface();
             if (!current.Surface.Available) throw new InvalidOperationException();
         }
-        var window = current.Window;
-        window.Icon = Icon;
-        window.Closed += (_, _) => { if (call == current) EndDesktop(close: false); };
-        window.Control += input =>
-        {
-            if (call == current && current.Viewer && current.Ready && window.HasFrame)
-            {
-                window.ExpectInput(input);
-                _ = SendInputPacket(current, input.Encode());
-            }
-        };
-        window.SelectSource += mode =>
-        {
-            if (call == current && viewer && current.Ready && current.CaptureOptions && CanUseDesktop)
-                _ = SendPacket(current, [DesktopLan.CaptureChoice, (byte)mode]);
-        };
-        window.OpenPlayer.Click += (_, _) =>
-        {
-            if (call == current && viewer && current.Ready && current.VideoOptions && CanUseDesktop)
-                _ = SendPacket(current, [DesktopLan.ShowPlayer]);
-        };
-        if (viewer) window.Speaker.Click += (_, _) => ToggleSound(current);
-        else window.StopSound.Click += (_, _) => BlockSound(current);
-        OpeningDesktop?.Invoke(window);
-        window.Show();
+        else OpenViewer(current);
         RefreshDisplay();
         SystemEvents.SessionSwitch += DesktopSessionChanged;
         SystemEvents.PowerModeChanged += DesktopPowerChanged;
@@ -167,10 +151,9 @@ public partial class MainWindow
                 RefreshDisplay();
             }
             long now = Environment.TickCount64;
-            if (viewer) window.CheckInput(now);
+            if (viewer) current.Window.CheckInput(now);
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
-                !window.IsVisible || (!viewer && window.WindowState == WindowState.Minimized) ||
-                current.Surface?.Available == false)
+                (viewer ? !current.Window.IsVisible : !CanShare(current)))
                 EndDesktop(message: "已中斷遠端桌面。");
             else if (current.Direct && now - current.LastLease >= 1900)
             {
@@ -183,6 +166,46 @@ public partial class MainWindow
         };
         current.Timer.Start();
         return current;
+    }
+
+    private void OpenViewer(Call current)
+    {
+        var window = current.Window;
+        window.Icon = Icon;
+        window.Closed += (_, _) => { if (call == current) EndDesktop(close: false); };
+        window.Control += input =>
+        {
+            if (call == current && current.Ready && window.HasFrame)
+            {
+                window.ExpectInput(input);
+                _ = SendInputPacket(current, input.Encode());
+            }
+        };
+        window.SelectSource += mode =>
+        {
+            if (call == current && current.Ready && current.CaptureOptions && CanUseDesktop)
+                _ = SendPacket(current, [DesktopLan.CaptureChoice, (byte)mode]);
+        };
+        window.OpenPlayer.Click += (_, _) =>
+        {
+            if (call == current && current.Ready && current.VideoOptions && CanUseDesktop)
+                _ = SendPacket(current, [DesktopLan.ShowPlayer]);
+        };
+        window.Speaker.Click += (_, _) => ToggleSound(current);
+        OpeningDesktop?.Invoke(window);
+        window.Show();
+    }
+
+    private void ShowPlayer(Call current)
+    {
+        if (current.Player == null)
+        {
+            var player = current.Player = new LocalVideoWindow { Icon = Icon };
+            player.Closed += (_, _) => current.Player = null;
+            player.Show();
+        }
+        else if (current.Player.WindowState == WindowState.Minimized) current.Player.WindowState = WindowState.Normal;
+        current.Player?.Activate();
     }
 
     private void DesktopSessionChanged(object sender, SessionSwitchEventArgs e)
@@ -250,7 +273,8 @@ public partial class MainWindow
         current.Cipher.Dispose();
         current.PendingRelay.Clear();
         current.Previous = null;
-        if (close) current.Window.Close();
+        current.Player?.Close();
+        if (close) current.ViewerWindow?.Close();
         if (notify) _ = Signal("end", current.Id);
         if (message != null) Notice(message);
     }
@@ -391,7 +415,7 @@ public partial class MainWindow
             {
                 if (!CanShare(current)) { EndDesktop(); return; }
                 // Only an empty local window. No path, URL or media is accepted from the peer.
-                if (current.Presented && !current.Protected) current.Window.ShowPlayer();
+                if (current.Presented && !current.Protected) ShowPlayer(current);
                 return;
             }
             if (current.Viewer && data is [DesktopLan.CaptureStatus, var requested, var actual] &&
@@ -817,8 +841,8 @@ public partial class MainWindow
         enabled && elapsed is >= 85 and <= 240 && size is > 1 and <= 180 * 1024 ? 2 : 1;
 
     private bool CanShare(Call current) =>
-        CanUseDesktop && current.Window.IsVisible && current.Window.WindowState != WindowState.Minimized &&
-        current.Window.Topmost && AllowDesktop.IsChecked == true && current.Surface!.Available;
+        call == current && !current.Viewer && CanUseDesktop && AllowDesktop.IsChecked == true &&
+        HostControlsAvailable && current.Surface is { Available: true };
 
     private void ProcessControl(Call current, byte[] data)
     {

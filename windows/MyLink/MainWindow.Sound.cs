@@ -13,12 +13,12 @@ public partial class MainWindow
     private const string Off = "遠端聲音已關閉。開啟後會播放對方預設輸出的所有聲音，包含通知音。";
     internal Func<IDesktopAudio> CreateAudio { get; init; } = () => new WindowsAudio();
 
-    private static void CloseSound(Call current)
+    private void CloseSound(Call current)
     {
         var stream = current.Sound;
         current.Sound = null;
         if (stream == null) return;
-        if (!current.Viewer) current.Window.SharingSound(null);
+        if (!current.Viewer) RefreshSharing();
         try { stream.Dispose(); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { /* lost audio endpoint */ }
     }
@@ -88,11 +88,11 @@ public partial class MainWindow
         try
         {
             var stream = current.Sound = new RemoteSound(false, CreateAudio());
-            current.Window.SharingSound("預設播放裝置");
+            RefreshSharing();
             string name = stream.Capture(data => QueueAudio(current, stream, data),
                 () => DeviceStopped(current, stream));
             if (name.Length > 100) name = name[..100];
-            current.Window.SharingSound(name);
+            StopSound.ToolTip = $"正在分享 {name}。停止後，本次連線無法再次分享聲音。";
             _ = SendPacket(current, [SoundReply, id, Started, .. Encoding.UTF8.GetBytes(name)]);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { SoundFailed(current); }

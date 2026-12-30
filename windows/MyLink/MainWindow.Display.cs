@@ -28,8 +28,7 @@ public partial class MainWindow
             display.Failed ? "無法建立虛擬顯示器，請在結束連線後重新勾選。" :
             host && display.Active ? "正在使用虛擬顯示器。接回螢幕或停止分享後會自動移除。" :
             "已就緒，僅在分享本機且偵測不到螢幕時啟用。";
-        if (call is { Viewer: false } current)
-            current.Window.HostDisplay(display is { Active: true, Failed: false }, current.Peer.Name);
+        RefreshSharing();
     }
 
     private void StopDisplay()

@@ -16,12 +16,10 @@ internal static partial class Program
     // Interactive only. Test a local, moving MP4 without saving or sending a screen capture.
     private static async Task TestPlayback(string path)
     {
-        var host = new DesktopWindow("測試", false);
-        host.Show();
+        var player = new LocalVideoWindow();
+        player.Show();
         try
         {
-            host.ShowPlayer();
-            var player = host.Player!;
             player.Open("https://example.invalid/sample.mp4");
             Expect(!player.Ready, "URL allowed");
             player.Open(Path.GetFullPath(path));
@@ -67,9 +65,8 @@ internal static partial class Program
                 Expect(bright >= 4 && changes >= 3, "No visible motion from software player");
             }
         }
-        finally { host.Close(); }
-        Expect(host.Player == null, "Playback survived disconnect");
-        Console.WriteLine("PASS local compatible playback and disconnect");
+        finally { player.Close(); }
+        Console.WriteLine("PASS local compatible playback");
     }
 
     // Explicit interactive smoke test only. Never save or transmit screen data.
@@ -279,7 +276,7 @@ internal static partial class Program
         await host.Write(frame);
         var decoded = DesktopWindow.Decode(await pending, true);
         Expect(decoded.PixelWidth == 1920, "Bad size");
-        var legacy = new DesktopWindow("Legacy", true)
+        var legacy = new DesktopWindow("Legacy")
         {
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -20000, Top = -20000, Opacity = 0
@@ -637,8 +634,8 @@ internal static partial class Program
             DoubleClick(from, name);
             await Until(() => from.RemoteWindow?.HasFrame == true || from.RemoteWindow == null, "No image");
             var viewer = from.RemoteWindow;
-            Expect(viewer?.HasFrame == true && to.RemoteWindow?.IsVisible == true,
-                "No visible pair: " + from.Message.Text + " / " + to.Message.Text);
+            Expect(viewer?.HasFrame == true && to.RemoteWindow == null && to.HostControlsAvailable,
+                "No viewer or sharing controls: " + from.Message.Text + " / " + to.Message.Text);
             var screen = FindVisual<Image>(viewer!, i => i.Source != null)!;
             Expect(viewer!.Modern && screen.Source.Width > 0 && screen.Source.Width <= 1920, "Bad display");
             if (direct)
@@ -684,7 +681,8 @@ internal static partial class Program
             Console.WriteLine($"PASS remote IME keys, candidate selection and pointer boundary, direct={viewer.Direct}");
             await Until(() => viewer.ShortcutsReady, "Missing shortcut capability");
             await CheckShortcuts(viewer, screen, fake);
-            Expect(to.RemoteWindow!.Topmost, "No visible stop indicator");
+            Expect(!to.Topmost && to.SharingLabel.Text.Contains("正在控制本機") &&
+                (to.InTray || to.StopControl.IsVisible) && to.TrayStopControl!.Available, "Missing host controls");
             Expect(!from.UseVirtualDisplay.IsEnabled && !to.UseVirtualDisplay.IsEnabled, "Display setup during session");
             Hover(UIElement.MouseLeaveEvent);
             fake.Inputs.Clear();
@@ -788,15 +786,14 @@ internal static partial class Program
         async Task VerifyHostDashboard(MainWindow host, MainWindow controller, FakeSurface surface)
         {
             var viewer = controller.RemoteWindow!;
-            var hostBar = host.RemoteWindow!;
             var direct = viewer.Direct;
             async Task StillSharing(string action)
             {
                 long before = viewer.FramesPresented;
                 await Until(() => controller.RemoteWindow != viewer || viewer.FramesPresented >= before + 4,
                     $"Frames stopped during {action}");
-                Expect(host.RemoteWindow == hostBar && hostBar.IsVisible && hostBar.Topmost &&
-                    hostBar.WindowState != WindowState.Minimized && controller.RemoteWindow == viewer && viewer.Direct == direct,
+                Expect(host.RemoteWindow == null && host.HostControlsAvailable && !host.Topmost &&
+                    (host.InTray || host.StopControl.IsVisible) && controller.RemoteWindow == viewer && viewer.Direct == direct,
                     $"Host dashboard {action} interrupted sharing. Host {host.Message.Text}, viewer {controller.Message.Text}");
                 await VerifyButtons(viewer, surface);
             }
@@ -873,7 +870,7 @@ internal static partial class Program
                 "Client flag granted desktop access without email");
             DoubleClick(c, "新辦公室");
             await Until(() => c.RemoteWindow == null, "Unverified connection accepted");
-            Expect(a.RemoteWindow == null, "Unauthorized offer");
+            Expect(!a.HostControlsAvailable, "Unauthorized offer");
             Preview(a, "windows-desktop");
             // Exercise both ready helpers, not just a change to the stored profile.
             var displayA = new TestDisplayLink { Headless = true };
@@ -921,7 +918,7 @@ internal static partial class Program
                 "Capture mode not advertised");
             await Until(() => remote.OpenPlayer.Visibility == Visibility.Visible, "No video capabilities reply");
             right.Video = VideoStatus.Restored;
-            await Until(() => remote.Video == VideoStatus.Restored || a.RemoteWindow == null || b.RemoteWindow == null,
+            await Until(() => remote.Video == VideoStatus.Restored || a.RemoteWindow == null || !b.HostControlsAvailable,
                 "Missing restored indicator");
             Expect(remote.Video == VideoStatus.Restored, $"Video interrupted: {a.Message.Text} / {b.Message.Text}");
             right.Video = VideoStatus.Normal;
@@ -969,9 +966,9 @@ internal static partial class Program
             var relayed = right.CloudFrames;
             right.CloudDelay = 90;
             a.DropLocalRoute();
-            await Until(() => a.RemoteWindow == null || b.RemoteWindow == null ||
+            await Until(() => a.RemoteWindow == null || !b.HostControlsAvailable ||
                 (!remote.Direct && right.CloudFrames >= relayed + 3), "Relay failover stalled");
-            Expect(a.RemoteWindow == remote && b.RemoteWindow != null,
+            Expect(a.RemoteWindow == remote && b.HostControlsAvailable,
                 $"Disconnected on failover: {a.Message.Text} / {b.Message.Text}");
             await Until(() => !remote.Direct && a.PendingFrames == 2, "No pipelining on a delayed relay");
             Expect(!right.HighBandwidth, "Retained direct quality on relay");
@@ -1008,14 +1005,14 @@ internal static partial class Program
             right.Video = VideoStatus.Black;
             await Until(() => remote.Video == VideoStatus.Black, "Missing black frame warning");
             await Click(a, remote.OpenPlayer);
-            await Until(() => b.RemoteWindow?.Player?.IsVisible == true, "Missing host player");
-            var player = b.RemoteWindow!.Player!;
+            await Until(() => b.HostPlayer?.IsVisible == true, "Missing host player");
+            var player = b.HostPlayer!;
             Expect(!player.Ready, "A remote command opened a file");
             await Click(a, remote.OpenPlayer);
             await Task.Delay(150);
-            Expect(player == b.RemoteWindow?.Player, "Duplicate player");
-            await Click(b, b.RemoteWindow!.Disconnect);
-            await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Stop did not disconnect both");
+            Expect(player == b.HostPlayer, "Duplicate player");
+            await Click(b, b.StopControl);
+            await Until(() => a.RemoteWindow == null && !b.HostControlsAvailable, "Stop did not disconnect both");
             Expect(!displayB.Active, "Virtual display retained after stop");
             Expect(!player.IsVisible, "Player left open");
             Console.WriteLine("PASS live video reporting, empty player on demand and stop");
@@ -1029,7 +1026,7 @@ internal static partial class Program
             await Click(b, b.RemoteWindow!.Speaker);
             await Until(() => b.RemoteWindow?.SoundStatus.Contains("測試喇叭") == true, "Cannot start sound on reverse call");
             left.Available = false;
-            await Until(() => a.RemoteWindow == null && b.RemoteWindow == null, "Lock did not disconnect");
+            await Until(() => !a.HostControlsAvailable && b.RemoteWindow == null, "Lock did not disconnect");
             Expect(left.Releases == 1, "Inputs not released on lock");
             Expect(left.Audio!.Closed && right.Audio!.Closed, "Lock did not stop audio");
             b.AllowDesktop.IsChecked = false;
@@ -1037,7 +1034,7 @@ internal static partial class Program
             await Task.Delay(3100);
             DoubleClick(a, "測試電腦 B");
             await Until(() => a.RemoteWindow == null, "Pause ignored");
-            Expect(b.RemoteWindow == null && right.Releases == 3, "Unexpected share while paused");
+            Expect(!b.HostControlsAvailable && right.Releases == 3, "Unexpected share while paused");
             // Once the third computer verifies the mailbox, the two non-owner
             // computers can take turns in either direction without the owner.
             await c.ResumeProfile(paired with { Session = null });
@@ -1066,13 +1063,24 @@ internal static partial class Program
             await Until(() => a.RemoteWindow == null, "Busy client accepted second call");
             Expect(c.RemoteWindow?.HasFrame == true, "Busy rejection interrupted original call");
             await Click(c, c.RemoteWindow!.Disconnect);
-            await Until(() => b.RemoteWindow == null && c.RemoteWindow == null, "Viewer stop did not end session");
+            await Until(() => !b.HostControlsAvailable && c.RemoteWindow == null, "Viewer stop did not end session");
+            b.WindowState = WindowState.Minimized;
+            await Until(() => b.InTray && !b.IsVisible, "Host did not minimize before request");
+            await Connect(c, b, "測試電腦 B", right);
+            Expect(b.InTray && !b.IsVisible && b.RemoteWindow == null, "Sharing opened a host window");
+            b.TrayStopControl!.PerformClick();
+            await Until(() => !b.HostControlsAvailable && c.RemoteWindow == null, "Tray stop did not end session");
+            Expect(b.InTray && !b.IsVisible && !b.TrayStopControl.Available && !b.TrayStopSound!.Available,
+                "Tray controls not reset after stop");
+            b.RestoreWindow();
+            Expect(!b.InTray && b.IsVisible && !b.SharingPanel.IsVisible, "Sharing status survived disconnect");
+            Console.WriteLine("PASS incoming call while minimized, tray stop and restore without a floating host window");
             // Pausing inbound control must still allow outgoing calls.
             b.AllowDesktop.IsChecked = false;
             b.AllowDesktop.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             await Connect(b, c, "Code only", third);
             await service.Logout(previous);
-            await Until(() => c.RemoteWindow == null, "Remote client exit did not stop sharing");
+            await Until(() => !c.HostControlsAvailable && b.RemoteWindow == null, "Remote client exit did not stop sharing");
             Expect(third.Releases == 1, "Held keys not released after disconnect");
             Expect(!(await service.Me(admin)).Devices.Single(d => d.Id == member.Current).DesktopEnrolled, "Logout retained grant");
             Console.WriteLine("PASS two-way desktop, old sessions without re-login or mail, logout revoked, WPF double-click, JPEG, keyboard, wheel, stop, lock, pause, disconnect, backup denial, owner preservation, non-owner pair both ways, busy rejection");

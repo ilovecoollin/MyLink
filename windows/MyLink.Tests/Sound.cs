@@ -80,9 +80,8 @@ internal static partial class Program
     private static async Task VerifySound(MainWindow viewer, MainWindow host, FakeSurface local, FakeSurface peer)
     {
         var window = viewer.RemoteWindow!;
-        var shared = host.RemoteWindow!;
         await Until(() => window.Speaker.IsEnabled, "Missing sound support");
-        Expect(!window.Listening && shared.StopSound.Visibility != Visibility.Visible &&
+        Expect(!window.Listening && host.StopSound.Visibility != Visibility.Visible &&
             local.Audio is not { Closed: false } && peer.Audio is not { Closed: false }, "Sound started without a click");
 
         peer.NoOutput = true;
@@ -94,7 +93,8 @@ internal static partial class Program
         await Until(() => window.SoundStatus.Contains("測試喇叭"), "Missing audio endpoint confirmation");
         var source = peer.Audio!;
         var sink = local.Audio!.Sink!;
-        Expect(shared.StopSound.Visibility == Visibility.Visible && window.Listening, "No visible sound sharing state");
+        Expect(host.StopSound.IsVisible && host.TrayStopSound!.Available &&
+            host.SharingLabel.Text.Contains("聲音") && window.Listening, "No visible sound sharing state");
         var test = new Tone();
         var raw = new byte[RemoteSound.Bytes / 2];
         for (int i = 0; i < 8; ++i)
@@ -106,7 +106,7 @@ internal static partial class Program
         Expect(HasTone(sink), "Remote output did not match 750 Hz");
         await Click(viewer, window.Speaker);
         Expect(!window.Listening && sink.Buffered == 0 && !HasTone(sink), "Muted playback retained samples");
-        await Until(() => source.Closed && shared.StopSound.Visibility != Visibility.Visible, "Host still capturing");
+        await Until(() => source.Closed && host.StopSound.Visibility != Visibility.Visible, "Host still capturing");
         await Click(viewer, window.Speaker);
         await Until(() => window.SoundStatus.Contains("測試喇叭"), "Unmute failed");
         source.Emit!(raw, raw.Length);
@@ -166,10 +166,19 @@ internal static partial class Program
     private static async Task VerifyHostStop(MainWindow viewer, MainWindow host, FakeSurface local, FakeSurface peer)
     {
         var window = viewer.RemoteWindow!;
-        var shared = host.RemoteWindow!;
-        await Click(host, shared.StopSound);
+        if (window.Direct)
+        {
+            host.WindowState = WindowState.Minimized;
+            await Until(() => host.InTray && !host.IsVisible, "Missing tray while sharing audio");
+            Expect(host.HostControlsAvailable && host.TrayStopSound!.Available, "Tray missing audio control");
+            host.TrayStopSound!.PerformClick();
+            host.RestoreWindow();
+        }
+        else await Click(host, host.StopSound);
         await Until(() => !window.Speaker.IsEnabled && !window.Listening && local.Audio!.Closed, "Host stop lost");
-        Expect(peer.Audio!.Closed && viewer.RemoteWindow == window, "Stop should leave video running");
+        Expect(peer.Audio!.Closed && viewer.RemoteWindow == window && host.HostControlsAvailable &&
+            !host.TrayStopSound!.Available && !host.StopSound.IsVisible &&
+            !host.SharingLabel.Text.Contains("聲音"), "Stop should leave only video running");
         Console.WriteLine($"PASS Opus 48 kHz stereo, output failure, speaker toggle, host stop and cleanup, direct={window.Direct}");
     }
 }

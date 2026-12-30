@@ -66,7 +66,7 @@ public partial class MainWindow : Window
             if (busy || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => { DisposeTray(); updateTimer.Stop(); this.wizard.Dispose(); Stop(); };
+        Closed += (_, _) => { updateTimer.Stop(); this.wizard.Dispose(); Stop(); DisposeTray(); };
     }
 
     private async void FirstLoad(object sender, RoutedEventArgs e)

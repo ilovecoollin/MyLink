@@ -23,7 +23,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? live;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Pairing? pairing;
-    private string? pendingName;
+    private string? pendingName, verifiedAddress;
     private const string PairExpired = "配對碼已過期，請重新產生。";
     private bool busy, corrupt, synced;
     private bool emailEnabled;
@@ -51,12 +51,13 @@ public partial class MainWindow : Window
             if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } surface })
                 surface.RenderMode = RenderMode.SoftwareOnly;
         };
-        if (this.wizard.Installed)
+        if (this.wizard.Available)
         {
             SetupButton.Visibility = ManageButton.Visibility = Visibility.Visible;
-            SetupNote.Text = "第一次使用可在瀏覽器建立個人服務。部署期間請保持 MyLink 開啟。";
+            SetupNote.Text = "可在瀏覽器建立個人服務。部署期間請保持 MyLink 開啟，驗證成功後會自動填入網址。";
             this.wizard.Verified += DeploymentReady;
         }
+        else NewServiceButton.Tag = "此版本未包含部署精靈。請使用 MyLink 完整安裝檔。";
         Icon = (ImageSource)Resources["Mark"];
         timer.Tick += (_, _) => UpdateClock();
         VersionLabel.Text = "Windows   /   v" + SoftwareUpdate.Current;
@@ -76,7 +77,11 @@ public partial class MainWindow : Window
         await Start(App.OpenSetup);
     }
 
-    private async void SetupClick(object sender, RoutedEventArgs e) => await OpenWizard();
+    private async void SetupClick(object sender, RoutedEventArgs e)
+    {
+        if (sender == NewServiceButton && wizard.Available) Settings();
+        await OpenWizard();
+    }
 
     private Task OpenWizard() => Run(async () =>
     {
@@ -84,10 +89,11 @@ public partial class MainWindow : Window
         try { launch(uri); }
         catch { throw new ClientError("無法開啟瀏覽器。請檢查 Windows 預設瀏覽器後重試。"); }
         Notice("請在瀏覽器完成部署，並保持 MyLink 開啟。可先選「只做本機演練」。");
-    }, "開啟部署精靈中…");
+    }, wizard.Installed ? "開啟部署精靈中…" : "正在準備本機部署精靈，請稍候…");
 
     internal void DeploymentReady(string address)
     {
+        if (saved == null && !corrupt) verifiedAddress = address;
         if (busy || AddressPage.Visibility != Visibility.Visible) return;
         if (string.IsNullOrWhiteSpace(AddressBox.Text)) AddressBox.Text = address;
         Notice(AddressBox.Text == address
@@ -138,7 +144,7 @@ public partial class MainWindow : Window
     private void Page(StackPanel panel)
     {
         if (panel != DevicesPage) EndDesktop();
-        foreach (var page in new[] { AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
+        foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
         AccountActions.Visibility = VisibleIf(panel == DevicesPage);
         Scroll.ScrollToTop();
@@ -183,6 +189,11 @@ public partial class MainWindow : Window
             Notice("無法解開已儲存的設定。請使用原 Windows 帳戶，或清除本機設定後重新配對。", true);
             return;
         }
+        if (profile == null && !openSetup)
+        {
+            Welcome();
+            return;
+        }
         await ResumeProfile(profile);
         if (openSetup) await OpenWizard();
     }
@@ -194,11 +205,23 @@ public partial class MainWindow : Window
         if (profile != null) await Connect(profile.Address);
     }
 
+    private void Welcome()
+    {
+        Stop();
+        Page(WelcomePage);
+        Section.Text = "首次使用";
+        SideTitle.Text = "連結你的電腦";
+        SideNote.Text = "每個人只需部署一次。換到另一台電腦時，使用原本的服務網址就能登入。";
+    }
+
+    private void BackToWelcome(object sender, RoutedEventArgs e) => Welcome();
+
     private void Settings()
     {
         Stop();
         Page(AddressPage);
-        AddressBox.Text = saved?.Address ?? "";
+        AddressBox.Text = saved?.Address ?? verifiedAddress ?? "";
+        WelcomeBackButton.Visibility = VisibleIf(saved == null && !corrupt);
         InspectButton.IsEnabled = !corrupt;
         ResumeButton.Visibility = VisibleIf(saved != null);
         ForgetButton.Visibility = VisibleIf(saved != null || corrupt);
@@ -312,7 +335,7 @@ public partial class MainWindow : Window
                 OwnerKey.Text = state.LoginKey;
             }
             else ShowDevices(state);
-            try { store.Save(profile); saved = profile; }
+            try { store.Save(profile); saved = profile; verifiedAddress = null; }
             catch
             {
                 Notice("已登入，但無法儲存本機設定，請先保存金鑰。關閉後須重新登入。", true);
@@ -458,7 +481,8 @@ public partial class MainWindow : Window
             store.Forget();
             saved = null;
             corrupt = false;
-            Settings();
+            verifiedAddress = null;
+            Welcome();
         }
         catch (Exception ex) { Notice(Explain(ex), true); }
     }

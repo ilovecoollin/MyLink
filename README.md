@@ -1,6 +1,6 @@
 # MyLink Personal ｜ Email 登入與遠端桌面
 
-**v0.2.23 首次安裝**　一般教師直接按「安裝」即可。預設只安裝 MyLink Windows 用戶端。管理者需要建立或更新服務時，再自行勾選「Cloudflare 部署精靈」。
+**v0.2.24 首次使用**　安裝時無須選擇元件。第一次開啟 MyLink，可選「已經部署」、「尚未部署」或「我收到同事邀請」。已有本機設定的電腦會沿用原服務。
 
 **v0.2.22 Windows 自動安裝更新**　按「檢查更新」並確認下載，驗證通過後 MyLink 會自動關閉、更新並重新開啟。既有的 Cloudflare 部署精靈會保留，未安裝的電腦也不會加裝。從 v0.2.21 更新即可使用。
 
@@ -16,7 +16,7 @@
 
 **v0.2.14 遠端聲音**　兩端更新後，移到遠端視窗上緣，點工具列的喇叭即可播放被控端的系統聲音，再點一次關閉。每次連線預設關閉，支援直連與雲端中繼。會分享預設播放裝置上的所有聲音，包含通知音，麥克風不會開啟。[操作與疑難排解](docs/windows-client.md#遠端聲音)
 
-**v0.2.23 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.24 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 **區網影片加速**　使用 WGC 並建立區網或跨子網直連時，可自動啟用 H.265 或 H.264 硬體編解碼。點工具列上的連線狀態查看實際編碼、幀率和各階段耗時。[影片與連線品質](docs/windows-client.md#中文輸入影片與連線品質)
 
@@ -38,9 +38,9 @@
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.23](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.23/MyLink-Setup-0.2.23-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.23)
+**[下載 Windows x64 安裝程式 v0.2.24](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.24/MyLink-Setup-0.2.24-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.24)
 
-開啟 `MyLink-Setup-0.2.23-win-x64.exe`，直接按「安裝」即可使用用戶端。若勾選「Cloudflare 部署精靈」，完成安裝時可直接開啟精靈，不必另外安裝 Node.js 或執行批次檔。Windows 版與網頁版共用同一份裝置清單。
+開啟 `MyLink-Setup-0.2.24-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。Windows 版與網頁版共用同一份裝置清單。
 
 已安裝 v0.1.5 以上版本，可在每台電腦按「檢查更新」取得已發佈的版本。要使用閒置設定，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.21，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
@@ -68,17 +68,18 @@
 
 ## 準備個人服務
 
-![Windows 用戶端設定個人網址](docs/windows-start.png)
+![MyLink 首次使用的三個選項](docs/windows-welcome.png)
 
 | 你目前的狀態 | 接下來的操作 |
 |---|---|
-| 需要建立個人服務 | 在管理服務的電腦勾選「Cloudflare 部署精靈」並安裝，先選「只做本機演練」。通過後再登入 Cloudflare。[部署與驗收指南](docs/personal-setup.md) |
-| 已有網址或只想接受邀請 | 直接按「安裝」，開啟 MyLink 後填入網址或按「我收到同事邀請」 |
+| 已有個人服務 | 選「已經部署」，貼上自己的服務網址，按「檢查網址」後登入或配對 |
+| 需要建立個人服務 | 選「尚未部署」自動開啟本機部署精靈，先選「只做本機演練」。通過後再登入 Cloudflare。[部署與驗收指南](docs/personal-setup.md) |
+| 只想接受邀請 | 選「我收到同事邀請」，貼上同事傳來的完整邀請連結 |
 | 已使用舊版個人服務 | 原裝置管理仍可使用。開啟 Email 登入前先用 [部署精靈更新既有服務](docs/personal-setup.md)，沿用原帳號與網址 |
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.23 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.24 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -131,7 +132,7 @@ npm run dev
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
 - 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
-- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.23 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
+- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。v0.2.24 的連線協調與雲端中繼會使用個人 Worker 及 Durable Object，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。僅有配對碼無法使用遠端桌面。在學校使用前請確認服務商的資料保存、位置和資安規範。
 
 ## 驗證
@@ -142,7 +143,7 @@ npm run dev
 
 在 Windows 上執行 `npm ci`，再分別執行 `npm run check`、`npm run windows:check` 和 `npx playwright test --config playwright.isolation.config.ts`。Windows 整合測試需要 .NET 10 SDK、Edge 與本機連接埠 8797、8798，涵蓋原生 UI、服務切換、識別碼變更、連線恢復與瀏覽器配對。執行 `npm run windows:publish` 可產生並離線檢查 Windows 單檔版，打包需另裝 Visual Studio 的 MSVC x64 工具及 Windows SDK。
 
-發行前另執行 `npm run installer:build` 與 `npm run installer:check`。安裝測試會在獨立暫存目錄驗證只裝用戶端、加裝部署精靈、離線演練、關閉精靈及解除安裝。
+發行前另執行 `npm run installer:build` 與 `npm run installer:check`。安裝測試會在獨立暫存目錄驗證首次啟動的三個選項、精靈解壓、離線演練、舊版升級及解除安裝。
 
 `npm run check` 依序執行型別檢查、建置、Playwright 測試、部署精靈測試及 Wrangler 部署演練。測試使用本機 8791、8794 及隔離的測試資料。Windows 預設用 Edge，也可在 PowerShell 設 `$env:MYLINK_BROWSER = "chrome"`。測試會重建 `dist`，若同時開著本機版，開發伺服器可能重新載入。
 

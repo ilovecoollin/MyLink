@@ -40,7 +40,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,22));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,23));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -79,11 +79,37 @@ internal static partial class Program
     private static async Task Installed(string folder)
     {
         using var wizard = new DeploymentWizard(Path.Combine(folder, "Deploy"));
+        bool installed = wizard.Installed;
         Uri? opened = null;
-        var view = new MainWindow(new ProfileStore(Path.Combine(folder, "unused.dat")),
+        var store = new ProfileStore(Path.Combine(folder, "unused.dat"));
+        var view = new MainWindow(store,
             _ => throw new InvalidOperationException("Unexpected network connection"), wizard, uri => opened = uri);
-        await view.Start(true);
-        Expect(view.SetupButton.Visibility == Visibility.Visible && opened != null, view.Message.Text);
+        await view.Start();
+        Expect(view.WelcomePage.Visibility == Visibility.Visible && wizard.Available &&
+            view.AddressPage.Visibility == Visibility.Collapsed && opened == null, "Missing welcome");
+        Preview(view, "windows-welcome");
+        await Click(view, view.WelcomeGuestButton);
+        Expect(view.ReceivedInvite.Visibility == Visibility.Visible && view.CollabPage.Visibility == Visibility.Visible &&
+            view.InviteBox.Text == "" && view.CollabModes.Visibility == Visibility.Collapsed, "Direct guest path");
+        Preview(view, "windows-welcome-guest");
+        await Click(view, view.ReturnButton);
+        Expect(view.WelcomePage.Visibility == Visibility.Visible, "Guest did not return to welcome");
+        await Click(view, view.ExistingServiceButton);
+        Expect(view.AddressPage.Visibility == Visibility.Visible && view.WelcomePage.Visibility == Visibility.Collapsed &&
+            view.AddressBox.Text == "" && view.InspectButton.IsEnabled, "Existing service path");
+        Preview(view, "windows-address");
+        await Click(view, view.GuestButton);
+        await Click(view, view.ReturnButton);
+        Expect(view.AddressPage.Visibility == Visibility.Visible, "Wrong return target");
+        await Click(view, view.WelcomeBackButton);
+        Expect(view.WelcomePage.Visibility == Visibility.Visible && opened == null && wizard.Installed == installed,
+            "Guest and existing service must not open or extract the wizard");
+        Console.WriteLine("PASS first launch, existing service, guest invitation and return routes");
+        await Click(view, view.NewServiceButton);
+        Expect(view.AddressPage.Visibility == Visibility.Visible && view.SetupButton.Visibility == Visibility.Visible &&
+            wizard.Installed && opened != null && opened.IsLoopback, view.Message.Text);
+        Preview(view, "windows-wizard-started");
+        Console.WriteLine("PASS automatic local wizard launch, previously extracted = " + installed);
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
         var origin = opened!.GetLeftPart(UriPartial.Authority);
         Expect((await http.GetStringAsync(origin)).Contains("Cloudflare 部署精靈"), "Missing wizard HTML");
@@ -109,11 +135,24 @@ internal static partial class Program
         catch (HttpRequestException) { }
         Console.WriteLine("PASS installed WPF wizard launch, reuse, offline Wrangler deployment, address and shutdown");
 
-        var preview = new MainWindow(new ProfileStore(Path.Combine(folder, "unused.dat")),
-            _ => throw new InvalidOperationException(), wizard);
-        await preview.Start();
-        Preview(preview, "windows-installed");
-        preview.Close();
+        var profile = new Profile(address, Guid.NewGuid(), new string('b', 43), new string('a', 43));
+        store.Save(profile);
+        bool attempted = false;
+        var offline = new MainWindow(store, _ => { attempted = true; throw new ClientError("offline"); },
+            new DeploymentWizard(Path.Combine(folder, "Deploy")), _ => throw new InvalidOperationException());
+        await offline.Start();
+        Expect(attempted && offline.AddressBox.Text == address && offline.WelcomePage.Visibility == Visibility.Collapsed &&
+            offline.WelcomeBackButton.Visibility == Visibility.Collapsed && offline.Message.Text == "offline" &&
+            store.Read() == profile, "Offline profile must bypass setup and keep credentials");
+        offline.Close();
+        File.WriteAllText(Path.Combine(folder, "unused.dat"), "invalid");
+        var corrupt = new MainWindow(store, _ => throw new InvalidOperationException());
+        await corrupt.Start();
+        Expect(corrupt.WelcomePage.Visibility == Visibility.Collapsed && !corrupt.InspectButton.IsEnabled &&
+            corrupt.ForgetButton.Visibility == Visibility.Visible, "Damaged profile was treated as first run");
+        corrupt.Close();
+        store.Forget();
+        Console.WriteLine("PASS offline and damaged profiles never fall through to onboarding");
     }
 
     private static async Task Denied(Func<Task> operation, int status)
@@ -123,9 +162,9 @@ internal static partial class Program
         throw new InvalidOperationException($"Expected rejection with {status}");
     }
 
-    private static async Task Until(Func<bool> complete, string reason)
+    private static async Task Until(Func<bool> complete, string reason, int attempts = 160)
     {
-        for (int i = 0; i < 160; ++i)
+        for (int i = 0; i < attempts; ++i)
         {
             if (complete()) return;
             await Task.Delay(50);
@@ -137,7 +176,7 @@ internal static partial class Program
     {
         Expect(button.IsEnabled, $"Unexpected disabled button {button.Name}");
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        await Until(() => view.Body.IsEnabled, button.Name + " timed out");
+        await Until(() => view.Body.IsEnabled, button.Name + " timed out", button == view.NewServiceButton ? 900 : 160);
     }
 
     // Render the local XAML into an image offline. No capture of the user's desktop.
@@ -216,6 +255,7 @@ internal static partial class Program
         try
         {
             await view.Start();
+            await Click(view, view.ExistingServiceButton);
             view.AddressBox.Text = cloud.Address;
             await Click(view, view.InspectButton);
             Expect(view.EmailOption.IsChecked == true, "Email should be the first option: " + view.Message.Text);
@@ -379,6 +419,8 @@ internal static partial class Program
         var store = new ProfileStore(file);
         var view = new MainWindow(store, s => s == b.Address ? b : a);
         await view.Start();
+        Expect(view.WelcomePage.Visibility == Visibility.Visible, "Fresh profile must open welcome");
+        await Click(view, view.ExistingServiceButton);
         Preview(view, "windows-start");
         view.AddressBox.Text = a.Address;
         await Click(view, view.InspectButton);
@@ -487,6 +529,7 @@ internal static partial class Program
         var guestStore = new ProfileStore(Path.Combine("artifacts", $"colleague-{Guid.NewGuid():N}.dat"));
         var guest = new MainWindow(guestStore, s => s == example ? b : a);
         await guest.Start();
+        await Click(guest, guest.ExistingServiceButton);
         guest.AddressBox.Text = a.Address;
         await Click(guest, guest.InspectButton);
         guest.Confirm.IsChecked = true;

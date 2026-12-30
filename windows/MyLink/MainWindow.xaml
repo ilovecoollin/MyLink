@@ -40,6 +40,49 @@
       <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource Blue}"/>
       <Setter Property="Padding" Value="18,12"/>
     </Style>
+    <Style x:Key="StartChoice" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Margin" Value="0,0,0,12"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Frame" Background="White" CornerRadius="12" BorderThickness="1"
+                    BorderBrush="#D6E1F2" Padding="17,16">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="46" Height="46" Background="{TemplateBinding Background}" CornerRadius="12">
+                  <Canvas Width="24" Height="24">
+                    <Path Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8" StrokeLineJoin="Round"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource ChoiceIcon}"/>
+                  </Canvas>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="15,0,10,0" VerticalAlignment="Center">
+                  <TextBlock Text="{TemplateBinding Content}" FontWeight="SemiBold" FontSize="18" Foreground="#172E53"/>
+                  <TextBlock Text="{TemplateBinding Tag}" FontSize="14" FontWeight="Normal" Margin="0,4,0,0"
+                             Foreground="{StaticResource Quiet}" TextWrapping="Wrap" LineHeight="20"/>
+                </StackPanel>
+                <Path Grid.Column="2" Data="M1,1 L7,7 1,13" VerticalAlignment="Center" Stroke="#57729C"
+                      StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Frame" Property="BorderBrush" Value="#779AFF"/>
+                <Setter TargetName="Frame" Property="Background" Value="#F6F9FF"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource Blue}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Frame" Property="Background" Value="#EAF0FF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="Field" TargetType="Control">
       <Setter Property="BorderBrush" Value="#BACAE1"/><Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Background" Value="#FBFCFF"/><Setter Property="Padding" Value="10,9"/>
@@ -153,8 +196,35 @@
           </Border>
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="30,22,30,17">
-              <StackPanel x:Name="AddressPage">
-                <TextBlock Text="設定個人網址" Style="{StaticResource Title}"/>
+              <StackPanel x:Name="WelcomePage" Visibility="Collapsed">
+                <TextBlock Text="歡迎使用 MyLink" Style="{StaticResource Title}"/>
+                <TextBlock Text="你已經在 Cloudflare 部署 MyLink 服務了嗎？" Style="{StaticResource Note}" Margin="0,0,0,22"/>
+                <Button x:Name="ExistingServiceButton" Style="{StaticResource StartChoice}" Click="Change"
+                        Content="已經部署" Tag="輸入已有的 MyLink 服務網址，登入或配對這台電腦。">
+                  <Button.Resources>
+                    <Geometry x:Key="ChoiceIcon">M3,4 H21 V17 H3 Z M12,17 V21 M7,21 H17 M8,10 L11,13 16,8</Geometry>
+                  </Button.Resources>
+                </Button>
+                <Button x:Name="NewServiceButton" Style="{StaticResource StartChoice}" Click="SetupClick"
+                        Content="尚未部署" Tag="開啟 Cloudflare 部署精靈，建立自己的 MyLink 服務。"
+                        Background="#E1F7F2" Foreground="#087C6D">
+                  <Button.Resources>
+                    <Geometry x:Key="ChoiceIcon">M6,19 A5,5 0 0 1 5,9 A7,7 0 0 1 18.5,8.5 A5.3,5.3 0 0 1 18,19 H6 M9,13 H15 M12,10 V16</Geometry>
+                  </Button.Resources>
+                </Button>
+                <Button x:Name="WelcomeGuestButton" Style="{StaticResource StartChoice}" Click="StartCollaboration"
+                        Content="我收到同事邀請" Tag="貼上邀請連結即可核對邀請，無須部署或登入。"
+                        Background="#F1ECFF" Foreground="#7351B5">
+                  <Button.Resources>
+                    <Geometry x:Key="ChoiceIcon">M2,5 H22 V19 H2 Z M2,6 L12,13 22,6</Geometry>
+                  </Button.Resources>
+                </Button>
+              </StackPanel>
+              <StackPanel x:Name="AddressPage" Visibility="Collapsed">
+                <DockPanel>
+                  <Button x:Name="WelcomeBackButton" DockPanel.Dock="Right" Content="返回" Click="BackToWelcome" Visibility="Collapsed"/>
+                  <TextBlock Text="設定個人網址" Style="{StaticResource Title}"/>
+                </DockPanel>
                 <TextBlock Style="{StaticResource Note}" Text="請貼上你的 MyLink 服務網址。檢查相容性時不會送出登入資料。"/>
                 <TextBlock Style="{StaticResource Label}" Text="MyLink 服務網址"/>
                 <TextBox x:Name="AddressBox" AutomationProperties.Name="MyLink 服務網址" MaxLength="200" FontFamily="Consolas" FontSize="16"/>
@@ -165,7 +235,7 @@
                 <Border Style="{StaticResource Card}" Margin="0,24,0,0">
                   <StackPanel>
                     <TextBlock Text="還沒有網址？" FontWeight="Bold" Margin="0,0,0,6"/>
-                    <TextBlock x:Name="SetupNote" Style="{StaticResource Note}" Text="收到同事邀請可直接使用邀請連結。若你是要建立服務的管理者，請重新執行安裝程式並勾選「Cloudflare 部署精靈」。"/>
+                    <TextBlock x:Name="SetupNote" Style="{StaticResource Note}" Text="要建立個人服務，請使用 MyLink 完整安裝檔。收到同事邀請可直接使用邀請連結。"/>
                     <Button x:Name="SetupButton" Content="開啟 Cloudflare 部署精靈" Click="SetupClick" Visibility="Collapsed" Margin="0,12,0,0"/>
                   </StackPanel>
                 </Border>

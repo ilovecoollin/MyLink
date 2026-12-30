@@ -12,7 +12,7 @@ public partial class MainWindow
     private Guid meetingInstance;
     private string? claim, ticket;
     private int generation, ticks;
-    private bool checking;
+    private bool checking, invitedFromWelcome;
 
     private void ResetCollaboration()
     {
@@ -37,12 +37,19 @@ public partial class MainWindow
 
     private void OpenCollaboration()
     {
+        invitedFromWelcome = WelcomePage.Visibility == Visibility.Visible;
         HidePair();
         SecretBox.Clear();
         Page(CollabPage);
         (directory == null ? ReceiveOption : SendOption).IsChecked = true;
         FilePurpose.IsChecked = true;
         ConfigureInvite();
+        if (invitedFromWelcome)
+        {
+            Section.Text = "同事協作";
+            SideTitle.Text = "核對同事邀請";
+            SideNote.Text = "請向同事確認邀請來源。收到邀請的電腦不需要建立 Cloudflare 服務。";
+        }
     }
 
     private void ConfigureInvite()
@@ -61,6 +68,7 @@ public partial class MainWindow
     {
         ResetCollaboration();
         if (directory != null) Page(DevicesPage);
+        else if (invitedFromWelcome) Welcome();
         else Settings();
     }
 

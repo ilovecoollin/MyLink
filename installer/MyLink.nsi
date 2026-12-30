@@ -2,7 +2,6 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
-!include "Sections.nsh"
 !include "x64.nsh"
 !include "Win\COM.nsh"
 
@@ -15,7 +14,6 @@ Name "${APP}"
 OutFile "${OUTFILE}"
 InstallDir "${LOCATION}"
 RequestExecutionLevel user
-; The client and uninstaller can be extracted without inflating the optional tools.
 SetCompressor zlib
 BrandingText "MyLink Personal  ${VERSION}  /  Windows x64"
 VIProductVersion "${VERSION}.0"
@@ -25,20 +23,17 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MyLink Personal"
 
 Var TestMode
-Var FinishAction
 Var DesktopLink
 !define MUI_ABORTWARNING
-!define MUI_PAGE_HEADER_TEXT "選擇這台電腦需要的功能"
-!define MUI_PAGE_HEADER_SUBTEXT "MyLink 會安裝在目前的 Windows 使用者帳戶。"
-!define MUI_COMPONENTSPAGE_TEXT_TOP "一般教師請直接按「安裝」。只有需要建立或更新服務的管理者，才需勾選「Cloudflare 部署精靈」。"
-!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "安裝項目"
-!insertmacro MUI_PAGE_COMPONENTS
+!define MUI_WELCOMEPAGE_TITLE "安裝 MyLink Personal"
+!define MUI_WELCOMEPAGE_TEXT "按「安裝」將 MyLink 安裝在目前的 Windows 使用者帳戶。$\r$\n$\r$\n第一次開啟時，可選擇登入已有的服務、建立個人服務或接受同事邀請。"
+!insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "MyLink 已安裝完成"
 !define MUI_FINISHPAGE_TEXT "之後可從桌面或開始功能表開啟 MyLink Personal。最小化後，按一下通知區的 MyLink 圖示就能回到視窗。$\r$\n$\r$\n安裝不會變更 Cloudflare 帳號。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION Launch
-!define MUI_FINISHPAGE_RUN_TEXT "$FinishAction"
+!define MUI_FINISHPAGE_RUN_TEXT "開啟 MyLink Personal"
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "將移除 MyLink Personal 與已安裝的部署工具，保留個人設定及 Cloudflare 服務。若要清除本機配對設定，請先在 MyLink 完成登出與清除。"
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -84,12 +79,20 @@ Var DesktopLink
 
 Var AutoUpdate
 Var RemoveWizard
+Var PrepareWizard
 Var KeepWizard
 Var ClientTemp
 
-Section "MyLink Windows 用戶端（必要）" Client
-  SectionIn RO
+Section "MyLink Windows 用戶端"
   SetOutPath "$INSTDIR"
+  ; An existing runtime keeps its own matching uninstall manifest on upgrade.
+  ${If} $KeepWizard != "1"
+  ${AndIf} $RemoveWizard != "1"
+    SetCompress off
+    File "${STAGE}\Deploy.zip"
+    SetCompress auto
+    File "${STAGE}\Deploy.sha256"
+  ${EndIf}
   ; Extract to the same volume first. Never truncate a working client on
   ; a failed download extraction, a full disk or a slow process shutdown.
   ClearErrors
@@ -112,13 +115,15 @@ Section "MyLink Windows 用戶端（必要）" Client
   File "${STAGE}\Graphics-LICENSE.txt"
   File "${STAGE}\Audio-LICENSE.txt"
   File "${STAGE}\dotnet-*.txt"
-  StrCpy $FinishAction "開啟 MyLink，填入服務網址或接受邀請"
-SectionEnd
-
-Section /o "Cloudflare 部署精靈" Wizard
-  SetOutPath "$INSTDIR\Deploy"
-  File /r "${STAGE}\Deploy\*.*"
-  StrCpy $FinishAction "開啟 MyLink 並在瀏覽器啟動部署精靈"
+  ${If} $PrepareWizard == "1"
+    ClearErrors
+    ExecWait '"$INSTDIR\MyLink.exe" --prepare-wizard' $0
+    IfErrors prepareFailed
+    StrCmp $0 0 prepared
+    prepareFailed:
+      Abort "無法準備 Cloudflare 部署精靈。"
+    prepared:
+  ${EndIf}
 SectionEnd
 
 Section -Finish
@@ -126,7 +131,6 @@ Section -Finish
   ; The original uninstaller knows the exact hashed assets of the retained wizard.
   ${If} $KeepWizard != "1"
   ${OrIf} $RemoveWizard == "1"
-  ${OrIf} ${SectionIsSelected} ${Wizard}
   ${OrIfNot} ${FileExists} "$INSTDIR\Uninstall-MyLink.exe"
     WriteUninstaller "$INSTDIR\Uninstall-MyLink.exe"
   ${EndIf}
@@ -138,6 +142,8 @@ Section -Finish
     CreateShortCut "$DesktopLink" "$INSTDIR\MyLink.exe" "" "$INSTDIR\MyLink.exe" 0
   ${EndIf}
   ${If} $RemoveWizard == "1"
+    Delete "$INSTDIR\Deploy.zip"
+    Delete "$INSTDIR\Deploy.sha256"
     IfFileExists "$INSTDIR\Deploy\setup\installed.mjs" 0 skipCleanup
     RMDir "$INSTDIR\Deploy\.wrangler\tmp"
     !include "${STAGE}\remove.nsh"
@@ -205,10 +211,8 @@ Function .onInit
   ${If} ${FileExists} "$INSTDIR\Deploy\node.exe"
   ${AndIf} ${FileExists} "$INSTDIR\Deploy\setup\installed.mjs"
     StrCpy $KeepWizard "1"
-    SectionSetText ${Wizard} "Cloudflare 部署精靈（已安裝，勾選以更新）"
   ${EndIf}
   ${If} $AutoUpdate == "1"
-    !insertmacro UnselectSection ${Wizard}
     SetSilent silent
   ${ElseIf} ${Silent}
     ${GetParameters} $0
@@ -221,7 +225,8 @@ Function .onInit
       ClearErrors
       ${GetOptions} $0 "/WITHWIZARD" $1
       ${IfNot} ${Errors}
-        !insertmacro SelectSection ${Wizard}
+        StrCpy $PrepareWizard "1"
+        StrCpy $KeepWizard "0"
       ${EndIf}
     ${EndIf}
   ${ElseIf} $TestMode == "1"
@@ -246,20 +251,8 @@ Function .onInstFailed
   ${EndIf}
 FunctionEnd
 
-!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${Client} "每台電腦都要安裝。使用自己的服務網址配對電腦，或接受同事的協作邀請。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${Wizard} "勾選可安裝或更新部署精靈。若已安裝，未勾選也會保留原有精靈。"
-!insertmacro MUI_FUNCTION_DESCRIPTION_END
-
 Function Launch
   ${If} $TestMode == "1"
-  ${AndIf} ${SectionIsSelected} ${Wizard}
-    SetErrorLevel 1
-    Return
-  ${EndIf}
-  ${If} ${SectionIsSelected} ${Wizard}
-    Exec '"$INSTDIR\MyLink.exe" --setup'
-  ${ElseIf} $TestMode == "1"
     ; Exercise the packaged restart without reading a real user profile.
     ExecWait '"$INSTDIR\MyLink.exe" --check-package' $0
     FileOpen $1 "$TEMP\restart.txt" w
@@ -314,6 +307,8 @@ Section "Uninstall"
   RMDir "$INSTDIR\Deploy\.wrangler\tmp"
   !include "${STAGE}\remove.nsh"
   noTools:
+  Delete "$INSTDIR\Deploy.zip"
+  Delete "$INSTDIR\Deploy.sha256"
   Delete "$INSTDIR\dotnet-LICENSE.txt"
   Delete "$INSTDIR\Graphics-LICENSE.txt"
   Delete "$INSTDIR\Audio-LICENSE.txt"

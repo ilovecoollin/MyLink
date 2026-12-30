@@ -25,6 +25,8 @@ const folder = join(root, "MyLink Personal")
 const client = join(folder, "MyLink.exe")
 const shortcut = join(root, "Desktop", "MyLink Personal.lnk")
 const deploy = join(folder, "Deploy")
+const bundle = join(folder, "Deploy.zip")
+const checksum = join(folder, "Deploy.sha256")
 const test = resolve("windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.exe")
 const env = { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: root, APPDATA: root }
 for (const key of Object.keys(env))
@@ -61,6 +63,7 @@ const uninstall = async () => {
   assert.ok(!existsSync(client))
   assert.ok(!existsSync(join(folder, "Audio-LICENSE.txt")))
   assert.ok(!existsSync(join(deploy, "node.exe")))
+  assert.ok(!existsSync(bundle) && !existsSync(checksum), "Wizard bundle left behind")
 }
 
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
@@ -95,15 +98,24 @@ console.log("Testing installer in", root)
 const profile = join(root, "MyLink", "Client", "personal.dat")
 mkdirSync(dirname(profile), { recursive: true })
 writeFileSync(profile, "preserve")
-// With no component switches /S uses the same initial selection as the UI.
+assert.doesNotMatch(readFileSync("installer/MyLink.nsi", "utf8"), /!insertmacro\s+MUI_PAGE_COMPONENTS/i)
 install()
-assert.ok(!existsSync(deploy), "Default install added the deployment wizard")
-console.log("PASS fresh install defaults to the Windows client only")
+assert.ok(!existsSync(deploy), "Installing the client should not extract the wizard")
+assert.equal(readFileSync(checksum, "utf8"), digest(bundle))
+console.log("PASS fresh install without a components page, wizard is compressed")
+const originalHash = readFileSync(checksum)
+writeFileSync(checksum, "0".repeat(64))
+assert.throws(() => run(client, ["--prepare-wizard"]), (error) => error.status === 1)
+assert.ok(!existsSync(deploy), "Invalid wizard was extracted")
+writeFileSync(checksum, originalHash)
+console.log("PASS damaged wizard package rejected before extraction")
 upgrade(false, false)
 upgrade(true, false)
 rmSync(shortcut)
-install("/WITHWIZARD")
-console.log("PASS explicit wizard install and desktop shortcut repair")
+install()
+assert.ok(!existsSync(deploy))
+run(test, ["--installed", folder])
+console.log("PASS on-demand extraction and desktop shortcut repair")
 for (const path of [
   "node.exe",
   "node_modules/@napi-rs/keyring-win32-x64-msvc/package.json",
@@ -133,29 +145,31 @@ for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
 assert.ok(!existsSync(folder), "Unexpected files left after removing the full install")
 assert.equal(readFileSync(profile, "utf8"), "preserve")
 console.log("PASS full uninstall, clean installation directory and preserved profile")
-// When the previous official release is available, also cover its real wizard,
-// executable and release-specific cleanup manifest in this isolated account.
-for (const [previous, sha256, legacy] of [
-  ["0.2.21", "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47", true],
-  ["0.2.22", "6d7bb02d267b81a90b33efd34ce96c3ee490072aec19533968ce121d15b6b557", false],
+// Exercise both the existing wizard and client-only upgrade paths.
+for (const [previous, sha256, legacy, hasWizard] of [
+  ["0.2.21", "6e0751c985daa2ca8a094d96bb7c821d34e61f04cf04347815156f801ef84c47", true, true],
+  ["0.2.22", "6d7bb02d267b81a90b33efd34ce96c3ee490072aec19533968ce121d15b6b557", false, true],
+  ["0.2.23", "62a074dddd0f214ce27b5e0d844ee6eb6d41d0e8cdaecd4c527c239bb713cb22", false, false],
 ]) {
   const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
   if (!existsSync(prior)) continue
   assert.equal(digest(prior), sha256)
   run(prior, ["/S", "/TEST"])
   assert.notEqual(digest(client), expected)
-  upgrade(legacy, true)
+  upgrade(legacy, hasWizard)
+  assert.equal(existsSync(bundle), !hasWizard, "Unexpected bundle on upgrade")
   run(test, ["--installed", folder])
   await uninstall()
   for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
   assert.ok(!existsSync(folder), "Previous wizard assets not uninstalled")
-  console.log("PASS v%s upgrade, preserved wizard launch and uninstall", previous)
+  console.log("PASS v%s upgrade, wizard launch and uninstall", previous)
 }
 install("/WITHWIZARD")
 assert.ok(existsSync(join(deploy, "node.exe")), "Missing wizard on explicit fresh install")
 console.log("PASS fresh install with administrator opt-in")
 install("/CLIENTONLY")
 assert.ok(!existsSync(deploy), "Changing to client-only left deployment tools behind")
+assert.ok(!existsSync(bundle) && !existsSync(checksum))
 const keep = join(folder, "unrelated.txt")
 writeFileSync(keep, "test")
 writeFileSync(shortcut, "replaced shortcut")

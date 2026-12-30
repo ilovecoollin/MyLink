@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -11,14 +13,63 @@ internal sealed class DeploymentWizard(string directory) : IDisposable
     private Process? child;
     private Uri? local;
     private string Runtime => Path.Combine(directory, "node.exe");
-    public bool Installed => File.Exists(Runtime) && File.Exists(Path.Combine(directory, "setup", "installed.mjs"));
+    private string Bundle => directory + ".zip";
+    private string Checksum => directory + ".sha256";
+    private static bool Ready(string path) => File.Exists(Path.Combine(path, "node.exe")) &&
+        File.Exists(Path.Combine(path, "setup", "installed.mjs"));
+    public bool Installed => Ready(directory);
+    public bool Available => Installed || (File.Exists(Bundle) && File.Exists(Checksum));
     public event Action<string>? Verified;
+
+    // The installer ships the tools compressed. Merely opening MyLink, signing
+    // in or checking an invitation never extracts or starts the Node runtime.
+    internal void Prepare(bool refresh = false)
+    {
+        if (!refresh && Installed) return;
+        if (!File.Exists(Bundle) || !File.Exists(Checksum))
+            throw new ClientError("找不到部署精靈。請先關閉 MyLink，再執行完整安裝檔。");
+        string staging = directory + "-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var input = File.OpenRead(Bundle))
+            {
+                if (new FileInfo(Checksum).Length != 64 ||
+                    !Convert.ToHexString(SHA256.HashData(input)).Equals(File.ReadAllText(Checksum), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException();
+                input.Position = 0;
+                ZipFile.ExtractToDirectory(input, staging);
+            }
+            if (!Ready(staging) || !File.Exists(Path.Combine(staging, ".wrangler", "setup-ui", "index.html")))
+                throw new InvalidDataException();
+            // Publish a complete first install in one rename. Only the explicit
+            // administrative refresh may replace files in an existing wizard.
+            if (refresh && Directory.Exists(directory))
+            {
+                foreach (var file in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
+                {
+                    string to = Path.Combine(directory, Path.GetRelativePath(staging, file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Move(file, to, true);
+                }
+            }
+            else Directory.Move(staging, directory);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new ClientError("無法準備部署精靈。請確認磁碟空間與寫入權限，或重新執行完整安裝檔。");
+        }
+        finally
+        {
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     public async Task<Uri> Start()
     {
         if (child is { HasExited: false } && local != null) return local;
         Dispose();
-        if (!Installed) throw new ClientError("請重新執行安裝程式並勾選「Cloudflare 部署精靈」。");
+        if (!Installed) await Task.Run(() => Prepare());
         var info = new ProcessStartInfo(Runtime)
         {
             WorkingDirectory = directory,

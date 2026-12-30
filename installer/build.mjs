@@ -164,6 +164,19 @@ function manifest(path) {
 }
 manifest("Deploy")
 writeFileSync(join(stage, "remove.nsh"), "\uFEFF" + lines.join("\r\n") + "\r\n")
+// Keep the offline wizard compressed until the teacher explicitly opens it.
+// ZipFile includes the prebuilt .wrangler directories and empty directories.
+run(
+  join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  [
+    "-NoProfile", "-NonInteractive", "-Command",
+    "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+      "[IO.Compression.ZipFile]::CreateFromDirectory('Deploy','Deploy.zip')",
+  ],
+  stage,
+)
+const bundleHash = createHash("sha256").update(readFileSync(join(stage, "Deploy.zip"))).digest("hex")
+writeFileSync(join(stage, "Deploy.sha256"), bundleHash)
 console.log("Compiling", output)
 run(nsis, [
   "/V2",

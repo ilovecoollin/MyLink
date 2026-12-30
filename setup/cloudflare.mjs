@@ -308,7 +308,7 @@ export function makeCloud({ invoke = cli, request = fetch, wait = pause, prebuil
         await access(join(root, "worker", "index.ts"))
         return
       } catch {
-        throw new SetupError("部署檔案不完整，請重跑 MyLink 安裝程式，勾選「Cloudflare 部署精靈」。")
+        throw new SetupError("部署檔案不完整，請關閉 MyLink，再使用完整安裝檔修復部署精靈。")
       }
     }
     try {

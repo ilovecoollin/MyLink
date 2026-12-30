@@ -10,6 +10,13 @@ internal static class Launcher
     {
         // Do not initialize WPF or load the user's profile in the display helper.
         if (args is ["--display-helper", ..]) return DisplayLink.Run(args);
+        if (args is ["--prepare-wizard"])
+        {
+            // Compatibility with /S /WITHWIZARD. No profile, browser or cloud access.
+            using var wizard = new DeploymentWizard(System.IO.Path.Combine(AppContext.BaseDirectory, "Deploy"));
+            try { wizard.Prepare(refresh: true); return 0; }
+            catch (ClientError) { return 1; }
+        }
         var app = new App();
         app.InitializeComponent();
         return app.Run();

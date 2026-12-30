@@ -238,7 +238,7 @@ public partial class MainWindow
         if (current.Quick)
             window.ShowSound(false, false, current.AllowsSound
                 ? "無人值守的遠端聲音需要兩端都更新至 v0.2.29 以上。"
-                : "一般快速協助不分享聲音。");
+                : "一般 ID 連線不分享聲音。");
         if (current.ViewOnly) window.Title += "（僅觀看）";
         window.Icon = Icon;
         window.Closed += (_, _) => { if (call == current) EndDesktop(close: false); };

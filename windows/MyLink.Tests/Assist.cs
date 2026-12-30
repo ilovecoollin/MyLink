@@ -107,11 +107,17 @@ internal static partial class Program
             devices.Remove(a);
             a = await Open("a",left);
             Expect(a.QuickIdentity.Number == number,"Changed registration");
+            Expect(Equals(a.PersonalMode.Content, "管理模式") && Equals(a.AssistSwitch.Content, "ID 連線") &&
+                !a.AccountBanner.IsVisible && a.AccountName.Text == "", "ID mode exposed an account or stale mode labels");
             if (uri.IsLoopback) Preview(a,"assist-home");
             await Click(a,a.PersonalMode);
             Expect(a.WelcomePage.IsVisible && !a.AssistPage.IsVisible,"Personal welcome unavailable");
+            a.AccountName.Text = "teacher@example.edu.tw";
+            a.AccountBanner.Visibility = Visibility.Visible;
             await Click(a,a.AssistSwitch);
             await Until(()=>a.DialAssist.IsEnabled,"Switch back failed");
+            Expect(!a.AccountBanner.IsVisible && a.AccountName.Text == "", "Manager account exposed on ID connection page");
+            Console.WriteLine("PASS ID connection and management labels, hidden account on mode switch");
             a.AssistInput.Text = a.MyAssistId.Text;
             await Click(a,a.DialAssist);
             Expect(a.AssistInfo.Text.Contains("另一台"),"Self request");

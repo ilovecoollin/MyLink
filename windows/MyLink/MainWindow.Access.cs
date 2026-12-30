@@ -35,7 +35,7 @@ public partial class MainWindow
         SaveAccess.IsEnabled = CanAssist && !QuickIdentity.Paused && assist!.SupportsAccess;
         DisableAccess.Visibility = VisibleIf(enabled && !EditingAccess);
         DisableAccess.ToolTip = "刪除無人值守密碼並中斷目前連入的密碼連線";
-        AcceptAssist.Content = enabled ? "接收快速協助連線（含密碼連線）" : "允許他人提出協助請求，每次都要我同意";
+        AcceptAssist.Content = enabled ? "接收 ID 連線（含密碼連線）" : "允許他人提出協助請求，每次都要我同意";
     }
 
     private void RefreshAccessChoice()
@@ -110,7 +110,7 @@ public partial class MainWindow
             QuickIdentity.SetAccess(verifier);
             ClearAccessFields();
             RefreshAssist();
-            AssistInfo.Text = "已開啟無人值守。請讓 MyLink 留在快速協助，可最小化到通知區。";
+            AssistInfo.Text = "已開啟無人值守。請讓 MyLink 停留在「ID 連線」頁面，可最小化到通知區。";
             Scroll.ScrollToTop();
         }, "正在保護密碼…");
     }
@@ -130,7 +130,7 @@ public partial class MainWindow
         {
             // Never keep listening if revocation could not be persisted.
             LeaveAssist();
-            Notice("無法刪除密碼，已停止快速協助。請確認本機寫入權限並重新關閉無人值守。",true);
+            Notice("無法刪除密碼，已停止接收 ID 連線。請確認本機寫入權限並重新關閉無人值守。",true);
         }
         RefreshAssist();
     }

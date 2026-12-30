@@ -21,7 +21,7 @@ public partial class MainWindow
             var items = QuickIdentity.Recents.Items;
             RecentRows.ItemsSource = items;
             RecentHint.Text = QuickMode ? "雙擊電腦圖示重新連線。紀錄只保存在本機。" :
-                "雙擊會切換至快速協助，使用九位數 ID 連線。";
+                "雙擊卡片會切換至「ID 連線」，使用對方的九位數 ID 重新連線。";
             RecentSection.Visibility = VisibleIf(items.Count != 0);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

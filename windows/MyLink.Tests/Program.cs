@@ -43,7 +43,7 @@ internal static partial class Program
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
                 else if (args is ["--release-check"])
                 {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,33));
+                    var release = await SoftwareUpdate.Check(new Version(0,2,34));
                     Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
                     Expect(await SoftwareUpdate.Check() == null, "Update loop");
                     Console.WriteLine("PASS GitHub latest release and upgrade detection");
@@ -214,9 +214,11 @@ internal static partial class Program
         {
             view.WelcomePage.Visibility = view.AddressPage.Visibility = Visibility.Collapsed;
             view.AssistSwitch.Visibility = view.DevicesPage.Visibility = view.AccountActions.Visibility = Visibility.Visible;
-            view.SideTitle.Text = "校園電腦";
+            view.SideTitle.Visibility = view.Section.Visibility = Visibility.Collapsed;
+            view.AccountBanner.Visibility = Visibility.Visible;
+            view.AccountName.Text = "teacher.office@example.edu.tw";
             view.SideNote.Text = "https://mylink.example.workers.dev";
-            view.Section.Text = "管理者";
+            view.AccountRole.Text = "管理者";
             view.Status.Text = "即時同步";
             view.Dot.Fill = Brushes.SeaGreen;
             view.Summary.Text = "10 台在線  /  共 12 台";
@@ -228,11 +230,26 @@ internal static partial class Program
             foreach (var (width, columns) in new[] { (764, 2), (944, 3), (1580, 6) })
             {
                 Preview(view, "windows-cards-" + width, width);
+                Expect(view.AccountName.ActualWidth >= 200 && view.AccountName.ActualHeight <= 25 &&
+                    view.AccountName.TextWrapping == TextWrapping.NoWrap &&
+                    Equals(view.AccountName.ToolTip, view.AccountName.Text) &&
+                    view.AccountName.TranslatePoint(new Point(view.AccountName.ActualWidth,0), view.StatusPill).X <= 0,
+                    $"Account overlaps toolbar at {width}: {view.AccountName.ActualWidth}");
                 var panel = FindVisual<WrapPanel>(view.Rows, _ => true)!;
                 double Top(int i) => ((FrameworkElement)panel.Children[i]).TranslatePoint(new Point(), panel).Y;
                 Expect(panel.Children.Count == 12 && Top(columns - 1) == Top(0) && Top(columns) > Top(0) &&
                     panel.ItemWidth * columns <= panel.ActualWidth + 1, $"Unexpected columns at {width}: {panel.ActualWidth} / {panel.ItemWidth}");
             }
+            view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
+            view.SharingPanel.Visibility = Visibility.Visible;
+            view.UpdateButton.Content = "更新至 v0.2.35";
+            Preview(view, "windows-header-compact", 764);
+            Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
+                view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&
+                Equals(view.AccountName.ToolTip, view.AccountName.Text) &&
+                view.UpdateButton.TranslatePoint(new Point(view.UpdateButton.ActualWidth, 0), (FrameworkElement)view.Content).X <= 764 &&
+                view.MinimizeSharing.ActualWidth > 65, "Compact header obscured account or sharing actions");
+            Console.WriteLine("PASS long account and sharing actions in the compact header");
             Console.WriteLine("PASS 12-device card layouts at minimum, default and wide widths (2, 3 and 6 columns)");
         }
         finally { view.Close(); }
@@ -396,6 +413,9 @@ internal static partial class Program
             peer.Show();
             await peer.ResumeProfile(paired);
             Expect(peer.DevicesPage.Visibility == Visibility.Visible, peer.Message.Text);
+            Expect(peer.AccountRole.Text == "已配對裝置" && peer.AccountBanner.IsVisible &&
+                peer.AccountName.Text == owner.AccountName.Text && !peer.SideTitle.IsVisible,
+                "Paired device received incorrect banner role or workspace");
             await Until(() => peer.Status.Text == "即時同步" && owner.Summary.Text.StartsWith("2 台"), "Second WPF connection");
             if (Environment.GetEnvironmentVariable("MYLINK_CHECK_DISPLAY") == "1")
                 await RenameScreen(owner, peer);
@@ -484,6 +504,9 @@ internal static partial class Program
         await Click(view, view.SavedKeyButton);
         await Until(() => view.Status.Text == "即時同步", "WebSocket: " + view.Message.Text);
         Expect(view.OwnerKey.Text == "" && view.Rows.Items.Count == 1, "Do not retain key");
+        Expect(view.AccountBanner.Visibility == Visibility.Visible && view.AccountName.Text == "我的個人空間" &&
+            view.AccountRole.Text == "管理者" && view.Section.Visibility == Visibility.Collapsed &&
+            view.SideTitle.Visibility == Visibility.Collapsed, "Manager identity is not in the header");
         await Click(view, view.PairButton);
         var code = view.PairText.Text;
         var (guest, member) = await a.SignIn(first, Entry.Join, "家中筆電", "laptop", code);
@@ -506,6 +529,8 @@ internal static partial class Program
         await Until(() => visible.LastOrDefault()?.Any(d => d.Name == "書房") == true, "Rename broadcast");
         var encrypted = File.ReadAllBytes(file);
         await Click(view, view.ChangeButton);
+        Expect(view.AccountBanner.Visibility == Visibility.Collapsed && view.AccountName.Text == "" &&
+            view.SideTitle.Visibility == Visibility.Visible, "Previous account exposed on service switch");
         await Until(() => visible.Last().Count(d => d.Online) == 1, "Switch must take original client offline");
         view.AddressBox.Text = b.Address;
         await Click(view, view.InspectButton);
@@ -559,7 +584,7 @@ internal static partial class Program
         Expect(view.KeyPage.Visibility == Visibility.Visible, "Switch to second service");
         await Click(view, view.SavedKeyButton);
         await Until(() => view.Status.Text == "即時同步", "Second service presence");
-        Expect(view.Rows.Items.Count == 1 && view.SideNote.Text == b.Address && view.SideTitle.Text == "另一個空間", "Second service only");
+        Expect(view.Rows.Items.Count == 1 && view.SideNote.Text == b.Address && view.AccountName.Text == "另一個空間", "Second service only");
         await Denied(() => a.SignIn(first, Entry.Join, "舊配對", "desktop", pending), 401);
         await a.Remove(again, oldId);
         await CheckCollaboration(view, a, b, again);

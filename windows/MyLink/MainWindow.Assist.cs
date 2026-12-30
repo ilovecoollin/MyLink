@@ -86,9 +86,8 @@ public partial class MainWindow
     {
         CloseAlias();
         QuickGuide.Visibility = QuickTitle.Visibility = AssistPage.Visibility = VisibleIf(QuickMode);
-        PersonalPages.Visibility = StatusPill.Visibility = SideTitle.Visibility = Section.Visibility =
-            SideNote.Visibility = VisibleIf(!QuickMode);
-        AccountActions.Visibility = VisibleIf(!QuickMode && DevicesPage.Visibility == Visibility.Visible);
+        PersonalPages.Visibility = StatusPill.Visibility = SideNote.Visibility = VisibleIf(!QuickMode);
+        RefreshAccountHeader();
         AssistSwitch.Visibility = VisibleIf(!QuickMode);
         RefreshRecent();
         Scroll.ScrollToTop();
@@ -99,7 +98,7 @@ public partial class MainWindow
     {
         if (QuickMode || call != null || busy || configuringDisplay || pairing != null ||
             RenameForm.Visibility == Visibility.Visible) {
-            Notice("請先結束目前的操作或取消配對碼，再開啟快速協助。",true);
+            Notice("請先結束目前的操作或取消配對碼，再開啟「ID 連線」。",true);
             return;
         }
         registration?.Cancel();
@@ -223,13 +222,13 @@ public partial class MainWindow
     private void ChangeAssistPermission(object sender, RoutedEventArgs e)
     {
         try { QuickIdentity.Pause(AcceptAssist.IsChecked != true); }
-        catch { Notice("無法儲存接收設定，請切換到個人模式停止快速協助。",true); }
+        catch { Notice("無法儲存接收設定，請切換到「管理模式」以停止接收 ID 連線。",true); }
         RefreshAssist();
     }
 
     private void UnblockAssist(object sender, RoutedEventArgs e)
     {
-        if (!ConfirmAction("確定要解除所有快速協助 ID 的封鎖？")) return;
+        if (!ConfirmAction("確定要解除所有裝置 ID 的封鎖？")) return;
         try { QuickIdentity.Unblock(); }
         catch { Notice("無法儲存封鎖設定。",true); }
         RefreshAssist();
@@ -427,7 +426,7 @@ public partial class MainWindow
             AssistInfo.Text = passwordFailed ? "密碼連線失敗。請確認 ID、密碼及對方是否開啟無人值守，稍後再試。" : msg.Type switch {
                 "idle" => "閒置 30 分鐘，已結束協助。",
                 "expired" => "請求已逾時，請重新連線。",
-                "unavailable" => "目前無法連線。請確認 ID、請對方開啟快速協助，稍後再試。",
+                "unavailable" => "目前無法連線。請核對 ID，確認對方已開啟「ID 連線」後再試。",
                 _ => "對方已拒絕或結束本次協助。"
             };
             return;

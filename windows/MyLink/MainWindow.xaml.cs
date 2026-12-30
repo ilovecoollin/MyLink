@@ -145,6 +145,18 @@ public partial class MainWindow : Window
 
     private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
 
+    private void RefreshAccountHeader()
+    {
+        bool devices = !QuickMode && DevicesPage.Visibility == Visibility.Visible;
+        bool showAccount = !QuickMode && directory != null &&
+            (devices || CollabPage.Visibility == Visibility.Visible);
+        AccountActions.Visibility = VisibleIf(devices);
+        Section.Visibility = SideTitle.Visibility = VisibleIf(!QuickMode && !showAccount);
+        AccountBanner.Visibility = VisibleIf(showAccount);
+        AccountRole.Text = showAccount ? (directory!.Owner ? "管理者" : "已配對裝置") : "";
+        AccountName.Text = showAccount ? directory!.Workspace : "";
+    }
+
     private void Page(StackPanel panel)
     {
         CloseAlias();
@@ -153,7 +165,7 @@ public partial class MainWindow : Window
         if (panel != DevicesPage) EndDesktop();
         foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
-        AccountActions.Visibility = VisibleIf(panel == DevicesPage);
+        RefreshAccountHeader();
         RefreshRecent();
         Scroll.ScrollToTop();
         Notice();
@@ -381,8 +393,6 @@ public partial class MainWindow : Window
     {
         directory = state;
         Page(DevicesPage);
-        Section.Text = state.Owner ? "管理者" : "已配對裝置";
-        SideTitle.Text = state.Workspace;
         SideNote.Text = target!.Address;
         ConfigureDesktop();
         PairButton.Content = emailEnabled ? "備用配對碼" : "＋  新增裝置";

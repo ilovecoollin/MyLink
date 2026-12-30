@@ -1,28 +1,30 @@
-# MyLink Personal ｜ 九位數快速協助與個人遠端桌面
+# MyLink Personal ｜ 九位數 ID 連線與管理模式
 
-**v0.2.34 裝置卡片與別名**　在「我的裝置」或「最近連線」按卡片右下角的「⋮」→「設定別名」，例如「六年甲班」。別名只保存在這台電腦目前的 Windows 帳戶。個人模式下已授權的裝置預設可互相操作，閒置斷線設定移至本機卡片的「⋮」。[裝置卡片操作](docs/windows-client.md#裝置-id-與最近連線)
+**v0.2.35 管理者資訊與模式切換**　在「我的裝置」中，身分和帳號移至頂端 MyLink 標誌旁。要用九位數 ID 連到另一台電腦，請按右上方「ID 連線」。要回到裝置清單，請按左側「管理模式」。[Windows 操作指南](docs/windows-client.md#id-連線)
+
+**v0.2.34 裝置卡片與別名**　在「我的裝置」或「最近連線」按卡片右下角的「⋮」→「設定別名」，例如「六年甲班」。別名只保存在這台電腦目前的 Windows 帳戶。管理模式下已授權的裝置預設可互相操作，閒置斷線設定移至本機卡片的「⋮」。[裝置卡片操作](docs/windows-client.md#裝置-id-與最近連線)
 
 **v0.2.33 雙向剪貼簿**　A 控制 B 時，除了從 A 貼到 B，也可以在遠端畫面選取 B 的文字或檔案，按 Ctrl+C。等「已複製到本機」出現，切回 A 按 Ctrl+V。兩端都要更新。兩個方向可在鍵盤工具列分別開關。[雙向操作與限制](docs/windows-client.md#遠端剪貼簿)
 
-**v0.2.32 遠端剪貼簿**　在主控端複製文字或檔案，點一下遠端文件或檔案總管的目標資料夾，按 Ctrl+V 即可貼上。支援個人模式、無人值守及已允許控制的快速協助。兩端都需要更新。[操作方式與限制](docs/windows-client.md#遠端剪貼簿)
+**v0.2.32 遠端剪貼簿**　在主控端複製文字或檔案，點一下遠端文件或檔案總管的目標資料夾，按 Ctrl+V 即可貼上。支援管理模式、無人值守及已允許控制的 ID 連線。兩端都需要更新。[操作方式與限制](docs/windows-client.md#遠端剪貼簿)
 
-**v0.2.31 裝置 ID 與最近連線**　「我的裝置」會顯示已同步的九位數 ID。快速協助連線成功後，會在本機新增「最近連線」卡片。選擇「使用密碼連線」並勾選「在這台電腦記住密碼」，下次即可雙擊卡片，自動重新驗證並連線。請勿在共用帳戶勾選。[顯示 ID 與記住密碼](docs/windows-client.md#裝置-id-與最近連線)
+**v0.2.31 裝置 ID 與最近連線**　「我的裝置」會顯示已同步的九位數 ID。透過 ID 連線成功後，會在本機新增「最近連線」卡片。選擇「使用密碼連線」並勾選「在這台電腦記住密碼」，下次即可雙擊卡片，自動重新驗證並連線。請勿在共用帳戶勾選。[顯示 ID 與記住密碼](docs/windows-client.md#裝置-id-與最近連線)
 
-**v0.2.30 適應視窗與自動播放**　每次連線預設等比例顯示完整桌面。個人模式及無人值守在收到第一張畫面、確認支援音訊後，自動播放被控端的系統聲音（含通知音）。可用工具列喇叭靜音，在直連與中繼間切換仍會保持靜音。一般快速協助與僅觀看不分享聲音。
+**v0.2.30 適應視窗與自動播放**　每次連線預設等比例顯示完整桌面。管理模式及無人值守在收到第一張畫面、確認支援音訊後，自動播放被控端的系統聲音（含通知音）。可用工具列喇叭靜音，在直連與中繼間切換仍會保持靜音。一般 ID 連線與僅觀看不分享聲音。
 
 **v0.2.29 無人值守聲音與視窗最小化**　兩台都更新後，使用九位數 ID 和密碼連線，可用主控端工具列的喇叭切換系統聲音。被控端可用標題列「－」或「縮到通知區」收起 MyLink，並從通知區停止分享。[聲音及通知區操作](docs/windows-client.md#遠端聲音)
 
-**v0.2.28 [無人值守](docs/windows-client.md#無人值守)**　在自己的電腦上開啟「快速協助」，按「設定密碼」並確認啟用。另一台電腦輸入九位數 ID，勾選「使用密碼連線」並輸入正確密碼，就能直接控制。此功能預設關閉，兩端都需更新。密碼至少 8 碼，須含大寫英文字母及符號各至少 1 個。
+**v0.2.28 [無人值守](docs/windows-client.md#無人值守)**　在自己的電腦上開啟「ID 連線」，按「設定密碼」並確認啟用。另一台電腦輸入九位數 ID，勾選「使用密碼連線」並輸入正確密碼，就能直接控制。此功能預設關閉，兩端都需更新。密碼至少 8 碼，須含大寫英文字母及符號各至少 1 個。
 
-**v0.2.27 快速協助**　兩台 Windows 電腦開啟「快速協助」即可取得各自的九位數 ID，免註冊、免登入、免部署。協助者輸入對方的 ID，對方核對來電 ID 後可選「僅觀看」或「允許控制」。一般協助每次都需同意。已使用個人服務的電腦可從視窗上方切換。[快速協助操作圖解](docs/windows-client.md#快速協助)
+**v0.2.27 ID 連線**　兩台 Windows 電腦開啟「ID 連線」即可取得各自的九位數 ID，免註冊、免登入、免部署。協助者輸入對方的 ID，對方核對來電 ID 後可選「僅觀看」或「允許控制」。一般協助每次都需同意。已使用個人服務的電腦可從視窗上方切換。[ID 連線操作圖解](docs/windows-client.md#id-連線)
 
-快速協助使用獨立的 Cloudflare ID 中心，優先區網直連，不通時中繼加密資料。個人模式仍使用原本的個人 Worker，保留配對與設定。以下的部署及登入步驟適用於個人模式。
+ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時中繼加密資料。管理模式仍使用原本的個人 Worker，保留配對與設定。以下的部署及登入步驟適用於管理模式。
 
 **v0.2.26 取消 Cloudflare 登入**　離開授權頁後，可直接按「取消登入」再試，或按「關閉精靈」。兩分鐘未完成登入會自動停止等待。
 
 **v0.2.25 部署精靈修復**　升級後若留下舊版精靈檔案，按「尚未部署」或「Cloudflare 部署精靈」即可自動修復。原有服務和配對不受影響。
 
-**v0.2.24 首次使用**　安裝時無須選擇元件。第一次開啟 MyLink 後按「個人模式」，可選「已經部署」、「尚未部署」或「我收到同事邀請」。已有本機設定的電腦會沿用原服務。
+**v0.2.24 首次使用**　安裝時無須選擇元件。第一次開啟 MyLink 後按「管理模式」，可選「已經部署」、「尚未部署」或「我收到同事邀請」。已有本機設定的電腦會沿用原服務。
 
 **v0.2.22 Windows 自動安裝更新**　按「檢查更新」並確認下載，驗證通過後 MyLink 會自動關閉、更新並重新開啟。既有的 Cloudflare 部署精靈會保留，未安裝的電腦也不會加裝。從 v0.2.21 更新即可使用。
 
@@ -38,7 +40,7 @@
 
 **v0.2.14 遠端聲音**　兩端更新後，移到遠端視窗上緣，點工具列的喇叭即可切換被控端的系統聲音。支援直連與雲端中繼。會分享預設播放裝置上的所有聲音，包含通知音，麥克風不會開啟。[操作與疑難排解](docs/windows-client.md#遠端聲音)
 
-**v0.2.34 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.35 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 **區網影片加速**　使用 WGC 並建立區網或跨子網直連時，可自動啟用 H.265 或 H.264 硬體編解碼。點工具列上的連線狀態查看實際編碼、幀率和各階段耗時。[影片與連線品質](docs/windows-client.md#中文輸入影片與連線品質)
 
@@ -60,9 +62,9 @@
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.34](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.34/MyLink-Setup-0.2.34-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.34)
+**[下載 Windows x64 安裝程式 v0.2.35](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.35/MyLink-Setup-0.2.35-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.35)
 
-開啟 `MyLink-Setup-0.2.34-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。個人模式與網頁版共用同一份裝置清單。
+開啟 `MyLink-Setup-0.2.35-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。管理模式與網頁版共用同一份裝置清單。
 
 已安裝 v0.1.5 以上版本，可在每台電腦按「檢查更新」取得已發佈的版本。要使用閒置設定，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.21，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
@@ -71,7 +73,7 @@
 ## 在自己的第二台電腦登入
 
 1. 已有個人雲端服務時，請沿用原網址。舊版服務需先由部署者[更新原 Worker 並驗證收件信箱](docs/personal-setup.md)。已更新的服務無須重建。
-2. 在第二台電腦安裝 Windows 用戶端，按「個人模式」和「已經部署」，填入相同服務網址，按「檢查網址」。選「Email 登入」，填入本機名稱和部署者登入 Cloudflare 的 Email。
+2. 在第二台電腦安裝 Windows 用戶端，按「管理模式」和「已經部署」，填入相同服務網址，按「檢查網址」。選「Email 登入」，填入本機名稱和部署者登入 Cloudflare 的 Email。
 3. 按「寄送登入連結」。在手機或電腦開啟登入信，核對服務網址與電腦名稱，按「確認登入」。原電腦會自動加入，不用輸入配對碼。請勿轉寄連結。
 
 ![Windows 個人裝置清單與別名，使用 12 台模擬電腦](docs/windows-cards.png)
@@ -101,7 +103,7 @@
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.34 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
+Windows v0.2.35 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。下一階段是 M1.4 雙向傳檔。
 
 ## 第一次部署
 
@@ -154,12 +156,12 @@ npm run dev
 - `src/` 為 Vue 3、TypeScript 與 Vite 介面，`worker/index.ts` 為 Cloudflare Worker 及 SQLite 型 Durable Object，`shared/model.ts` 為共用型別。
 - 試點使用單一 Durable Object。每次更新只對同帳號廣播。裝置以 WebSocket 上線，Windows 用戶端約每 2 秒、瀏覽器約每 25 秒傳送心跳，由平台自動回應，不逐次寫入 SQLite。每分鐘檢查超過 100 秒未回應的連線。非正常斷線通常要約 100 至 160 秒才會清除，背景分頁可能受瀏覽器節流影響。
 - 兩台瀏覽器整天在線約有 6,912 則傳入心跳。按 20 比 1 折算，約 346 個 Durable Objects 請求單位，另有最多約 1,440 次例行檢查及實際的登入、註冊、重連等操作。這是估算，尚未進行全校壓力測試。免費額度按帳號合計，超限可能暫停服務。
-- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。個人模式使用個人 Worker，快速協助使用獨立 Worker。同一帳號的服務共用額度，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
+- [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/)及 [Durable Objects 方案](https://developers.cloudflare.com/durable-objects/platform/pricing/)各含每日 100,000 個請求的免費額度。另有 CPU、運行時間及儲存讀寫限制。管理模式使用個人 Worker，ID 連線使用獨立 Worker。同一帳號的服務共用額度，請留意流量和請求額度。未來 M2 可另評估 [Cloudflare Realtime 計價](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)。
 - 此版沒有多因素驗證、機構單一登入、密鑰復原或完整稽核。僅有配對碼無法使用遠端桌面。在學校使用前請確認服務商的資料保存、位置和資安規範。
 
 ## 驗證
 
-`npm run assist:check` 在 Windows 建置快速協助、演練獨立 Worker 部署並啟動本機 Miniflare。測試以兩個隔離的 Windows 視窗和合成畫面驗證 ID 保留、同意、拒絕、封鎖、暫停、僅觀看、直連、中繼和中斷，另模擬 500 個待機連線。此數字僅供本機測試，實際容量取決於共用額度和中繼用量。
+`npm run assist:check` 在 Windows 建置 ID 連線、演練獨立 Worker 部署並啟動本機 Miniflare。測試以兩個隔離的 Windows 視窗和合成畫面驗證 ID 保留、同意、拒絕、封鎖、暫停、僅觀看、直連、中繼和中斷，另模擬 500 個待機連線。此數字僅供本機測試，實際容量取決於共用額度和中繼用量。
 
 ID 中心使用 `wrangler.assist.jsonc`、`worker/assist.ts` 和獨立的 SQLite Durable Object。維護時請保留 Worker 名稱、命名空間和物件名稱，以便既有安裝取得同一個 ID。每個 UTC 日最多核發 2,000 個新 ID，既有 ID 重新連線不計入這個上限。個人部署精靈不會變更中心。管理者可用 `/health` 檢查協定版本，另在 Cloudflare 控制台確認請求、運行時間和資料庫用量。
 
@@ -169,7 +171,7 @@ ID 中心使用 `wrangler.assist.jsonc`、`worker/assist.ts` 和獨立的 SQLite
 
 在 Windows 上執行 `npm ci`，再分別執行 `npm run check`、`npm run windows:check` 和 `npx playwright test --config playwright.isolation.config.ts`。Windows 整合測試需要 .NET 10 SDK、Edge 與本機連接埠 8797、8798，涵蓋原生 UI、服務切換、識別碼變更、連線恢復與瀏覽器配對。執行 `npm run windows:publish` 可產生並離線檢查 Windows 單檔版，打包需另裝 Visual Studio 的 MSVC x64 工具及 Windows SDK。
 
-發行前另執行 `npm run installer:build` 與 `npm run installer:check`。安裝測試會在獨立暫存目錄驗證個人模式的三個選項、精靈解壓、離線演練、舊版升級及解除安裝。
+發行前另執行 `npm run installer:build` 與 `npm run installer:check`。安裝測試會在獨立暫存目錄驗證管理模式的三個選項、精靈解壓、離線演練、舊版升級及解除安裝。
 
 `npm run check` 依序執行型別檢查、建置、Playwright 測試、部署精靈測試及 Wrangler 部署演練。測試使用本機 8791、8794 及隔離的測試資料。Windows 預設用 Edge，也可在 PowerShell 設 `$env:MYLINK_BROWSER = "chrome"`。測試會重建 `dist`，若同時開著本機版，開發伺服器可能重新載入。
 

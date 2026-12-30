@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mylink-assist",
+  "main": "worker/assist.ts",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AssistHub" }] },
+  "migrations": [{ "tag": "assist-v1", "new_sqlite_classes": ["AssistHub"] }],
+  "ratelimits": [
+    { "name": "CONNECT_LIMIT", "namespace_id": "4271", "simple": { "limit": 800, "period": 60 } },
+    { "name": "ASK_LIMIT", "namespace_id": "4272", "simple": { "limit": 8, "period": 60 } }
+  ]
+}

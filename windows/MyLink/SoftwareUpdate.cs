@@ -138,13 +138,14 @@ public partial class MainWindow
 
     private async void UpdateClick(object sender, RoutedEventArgs e)
     {
-        if (busy || KeyPage.IsVisible || CollabPage.IsVisible)
+        if (busy || KeyPage.IsVisible || CollabPage.IsVisible || QuickMode && (call != null || invitation != null))
         {
             MessageBox.Show(this, "請先完成目前操作、保存金鑰或結束協作，再進行更新。", "MyLink 軟體更新");
             return;
         }
         if (available == null) await CheckUpdates(true);
-        if (available is not { } release || busy || KeyPage.IsVisible || CollabPage.IsVisible) return;
+        if (available is not { } release || busy || KeyPage.IsVisible || CollabPage.IsVisible ||
+            QuickMode && (call != null || invitation != null)) return;
         if (!ConfirmAction($"從 GitHub 下載 MyLink v{release.Version}（約 {release.Size/1000000} MB）？\n驗證 SHA-256 後會自動更新並重新開啟 MyLink，現有遠端連線會結束。\n只更新 Windows 用戶端，保留原有的部署精靈與設定。")) return;
         updateTimer.Stop();
         UpdateButton.IsEnabled = false;

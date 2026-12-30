@@ -34,10 +34,12 @@ internal sealed partial class DesktopWindow : Window
     internal RouteStatus? Route { get; private set; }
     private readonly HashSet<short> held = [];
     private readonly DesktopModifiers? modifiers;
+    internal bool ViewOnly { get; set; }
     internal bool ShortcutsReady { get; private set; }
     internal bool ForwardingModifiers => modifiers?.Active == true;
     internal void EnableShortcuts()
     {
+        if (ViewOnly) return;
         ShortcutsReady = true;
         RefreshModifiers();
     }
@@ -125,7 +127,7 @@ internal sealed partial class DesktopWindow : Window
     internal void ReportVideo(VideoStatus video)
     {
         Video = video;
-        OpenPlayer.Visibility = Visibility.Visible;
+        OpenPlayer.Visibility = ViewOnly ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal ComboBox SourcePicker { get; } = new()
@@ -338,6 +340,7 @@ internal sealed partial class DesktopWindow : Window
 
     internal void EnableText()
     {
+        if (ViewOnly) return;
         ime.Visibility = Visibility.Visible;
     }
 

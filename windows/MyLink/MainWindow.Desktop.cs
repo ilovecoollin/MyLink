@@ -13,7 +13,8 @@ public partial class MainWindow
 {
     private sealed record DesktopSignal(string Type, Guid Id, Guid? Peer, string? Key, int? IdleMinutes);
 
-    private sealed class Call(Guid instance, Guid id, Device peer, bool viewer)
+    private sealed class Call(Guid instance, Guid id, Device peer, bool viewer,
+        DesktopCipher? assistCipher, bool viewOnly)
     {
         public Guid Id => id;
         public Device Peer => peer;
@@ -21,7 +22,10 @@ public partial class MainWindow
         public DesktopWindow? ViewerWindow { get; } = viewer ? new(peer.Name) : null;
         public DesktopWindow Window => ViewerWindow ?? throw new InvalidOperationException("Viewer window required");
         public LocalVideoWindow? Player;
-        public DesktopCipher Cipher { get; } = new(instance, id, viewer);
+        public bool Quick { get; } = assistCipher != null;
+        public bool ViewOnly { get; } = viewOnly;
+        public Guid Instance { get; } = instance;
+        public DesktopCipher Cipher { get; } = assistCipher ?? new(instance, id, viewer);
         public IDesktopSurface? Surface;
         public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromSeconds(1) };
         public int? IdleMinutes;
@@ -144,7 +148,7 @@ public partial class MainWindow
         catch { Notice("無法儲存設定。此變更只在本次執行有效。", true); }
     }
 
-    private bool CanUseDesktop => target != null && service.SupportsDesktop && synced &&
+    private bool CanUseDesktop => call?.Quick == true ? CanAssist : !QuickMode && target != null && service.SupportsDesktop && synced &&
         directory != null && DevicesPage.Visibility == Visibility.Visible &&
         directory.Devices.Any(d => d.Id == directory.Current && d.DeviceControl);
 
@@ -168,13 +172,14 @@ public partial class MainWindow
         catch { EndDesktop(); Notice("無法開啟遠端桌面。", true); }
     }
 
-    private Call StartDesktop(Guid id, Device peer, bool viewer)
+    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false)
     {
-        var current = call = new Call(target!.Instance, id, peer, viewer);
+        var instance = assistCipher == null ? target!.Instance : AssistConnection.Protocol;
+        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly);
         if (!viewer)
         {
             // Snapshot the saved policy. Never allow a remote change to extend this call.
-            ShowIdleSetting();
+            if (!current.Quick) ShowIdleSetting();
             current.Surface = CreateSurface();
             if (!current.Surface.Available) throw new InvalidOperationException();
         }
@@ -209,7 +214,10 @@ public partial class MainWindow
                     (current.Player?.IsPlaying == true || current.Surface!.PlayingVideo))
                     current.Idle.Playback(now);
                 if (current.Idle.Report(now) is int age)
-                    _ = Signal("activity", current.Id, ageMs: age);
+                {
+                    if (current.Quick) _ = SendAssist(new { type="activity", id=current.Id, ageMs=age });
+                    else _ = Signal("activity", current.Id, ageMs: age);
+                }
             }
         };
         current.Timer.Start();
@@ -219,11 +227,13 @@ public partial class MainWindow
     private void OpenViewer(Call current)
     {
         var window = current.Window;
+        window.ViewOnly = current.ViewOnly;
+        if (current.ViewOnly) window.Title += "（僅觀看）";
         window.Icon = Icon;
         window.Closed += (_, _) => { if (call == current) EndDesktop(close: false); };
         window.Control += input =>
         {
-            if (call == current && current.Ready && window.HasFrame)
+            if (!current.ViewOnly && call == current && current.Ready && window.HasFrame)
             {
                 window.ExpectInput(input);
                 _ = SendInputPacket(current, input.Encode());
@@ -323,6 +333,13 @@ public partial class MainWindow
         current.Previous = null;
         current.Player?.Close();
         if (close) current.ViewerWindow?.Close();
+        if (current.Quick)
+        {
+            if (notify) _ = SendAssist(new {type="end",id=current.Id});
+            AssistInfo.Text = message ?? "本次協助已結束。";
+            RefreshAssist();
+            return;
+        }
         if (notify) _ = Signal("end", current.Id);
         if (message != null) Notice(message);
     }
@@ -336,20 +353,40 @@ public partial class MainWindow
             var signal = JsonSerializer.Serialize(new { type, id, peer, key, idleMinutes, ageMs });
             await service.DesktopSend(target, Encoding.UTF8.GetBytes("desk:" + signal), false);
         }
-        catch { if (call?.Id == id) EndDesktop(false, message: "連線已中斷。"); }
+        catch { if (call is {Quick:false} && call.Id == id) EndDesktop(false, message: "連線已中斷。"); }
     }
 
     private async Task SendPacket(Call current, byte[] payload)
     {
-        if (call != current || !current.Ready || target == null) return;
+        if (call != current || !current.Ready || !CanUseDesktop) return;
         if (++current.Writes > 32) { EndDesktop(message: "網路過慢，已停止遠端控制。"); return; }
-        try { await service.DesktopSend(target, current.Cipher.Seal(payload), true); }
+        try
+        {
+            var packet = current.Cipher.Seal(payload);
+            if (current.Quick) await assist!.Send(packet,true);
+            else await service.DesktopSend(target!,packet,true);
+        }
         catch { if (call == current) EndDesktop(message: "無法傳送資料，已停止遠端控制。"); }
         finally { current.Writes--; }
     }
 
     private void DesktopMessage(byte[] data, bool binary)
     {
+        // A Personal packet (even an offer with the same ID) must never
+        // enter the independently authorized quick-assistance session.
+        if (QuickMode)
+        {
+            if (!binary)
+            {
+                try
+                {
+                    var offer = JsonSerializer.Deserialize<DesktopSignal>(data.AsSpan(5), JsonSerializerOptions.Web);
+                    if (offer is {Type:"offer"}) _ = Signal("end",offer.Id);
+                }
+                catch (Exception ex) when (ex is JsonException or ArgumentException) { }
+            }
+            return;
+        }
         try
         {
             if (binary)
@@ -388,21 +425,26 @@ public partial class MainWindow
             }
             if (!CanUseDesktop || current.Ready || current.Peer.Id != msg.Peer) throw new InvalidDataException();
             if (current.Viewer) current.Cipher.Connect(msg.Key!);
-            current.IdleMinutes = msg.IdleMinutes;
-            if (msg.IdleMinutes == null)
-                Notice("此連線仍有 30 分鐘上限。請更新被控端與個人雲端服務至 v0.2.21 以上。");
-            else if (!current.Viewer && msg.IdleMinutes > 0)
-                current.Surface!.MonitorPlayback();
-            current.Ready = true;
-            if (!current.Viewer && CanShare(current)) display?.Renew();
-            if (current.Viewer)
-            {
-                current.Window.SetPath(false, checking: true);
-                current.Requested.Enqueue(Environment.TickCount64);
-                _ = SendPacket(current, DesktopInput.Negotiate.Encode());
-            }
+            ReadyDesktop(current,msg.IdleMinutes);
         }
         catch { EndDesktop(message: "無法建立有效的遠端連線，已停止控制。"); }
+    }
+
+    private void ReadyDesktop(Call current, int? minutes)
+    {
+        current.IdleMinutes = minutes;
+        if (minutes == null)
+            Notice("此連線仍有 30 分鐘上限。請更新被控端與個人雲端服務至 v0.2.21 以上。");
+        else if (!current.Viewer && minutes > 0)
+            current.Surface!.MonitorPlayback();
+        current.Ready = true;
+        if (!current.Viewer && CanShare(current)) display?.Renew();
+        if (current.Viewer)
+        {
+            current.Window.SetPath(false, checking: true);
+            current.Requested.Enqueue(Environment.TickCount64);
+            _ = SendPacket(current, DesktopInput.Negotiate.Encode());
+        }
     }
 
     // Negotiation is carried by the existing, authenticated relay. Old viewers
@@ -470,7 +512,7 @@ public partial class MainWindow
             {
                 if (!CanShare(current)) { EndDesktop(); return; }
                 // Only an empty local window. No path, URL or media is accepted from the peer.
-                if (current.Presented && !current.Protected) ShowPlayer(current);
+                if (!current.ViewOnly && current.Presented && !current.Protected) ShowPlayer(current);
                 return;
             }
             if (current.Viewer && data is [DesktopLan.CaptureStatus, var requested, var actual] &&
@@ -602,7 +644,7 @@ public partial class MainWindow
         {
             var addresses = LocalNetworks();
             if (addresses.Length == 0) { current.Window.ReportRoute(RouteStatus.NoLocal); return; }
-            current.Lan = new DesktopLan(target!.Instance, current.Id, true, addresses, ++current.LanAttempt);
+            current.Lan = new DesktopLan(current.Instance, current.Id, true, addresses, ++current.LanAttempt);
             if (current.LanAttempt <= 4) current.RetryAt = Environment.TickCount64 + 5000;
             _ = SendPacket(current, current.Lan.Invitation());
         }
@@ -618,7 +660,7 @@ public partial class MainWindow
             {
                 current.Lan?.Dispose();
                 current.Connected = false;
-                current.Lan = new DesktopLan(target!.Instance, current.Id, false, LocalNetworks());
+                current.Lan = new DesktopLan(current.Instance, current.Id, false, LocalNetworks());
             }
             if (current.Lan != null && await current.Lan.Connect(intro, packet => SendPacket(current, packet))
                 && call == current)
@@ -767,7 +809,7 @@ public partial class MainWindow
             current.KeyboardOptions = true;
             _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
         }
-        else if (current.Modern && !current.SoundOffered)
+        else if (!current.Quick && current.Modern && !current.SoundOffered)
         {
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
@@ -896,7 +938,7 @@ public partial class MainWindow
         enabled && elapsed is >= 85 and <= 240 && size is > 1 and <= 180 * 1024 ? 2 : 1;
 
     private bool CanShare(Call current) =>
-        call == current && !current.Viewer && CanUseDesktop && AllowDesktop.IsChecked == true &&
+        call == current && !current.Viewer && CanUseDesktop && (current.Quick || AllowDesktop.IsChecked == true) &&
         HostControlsAvailable && current.Surface is { Available: true };
 
     private void ProcessControl(Call current, byte[] data)
@@ -905,6 +947,7 @@ public partial class MainWindow
         var input = DesktopInput.Decode(data);
         if (input.Action != DesktopAction.Frame)
         {
+            if (current.ViewOnly) return;
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
             if (input.ExtendedKey && !current.KeyboardOptions) return;
             var surface = current.Surface!;
@@ -970,7 +1013,7 @@ public partial class MainWindow
             if (!current.Direct && current.LastRoute is { } reason)
                 _ = SendPacket(current, [DesktopLan.RouteReport, (byte)reason]);
         }
-        if (current.Modern && !current.SoundOffered && input == DesktopInput.SoundOptions)
+        if (!current.Quick && current.Modern && !current.SoundOffered && input == DesktopInput.SoundOptions)
         {
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);

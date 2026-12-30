@@ -46,7 +46,8 @@ public partial class MainWindow
             var audio = current.Sound != null;
             var label = audio ? "分享桌面與聲音中" : "分享桌面中";
             if (display is { Active: true, Failed: false }) label += " · 虛擬顯示器";
-            label += $" · {current.Peer.Name} 正在控制本機";
+            label += $" · {current.Peer.Name} " + (current.ViewOnly ? "正在觀看本機" : "正在控制本機");
+            StopControl.Content = current.ViewOnly ? "停止分享" : "停止控制";
             if (SharingLabel.Text == label) return;
             SharingLabel.ToolTip = SharingLabel.Text = label;
             SharingPanel.Visibility = Visibility.Visible;
@@ -89,6 +90,7 @@ public partial class MainWindow
             };
         }
         TrayStopControl!.Available = sharing;
+        TrayStopControl.Text = call?.ViewOnly == true ? "停止分享" : "停止控制";
         TrayStopSound!.Available = sharing && StopSound.Visibility == Visibility.Visible;
         var text = sharing ? "MyLink · " + SharingLabel.Text : "MyLink Personal";
         tray.Text = text.Length <= 127 ? text : text[..125] + "…";

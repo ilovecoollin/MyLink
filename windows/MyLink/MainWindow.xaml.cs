@@ -74,7 +74,7 @@ public partial class MainWindow : Window
     {
         Loaded -= FirstLoad;
         BeginUpdates();
-        await Start(App.OpenSetup);
+        await Start(App.OpenSetup, quickStart: true);
     }
 
     private async void SetupClick(object sender, RoutedEventArgs e)
@@ -143,6 +143,8 @@ public partial class MainWindow : Window
 
     private void Page(StackPanel panel)
     {
+        if (QuickMode) LeaveAssist();
+        AssistSwitch.Visibility = VisibleIf(panel == DevicesPage || panel == WelcomePage || panel == AddressPage);
         if (panel != DevicesPage) EndDesktop();
         foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
@@ -156,11 +158,12 @@ public partial class MainWindow : Window
         Status.Text = text;
         Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
         synced = connected;
-        if (!connected) EndDesktop(false);
+        if (!connected && !QuickMode) EndDesktop(false);
     }
 
     private void Stop()
     {
+        if (QuickMode) LeaveAssist();
         EndDesktop();
         StopDisplay();
         ResetCollaboration();
@@ -178,7 +181,7 @@ public partial class MainWindow : Window
         Connection("尚未連線");
     }
 
-    internal async Task Start(bool openSetup = false)
+    internal async Task Start(bool openSetup = false, bool quickStart = false)
     {
         Profile? profile;
         try { profile = store.Read(); }
@@ -192,6 +195,7 @@ public partial class MainWindow : Window
         if (profile == null && !openSetup)
         {
             Welcome();
+            if (quickStart) EnterAssist();
             return;
         }
         await ResumeProfile(profile);

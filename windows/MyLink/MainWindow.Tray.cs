@@ -21,6 +21,10 @@ public partial class MainWindow
 
     private void StopControlClick(object sender, RoutedEventArgs e) => StopSharing();
     private void StopSoundClick(object sender, RoutedEventArgs e) => StopSharingSound();
+    private void MinimizeSharingClick(object sender, RoutedEventArgs e)
+    {
+        if (call is { Viewer: false } && HostControlsAvailable) WindowState = WindowState.Minimized;
+    }
 
     private void StopSharing()
     {

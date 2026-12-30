@@ -125,6 +125,9 @@
       <DockPanel>
         <Button DockPanel.Dock="Right" x:Name="CancelEmailButton" Content="取消登入" Click="CancelEmail" Visibility="Collapsed" Margin="8,0,0,0"/>
         <Button DockPanel.Dock="Right" x:Name="UpdateButton" Click="UpdateClick" Content="檢查更新" Padding="13,7" Margin="12,0,0,0" FontSize="13"/>
+        <Button DockPanel.Dock="Right" x:Name="MinimizeSharing" Click="MinimizeSharingClick" Content="縮到通知區"
+                Visibility="{Binding Visibility, ElementName=SharingPanel}" ToolTip="最小化 MyLink 並保持連線，可從通知區開啟或停止分享"
+                Padding="13,7" Margin="12,0,0,0" FontSize="13"/>
         <Button x:Name="AssistSwitch" DockPanel.Dock="Right" Content="快速協助" Click="ToggleAssist" Padding="13,7" Margin="12,0,0,0" FontSize="13" Visibility="Collapsed"/>
         <Border x:Name="StatusPill" DockPanel.Dock="Right" Background="#F1F5FB" CornerRadius="18" Padding="14,7">
           <StackPanel Orientation="Horizontal">
@@ -178,7 +181,7 @@
           </Viewbox>
           <TextBlock x:Name="SideNote" Style="{StaticResource Note}" Text="每台電腦都使用同一個個人網址。完成配對後，就能在這裡看見彼此的連線狀態。"/>
           <StackPanel x:Name="QuickGuide" Visibility="Collapsed">
-            <TextBlock Style="{StaticResource Note}" Text="免登入、免部署。請先核對雙方 ID。無人值守密碼僅供自己使用，請勿交給陌生人。"/>
+            <TextBlock Style="{StaticResource Note}" Text="免登入、免部署。請先核對雙方 ID。無人值守可控制鍵鼠並開啟系統聲音，請勿把密碼交給陌生人。"/>
             <Button x:Name="PersonalMode" Margin="0,20,0,8" Click="ToggleAssist" Content="個人模式"/>
             <TextBlock Style="{StaticResource Note}" FontSize="13" Text="管理自己的電腦、登入或建立個人服務。"/>
           </StackPanel>
@@ -237,7 +240,7 @@
                 </Border>
                 <StackPanel x:Name="AccessSetup" Visibility="Collapsed">
                   <TextBlock FontWeight="SemiBold" FontSize="18" Text="設定本機的無人值守密碼"/>
-                  <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可直接查看主螢幕並操作鍵鼠，不需你再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
+                  <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可直接查看主螢幕、操作鍵鼠並開啟系統聲音（含通知音），無須再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
                   <TextBlock Style="{StaticResource Note}" FontSize="14" Text="至少 8 碼，含 1 個大寫英文字母及 1 個符號（如 !、@、#）。"/>
                   <Grid Margin="0,8,0,10">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>

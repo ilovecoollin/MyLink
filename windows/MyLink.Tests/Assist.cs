@@ -24,7 +24,7 @@ internal static partial class Program
                 Left=-20000,Top=-20000, Opacity=0, CreateSurface=()=>fake,
                 QuickIdentity=new AssistIdentity(Path.Combine(dir,name+".dat")),
                 AssistUri=uri,
-                CreateAudio=()=>throw new InvalidOperationException("Unexpected audio"),
+                CreateAudio=()=>fake.Audio=new TestOutput(fake.NoOutput),
                 LocalNetworks=()=>direct ? [new LanAddress(IPAddress.Loopback,32,1000)] : []
             };
             view.OpeningDesktop += w =>
@@ -60,6 +60,8 @@ internal static partial class Program
             catch { throw new Exception("No expected desktop: "+a.AssistInfo.Text+" / "+b.AssistInfo.Text); }
             Expect(b.HostControlsAvailable && b.SharingLabel.Text.Contains(control?"控制":"觀看") &&
                 a.RemoteWindow!.ViewOnly!=control,"Missing sharing or permission state");
+            await Until(()=>a.RemoteWindow!.ResolutionPicker.IsEnabled,"Negotiation did not finish");
+            Expect(!a.RemoteWindow!.Speaker.IsEnabled && !a.RemoteWindow.Listening,"Unexpected attended audio");
         }
         static void Wheel(MainWindow a)
         {
@@ -155,7 +157,8 @@ internal static partial class Program
 
             var hostSurface = new FakeSurface();
             var host = await Open("host",hostSurface);
-            var viewer = await Open("viewer",new FakeSurface());
+            var viewerSurface = new FakeSurface();
+            var viewer = await Open("viewer",viewerSurface);
             string password = "A!" + Guid.NewGuid().ToString("N");
             string updated = "B@" + Guid.NewGuid().ToString("N");
             Expect(AssistPassword.Valid("A!abcdef") && AssistPassword.Valid("AAAAAAAA!") &&
@@ -201,6 +204,7 @@ internal static partial class Program
             host.Close();
             devices.Remove(host);
             host=await Open("host",hostSurface);
+            host.DisplayReady(new TestDisplayLink {Headless=true},false);
             Expect(host.QuickIdentity.Number==savedNumber && host.QuickIdentity.Credential!=null,"Settings lost");
             if (uri.IsLoopback) Preview(host,"access-enabled");
             await Dial(updated,false);
@@ -216,6 +220,35 @@ internal static partial class Program
             await Until(()=>hostSurface.Inputs.Any(i=>i.Action==DesktopAction.Wheel) &&
                 hostSurface.Inputs.Any(i=>i.Action==DesktopAction.KeyDown),"No unattended LAN input");
             host.RestoreWindow();
+            await Until(()=>host.IsVisible && host.SharingLabel.Text.Contains("虛擬顯示器"),"Virtual display not active");
+            var remote=viewer.RemoteWindow!;
+            await ClickHostMinimize(host,remote,hostSurface,ambiguousRelease:true);
+            Expect(host.HostControlsAvailable && !host.IsVisible && hostSurface.VirtualDisplay, "Lost virtual host in tray");
+            await Until(()=>remote.Speaker.IsEnabled,"Unattended speaker not offered");
+            Expect(!remote.Listening && viewerSurface.Audio==null && hostSurface.Audio==null,"Audio auto-started");
+            await Click(viewer,remote.Speaker);
+            await Until(()=>remote.SoundStatus.Contains("測試喇叭") && host.TrayStopSound!.Available,
+                "Could not start audio with minimized host");
+            Expect(host.InTray && !host.IsVisible,"Starting sound restored the host window");
+            await Click(viewer,remote.Speaker);
+            await Until(()=>hostSurface.Audio!.Closed && !host.TrayStopSound!.Available,"Tray mute failed");
+            host.RestoreWindow();
+            await VerifySound(viewer,host,viewerSurface,hostSurface);
+            if (uri.IsLoopback) Preview(host,"access-sharing");
+            await ClickHostMinimize(host,remote,hostSurface);
+            long frames=remote.FramesPresented;
+            int keys=hostSurface.Inputs.Count(i=>i.Action==DesktopAction.KeyDown);
+            Wheel(viewer);
+            await Until(()=>remote.FramesPresented>frames+3 && hostSurface.Inputs.Count(i=>i.Action==DesktopAction.KeyDown)>keys,
+                "Minimize froze viewer or blocked input");
+            await CheckAudioRoute(viewer,viewerSurface,hostSurface,true);
+            Expect(host.InTray && !host.IsVisible && host.HostControlsAvailable && host.TrayStopSound!.Available,
+                "Minimize did not preserve tray controls");
+            await VerifyHostStop(viewer,host,viewerSurface,hostSurface);
+            await Click(host,host.MinimizeSharing);
+            await Until(()=>host.InTray && !host.IsVisible && host.HostControlsAvailable,"Tray shortcut failed");
+            host.RestoreWindow();
+            Console.WriteLine("PASS password session, virtual display, title bar fallback, minimize, audio, tray stop and input");
             await Click(host,host.StopControl);
             await Until(()=>viewer.RemoteWindow==null,"Host stop did not revoke access");
             await Click(host,host.EditAccess);
@@ -227,9 +260,13 @@ internal static partial class Program
             direct=false;
             await Dial(updated,true);
             Expect(viewer.RemoteWindow is {Direct:false},"Relay unavailable");
+            await VerifySound(viewer,host,viewerSurface,hostSurface);
+            await ClickHostMinimize(host,viewer.RemoteWindow!,hostSurface);
+            Expect(host.HostControlsAvailable && host.InTray,"Relay minimize interrupted sharing");
             var count=hostSurface.Inputs.Count(i=>i.Action==DesktopAction.Wheel);
             Wheel(viewer);
             await Until(()=>hostSurface.Inputs.Count(i=>i.Action==DesktopAction.Wheel)>count,"No password relay input");
+            host.RestoreWindow();
             await Click(host,host.DisableAccess);
             await Until(()=>viewer.RemoteWindow==null && !host.HostControlsAvailable,"Disable did not stop session");
             Expect(host.QuickIdentity.Credential==null,"Disable did not remove verifier");

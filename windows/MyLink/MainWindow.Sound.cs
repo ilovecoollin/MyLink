@@ -25,7 +25,7 @@ public partial class MainWindow
 
     private void ToggleSound(Call current)
     {
-        if (call != current || !current.Viewer || !current.SoundReady || current.SoundBlocked ||
+        if (call != current || !current.Viewer || !current.AllowsSound || !current.SoundReady || current.SoundBlocked ||
             !current.Ready || !CanUseDesktop || !current.Window.HasFrame) return;
         if (current.Sound != null)
         {
@@ -127,7 +127,7 @@ public partial class MainWindow
 
     private bool ReceiveSound(Call current, byte[] data)
     {
-        if (!current.SoundOffered) return false;
+        if (!current.AllowsSound || !current.SoundOffered) return false;
         if (!current.Viewer && data is [SoundRequest, var id])
         {
             ShareSound(current, id);

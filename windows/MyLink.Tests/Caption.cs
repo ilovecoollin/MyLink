@@ -9,7 +9,8 @@ using Rectangle = System.Drawing.Rectangle;
 
 internal static partial class Program
 {
-    private static async Task ClickHostMinimize(MainWindow host, DesktopWindow viewer, FakeSurface fake)
+    private static async Task ClickHostMinimize(MainWindow host, DesktopWindow viewer, FakeSurface fake,
+        bool ambiguousRelease = false)
     {
         // Separate the offscreen host from the other test windows so Windows
         // performs the real window lookup and non-client hit test.
@@ -52,7 +53,23 @@ internal static partial class Program
         // Keep real desktop input untouched. Route the viewer's encrypted left
         // button events to the native minimize button on our synthetic display.
         var image = FindVisual<Image>(viewer, i => i.Source != null)!;
-        fake.DashboardButton = input => surface.Apply(minimize with { Action = input.Action });
+        // Exercise a transient HTCAPTION on release at the same pixel. The native
+        // title-bar button rectangles still identify the actual minimize target.
+        var source = HwndSource.FromHwnd(hwnd)!;
+        bool simulated = false;
+        nint CaptionOnRelease(nint window, int message, nint wParam, nint lParam, ref bool handled)
+        {
+            if (message != 0x84) return 0;
+            simulated = handled = true;
+            return 2;
+        }
+        fake.DashboardButton = input =>
+        {
+            bool inject = ambiguousRelease && input.Action == DesktopAction.Up;
+            if (inject) source.AddHook(CaptionOnRelease);
+            try { return surface.Apply(minimize with { Action = input.Action }); }
+            finally { if (inject) source.RemoveHook(CaptionOnRelease); }
+        };
         try
         {
             foreach (var routed in new[] { UIElement.MouseDownEvent, UIElement.MouseUpEvent })
@@ -65,6 +82,7 @@ internal static partial class Program
                     $"last input {viewer.LastInput}", ex);
             }
             Expect(moves == 6, "Unexpected number of caption input events");
+            Expect(!ambiguousRelease || simulated, "Did not exercise ambiguous title-bar hit");
         }
         finally { fake.DashboardButton = null; }
     }

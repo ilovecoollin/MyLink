@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using SystemCommands = System.Windows.SystemCommands;
@@ -13,6 +14,7 @@ namespace MyLink;
 internal readonly record struct CaptionButton(Window Window, int Hit)
 {
     private const int Minimize = 8, Maximize = 9, Close = 20, WmNcHitTest = 0x84;
+    private const int WmGetTitleBarInfoEx = 0x033F, MinimizeIndex = 2;
 
     internal static CaptionButton? At(Point pixel)
     {
@@ -24,14 +26,37 @@ internal readonly record struct CaptionButton(Window Window, int Hit)
             return null;
         int position = (pixel.Y << 16) | (ushort)pixel.X;
         int hit = (int)SendMessageW(hwnd, WmNcHitTest, 0, position);
+        // A generic title-bar hit on one half of a click should not discard
+        // a press on MyLink's minimize button. Query the live screen rectangle
+        // on this very HWND, without assuming a DPI, button width or monitor.
+        if (window is MainWindow && hit is 0 or 1 or 2 && OnMinimizeButton(hwnd, pixel))
+            hit = Minimize;
         return hit is Minimize or Maximize or Close ? new(window, hit) : null;
+    }
+
+    // TITLEBARINFOEX contains six DWORDs followed by six RECTs.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+    [InlineArray(6)] private struct States { private uint first; }
+    [InlineArray(6)] private struct Bounds { private Rect first; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TitleBar { public int Size; public Rect Title; public States State; public Bounds Buttons; }
+
+    private static bool OnMinimizeButton(nint hwnd, Point pixel)
+    {
+        var bar = new TitleBar { Size = Marshal.SizeOf<TitleBar>() };
+        SendMessageW(hwnd, WmGetTitleBarInfoEx, 0, ref bar);
+        const uint unavailable = 0x1 | 0x8000 | 0x10000; // disabled, invisible, offscreen
+        var rect = bar.Buttons[MinimizeIndex];
+        return (bar.State[MinimizeIndex] & unavailable) == 0 &&
+            pixel.X >= rect.Left && pixel.X < rect.Right && pixel.Y >= rect.Top && pixel.Y < rect.Bottom;
     }
 
     internal void Invoke()
     {
         switch (Hit)
         {
-            case Minimize: SystemCommands.MinimizeWindow(Window); break;
+            case Minimize: Window.WindowState = WindowState.Minimized; break;
             case Maximize when Window.WindowState == WindowState.Maximized: SystemCommands.RestoreWindow(Window); break;
             case Maximize: SystemCommands.MaximizeWindow(Window); break;
             case Close: SystemCommands.CloseWindow(Window); break;
@@ -44,4 +69,5 @@ internal readonly record struct CaptionButton(Window Window, int Hit)
     [DllImport("user32.dll")] private static extern nint GetCapture();
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint hwnd);
     [DllImport("user32.dll")] private static extern nint SendMessageW(nint hwnd, int message, nint wParam, nint lParam);
+    [DllImport("user32.dll")] private static extern nint SendMessageW(nint hwnd, int message, nint wParam, ref TitleBar lParam);
 }

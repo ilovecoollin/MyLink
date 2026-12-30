@@ -25,6 +25,9 @@ public partial class MainWindow
         public bool Quick { get; } = assistCipher != null;
         public bool PasswordAccess { get; init; }
         public bool ViewOnly { get; } = viewOnly;
+        // Only the locally verified session can grant audio. An ordinary
+        // assistance invitation grants desktop access alone.
+        public bool AllowsSound => !ViewOnly && (!Quick || PasswordAccess);
         public Guid Instance { get; } = instance;
         public DesktopCipher Cipher { get; } = assistCipher ?? new(instance, id, viewer);
         public IDesktopSurface? Surface;
@@ -229,6 +232,10 @@ public partial class MainWindow
     {
         var window = current.Window;
         window.ViewOnly = current.ViewOnly;
+        if (current.Quick)
+            window.ShowSound(false, false, current.AllowsSound
+                ? "無人值守的遠端聲音需要兩端都更新至 v0.2.29 以上。"
+                : "一般快速協助不分享聲音。");
         if (current.ViewOnly) window.Title += "（僅觀看）";
         window.Icon = Icon;
         window.Closed += (_, _) => { if (call == current) EndDesktop(close: false); };
@@ -810,7 +817,7 @@ public partial class MainWindow
             current.KeyboardOptions = true;
             _ = SendInputPacket(current, DesktopInput.KeyboardOptions.Encode());
         }
-        else if (!current.Quick && current.Modern && !current.SoundOffered)
+        else if (current.AllowsSound && current.Modern && !current.SoundOffered)
         {
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
@@ -1015,7 +1022,7 @@ public partial class MainWindow
             if (!current.Direct && current.LastRoute is { } reason)
                 _ = SendPacket(current, [DesktopLan.RouteReport, (byte)reason]);
         }
-        if (!current.Quick && current.Modern && !current.SoundOffered && input == DesktopInput.SoundOptions)
+        if (current.AllowsSound && current.Modern && !current.SoundOffered && input == DesktopInput.SoundOptions)
         {
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);

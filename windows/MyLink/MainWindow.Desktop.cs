@@ -54,7 +54,8 @@ public partial class MainWindow
         public bool PlaceOffered, PlaceReady, ListOffered, ListReady;
         public readonly Dictionary<int, TransferPick> Picks = [];
         public IDisposable? LocalCopies;
-        public int LocalPick;
+        public bool BatchOffered, BatchReady;
+        public int[] LocalOrder = [];
         public uint PickSequence;
         public FileOffer? Source;
         public PendingFiles? Pending;
@@ -916,7 +917,12 @@ public partial class MainWindow
         }
         // Negotiate deferred copy before exposing either clipboard direction.
         // An older host treats the request as a normal frame; probe legacy modes next.
-        else if (!current.ViewOnly && current.Modern && !current.ListOffered && current.Window.HasFrame)
+        else if (!current.ViewOnly && current.Modern && !current.BatchOffered && current.Window.HasFrame)
+        {
+            current.BatchOffered = true;
+            _ = SendInputPacket(current, PasteWire.BatchProbe.Encode());
+        }
+        else if (!current.ViewOnly && current.Modern && !current.ListOffered && !current.ListReady && current.Window.HasFrame)
         {
             current.ListOffered = true;
             _ = SendInputPacket(current, PasteWire.ListProbe.Encode());
@@ -1173,10 +1179,11 @@ public partial class MainWindow
             current.CopyReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
         }
-        if (current.Modern && !current.ViewOnly && input == PasteWire.ListProbe)
+        if (current.Modern && !current.ViewOnly && (input == PasteWire.ListProbe || input == PasteWire.BatchProbe))
         {
+            if (input == PasteWire.BatchProbe) current.BatchReady = true;
             current.ListReady = current.PasteReady = current.CopyReady = current.PlaceReady = current.TreeReady = true;
-            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.ListReady]);
+            _ = SendPacket(current, [PasteWire.Marker, (byte)(input == PasteWire.BatchProbe ? PasteKind.BatchReady : PasteKind.ListReady)]);
         }
         if (current.Modern && !current.ViewOnly && input == PasteWire.PlaceProbe)
         {

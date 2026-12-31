@@ -182,10 +182,15 @@ internal static partial class Program
         root.Measure(size);
         root.Arrange(new Rect(size));
         root.UpdateLayout();
+        SavePreview(root, size, filename);
+    }
+
+    private static void SavePreview(Visual root, Size size, string filename, Int32Rect? region = null)
+    {
         var image = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
         image.Render(root);
         var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(image));
+        encoder.Frames.Add(BitmapFrame.Create(region is { } rect ? new CroppedBitmap(image, rect) : (BitmapSource)image));
         using var stream = File.Create(Path.Combine("artifacts", filename + ".png"));
         encoder.Save(stream);
     }
@@ -239,7 +244,7 @@ internal static partial class Program
             Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.41";
+            view.UpdateButton.Content = "更新至 v0.2.42";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&

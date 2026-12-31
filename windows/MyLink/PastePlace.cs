@@ -88,6 +88,18 @@ internal sealed class PastePlace
 
     // The committed tree is a sibling of the .part files. Renames never
     // overwrite, merge into existing folders or copy across volumes.
+    internal static string Numbered(string name, bool folder, int number)
+    {
+        string ext = folder ? "" : Path.GetExtension(name);
+        if (ext.Length == name.Length) ext = "";
+        string stem = name[..(name.Length - ext.Length)];
+        string suffix = $" ({number}){ext}";
+        int n = Math.Min(stem.Length, 255 - suffix.Length);
+        if (n < 1) throw new IOException();
+        if (char.IsHighSurrogate(stem[n - 1])) n--;
+        return stem[..n] + suffix;
+    }
+
     internal bool Publish(string[] paths)
     {
         CheckFolder(work!);
@@ -96,19 +108,10 @@ internal sealed class PastePlace
         {
             CheckFolder(Path.GetDirectoryName(source)!);
             var name = Path.GetFileName(source);
-            string ext = Directory.Exists(source) ? "" : Path.GetExtension(name);
-            string stem = name[..(name.Length - ext.Length)];
+            bool folder = Directory.Exists(source);
             for (int i = 1; ; i++)
             {
-                var candidate = name;
-                if (i > 1)
-                {
-                    string suffix = $" ({i}){ext}";
-                    int n = Math.Min(stem.Length, 255 - suffix.Length);
-                    if (n < 1) throw new IOException();
-                    if (char.IsHighSurrogate(stem[n-1])) n--;
-                    candidate = stem[..n] + suffix;
-                }
+                var candidate = i == 1 ? name : Numbered(name, folder, i);
                 var dest = Path.Combine(root, candidate);
                 if (MoveFileExW(source, dest, 0)) break;
                 if (i >= 100000 || !Path.Exists(dest)) throw new IOException();

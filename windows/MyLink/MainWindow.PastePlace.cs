@@ -99,11 +99,22 @@ public partial class MainWindow
             current.Window.PasteStatus("請點一下本機桌面或檔案總管的資料夾空白處，再按 Ctrl+V。");
             return;
         }
+        var order = pending.Order ?? [id];
+        var picks = pending.Order == null ? null : ResolveOrder(current, order, true);
+        if (pending.Order != null && picks == null)
+        {
+            CancelCopy(current, "清單已變更，請重新選取。");
+            return;
+        }
         current.Pending = null;
         pending.Watch.Dispose();
-        if (current.Picks.Remove(id)) current.Window.RemoveTransferRow(id);
-        current.Receiving = new PasteReceiver(id, target, pending.Sequence) { Destination = destination };
+        foreach (int key in order)
+            if (current.Picks.Remove(key)) current.Window.RemoveTransferRow(key);
+        var receiver = current.Receiving = new PasteReceiver(id, target, pending.Sequence)
+            { Destination = destination, BatchSize = order.Length };
+        if (order.Length > 1) receiver.Meter.Groups(picks!.Select(p => p.Count).ToArray());
         current.Window.PasteStatus("準備接收遠端檔案…", true);
-        _ = SendInputPacket(current, PasteWire.Message(pending.Manual ? PasteKind.ListPull : PasteKind.Pull, id));
+        _ = SendInputPacket(current, order.Length > 1 ? PasteWire.BatchRequest(order) :
+            PasteWire.Message(pending.Manual ? PasteKind.ListPull : PasteKind.Pull, id));
     }
 }

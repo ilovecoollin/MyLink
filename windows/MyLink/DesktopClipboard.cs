@@ -96,7 +96,7 @@ internal enum PasteKind : byte
     CopyReady, CopyKey, NoSelection,
     TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted,
     PlaceReady, Offer, Pull, Locate, Located, NotFolder, Saved, Renamed,
-    ListReady, ListOffer, ListPull
+    ListReady, ListOffer, ListPull, BatchReady, BatchPull
 }
 
 // The existing ordered, authenticated channel provides integrity and ordering.
@@ -114,6 +114,29 @@ internal static class PasteWire
     internal static readonly DesktopInput TreeProbe = new(DesktopAction.Frame, 0x4D4C, 15);
     internal static readonly DesktopInput PlaceProbe = new(DesktopAction.Frame, 0x4D4C, 16);
     internal static readonly DesktopInput ListProbe = new(DesktopAction.Frame, 0x4D4C, 17);
+    internal static readonly DesktopInput BatchProbe = new(DesktopAction.Frame, 0x4D4C, 18);
+
+    internal static byte[] BatchRequest(int[] ids)
+    {
+        var packet = Message(PasteKind.BatchPull, ids[0], (ids.Length - 1) * 4);
+        for (int i = 1; i < ids.Length; i++)
+            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(Header + (i - 1) * 4), ids[i]);
+        return packet;
+    }
+
+    internal static int[]? BatchIds(ReadOnlySpan<byte> packet, int limit)
+    {
+        int extra = packet.Length - Header;
+        if (extra < 4 || extra % 4 != 0 || extra / 4 >= limit) return null;
+        var ids = new int[1 + extra / 4];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            int id = BinaryPrimitives.ReadInt32LittleEndian(packet[(2 + i * 4)..]);
+            if (id >= 0 || ids.AsSpan(0, i).Contains(id)) return null;
+            ids[i] = id;
+        }
+        return ids;
+    }
 
     internal static byte[] Message(PasteKind kind, int id, int extra = 0)
     {

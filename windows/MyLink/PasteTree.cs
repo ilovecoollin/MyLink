@@ -39,10 +39,13 @@ internal sealed class PasteSelection
     internal readonly List<(PasteEntry Entry, string Path)> Items = [];
     internal long Total { get; private set; }
 
-    internal static PasteSelection Read(string[] paths, CancellationToken token)
+    internal bool Renamed { get; private set; }
+
+    internal static PasteSelection Read(string[] paths, CancellationToken token, bool numberRoots = false)
     {
         if (paths.Length == 0) throw new PasteError("請先複製檔案或資料夾。");
         var selection = new PasteSelection();
+        var nextNumber = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         void Visit(IEnumerable<string> siblings, int parent, int depth)
         {
             // Bound the sort even for a very wide directory. Stable traversal
@@ -57,10 +60,22 @@ internal sealed class PasteSelection
                 var file = new FileInfo(Path.TrimEndingDirectorySeparator(path));
                 if (file.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     throw new PasteError("請先下載雲端檔案，並移除符號連結或資料夾接合點。");
-                if (!PasteWire.SafeName(file.Name) || !names.Add(file.Name))
-                    throw new PasteError("檔名無效或同層有重名，請分批複製。");
                 bool directory = file.Attributes.HasFlag(FileAttributes.Directory);
-                var entry = new PasteEntry(parent, file.Name, directory ? -1 : file.Length, file.LastWriteTimeUtc.Ticks);
+                string name = file.Name;
+                if (!PasteWire.SafeName(name)) throw new PasteError("檔名無效，請重新複製。");
+                if (!names.Add(name))
+                {
+                    if (parent != -1 || !numberRoots) throw new PasteError("同層有重名，請分批複製。");
+                    int number = nextNumber.GetValueOrDefault(file.Name, 2);
+                    do
+                    {
+                        token.ThrowIfCancellationRequested();
+                        name = PastePlace.Numbered(file.Name, directory, number++);
+                    } while (!names.Add(name));
+                    nextNumber[file.Name] = number;
+                    selection.Renamed = true;
+                }
+                var entry = new PasteEntry(parent, name, directory ? -1 : file.Length, file.LastWriteTimeUtc.Ticks);
                 int index = selection.Items.Count;
                 selection.Items.Add((entry, file.FullName));
                 if (directory) Visit(Directory.EnumerateFileSystemEntries(file.FullName), index, depth + 1);

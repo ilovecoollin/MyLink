@@ -30,16 +30,16 @@ public partial class MainWindow
                 paths.Length, source.Expires, source, stamps);
         }
 
-        internal void Check(PasteSelection selection)
+        internal static void Check(TransferPick[] choices, PasteSelection selection)
         {
-            int index = 0;
+            using var stamps = choices.SelectMany(p => p.Stamps!).GetEnumerator();
             foreach (var (entry, _) in selection.Items)
             {
                 if (entry.Parent != -1) continue;
-                if (index >= Count || Stamps![index++] != new PickStamp(entry.Directory, entry.Length, entry.Stamp))
+                if (!stamps.MoveNext() || stamps.Current != new PickStamp(entry.Directory, entry.Length, entry.Stamp))
                     throw new PasteChanged();
             }
-            if (index != Count) throw new PasteChanged();
+            if (stamps.MoveNext()) throw new PasteChanged();
         }
 
         internal byte[] Describe()
@@ -67,7 +67,7 @@ public partial class MainWindow
     private void SetupList(Call current)
     {
         var window = current.Window;
-        window.ChooseTransfer = id => ChoosePick(current, id, true);
+        window.ChooseTransfer = order => ChoosePicks(current, order, true);
         window.RemoveTransfer = id => RemovePick(current, id);
         window.LocalPaste.Checked += (_, _) => WatchLocal(current);
         window.LocalPaste.Unchecked += (_, _) =>
@@ -111,7 +111,7 @@ public partial class MainWindow
             !current.Ready || current.ViewOnly || !CanUseDesktop || !current.Window.HasFrame) return;
         AddPick(current, pick);
         if (PasteBoard.Sequence == sequence && current.Sending == null && current.Receiving == null)
-            ChoosePick(current, id, false);
+            ChoosePicks(current, [id], false);
     }
 
     private void AddPick(Call current, TransferPick pick)
@@ -125,13 +125,13 @@ public partial class MainWindow
     private void RemovePick(Call current, int id)
     {
         if (!current.Picks.Remove(id)) return;
-        if (current.LocalPick == id)
+        if (current.LocalOrder.Contains(id))
         {
-            current.LocalPick = 0;
+            current.LocalOrder = [];
             if (current.PickSequence == PasteBoard.Sequence)
                 current.Window.UseRemoteClipboard(current.PickSequence);
         }
-        if (current.Pending is { } pending && pending.Id == id)
+        if (current.Pending is { } pending && (pending.Id == id || pending.Order?.Contains(id) == true))
         {
             pending.Watch.Dispose();
             current.Pending = null;
@@ -148,41 +148,72 @@ public partial class MainWindow
 
     private void ExpirePicks(Call current, long now)
     {
-        if (current.LocalPick != 0 && current.PickSequence != PasteBoard.Sequence)
+        if (current.LocalOrder.Length != 0 && current.PickSequence != PasteBoard.Sequence)
         {
-            current.LocalPick = 0;
-            current.Window.MarkTransfer(0);
+            current.LocalOrder = [];
+            current.Window.MarkTransfer([]);
         }
         if (current.Picks.Count == 0) return;
         foreach (var pick in current.Picks.Values)
             if (pick.Expires <= now) RemovePick(current, pick.Id);
     }
 
-    private void ChoosePick(Call current, int id, bool manual)
+    private static string SavedMessage(bool local, int count, bool renamed)
+    {
+        string prefix = count > 1 ? $"已依序傳送 {count} 筆，" : "";
+        return prefix + (local ? "已存到本機資料夾" : "已存到遠端資料夾") +
+            (renamed ? "，同名項目已自動編號。" : "。");
+    }
+
+    // Resolve the entire order before consuming any one-use offer. Peers can
+    // reference negative IDs from this session only, never arbitrary paths.
+    private static TransferPick[]? ResolveOrder(Call current, int[] order, bool remote)
+    {
+        if (order.Length is < 1 or > MaxPicks || order.Length > 1 && !current.BatchReady ||
+            order.Distinct().Count() != order.Length) return null;
+        var picks = new TransferPick[order.Length];
+        int roots = 0;
+        long now = Environment.TickCount64;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int id = order[i];
+            if (id == 0 || (id < 0) != remote || !current.Picks.TryGetValue(id, out var pick) ||
+                now >= pick.Expires || ((!remote || !current.Viewer) && pick.Source == null)) return null;
+            roots += pick.Count;
+            if (roots > PasteEntry.MaxEntries) return null;
+            picks[i] = pick;
+        }
+        return picks;
+    }
+
+    private void ChoosePicks(Call current, int[] order, bool manual)
     {
         var window = current.Window;
-        if (call != current || !current.Ready || current.ViewOnly || !CanUseDesktop || !window.HasFrame ||
-            !current.Picks.TryGetValue(id, out var pick)) return;
+        if (call != current || !current.Ready || current.ViewOnly || !CanUseDesktop || !window.HasFrame) return;
         if (current.Sending != null || current.Receiving != null)
         {
             window.PasteStatus("請等目前的傳輸完成，再選擇下一筆。", true);
             return;
         }
-        if (Environment.TickCount64 >= pick.Expires)
+        CancelCopy(current);
+        if (current.LocalOrder.Length != 0 && current.PickSequence == PasteBoard.Sequence)
+            window.UseRemoteClipboard(current.PickSequence);
+        current.LocalOrder = [];
+        window.MarkTransfer([]);
+        if (order.Length == 0) return;
+        int id = order[0];
+        if (ResolveOrder(current, order, id < 0) is not { } picks)
         {
-            RemovePick(current, id);
-            window.PasteStatus("選取已過期，請重新複製。");
+            ExpirePicks(current, Environment.TickCount64);
+            window.PasteStatus("請重新選取有效的同方向項目，每批最多 100,000 個項目。");
             return;
         }
-        CancelCopy(current);
-        current.LocalPick = 0;
         if (id > 0)
         {
             if (window.LocalPaste.IsChecked != true) return;
-            current.LocalPick = id;
+            current.LocalOrder = order;
             current.PickSequence = PasteBoard.Sequence;
             window.UseLocalClipboard();
-            window.PasteStatus("已選取本機檔案。請在遠端目的地按 Ctrl+V。");
         }
         else
         {
@@ -191,10 +222,9 @@ public partial class MainWindow
             {
                 var watch = PasteBoard.Arm(target => PullFiles(current, id, target));
                 if (!CanReceiveCopy(current) || current.Pending != null || current.Receiving != null ||
-                    !current.Picks.ContainsKey(id)) { watch.Dispose(); return; }
-                current.Pending = new(id, PasteBoard.Sequence, watch, pick.Expires, manual);
+                    order.Any(key => !current.Picks.ContainsKey(key))) { watch.Dispose(); return; }
+                current.Pending = new(id, PasteBoard.Sequence, watch, picks.Min(p => p.Expires), manual, order);
                 window.UseRemoteClipboard(PasteBoard.Sequence);
-                window.PasteStatus("已選取遠端檔案。請在本機目的地按 Ctrl+V。");
             }
             catch
             {
@@ -202,7 +232,9 @@ public partial class MainWindow
                 return;
             }
         }
-        window.MarkTransfer(id);
+        window.MarkTransfer(order);
+        string selected = order.Length > 1 ? $"已選取 {order.Length} 筆" : id < 0 ? "已選取遠端檔案" : "已選取本機檔案";
+        window.PasteStatus($"{selected}。請在{(id < 0 ? "本機" : "遠端")}目的地按 Ctrl+V。");
     }
 
     private bool HandleList(Call current, int id, PasteKind kind, byte[] packet)
@@ -220,18 +252,30 @@ public partial class MainWindow
             }
             DiscardIncoming(current);
             AddPick(current, pick);
-            ChoosePick(current, id, false);
+            ChoosePicks(current, [id], false);
             return true;
         }
-        if (current.Viewer || packet.Length != PasteWire.Header) return false;
-        if (kind == PasteKind.Cancel && current.Picks.Remove(id)) return true;
-        if (kind is not (PasteKind.Pull or PasteKind.ListPull)) return false;
-        if (!current.Picks.Remove(id, out var selected) || selected.Source is not { } source ||
-            !CanPaste(current) || current.Sending != null || current.Receiving != null ||
-            Environment.TickCount64 >= source.Expires || kind == PasteKind.Pull &&
+        if (current.Viewer) return false;
+        int[]? order;
+        if (kind == PasteKind.BatchPull && current.BatchReady)
+            order = PasteWire.BatchIds(packet, MaxPicks);
+        else
+        {
+            if (packet.Length != PasteWire.Header) return false;
+            if (kind == PasteKind.Cancel && current.Picks.Remove(id)) return true;
+            if (kind is not (PasteKind.Pull or PasteKind.ListPull)) return false;
+            order = [id];
+        }
+        if (order == null || ResolveOrder(current, order, true) is not { } picks ||
+            picks[0].Source is not { } source || !CanPaste(current) || current.Sending != null ||
+            current.Receiving != null || kind == PasteKind.Pull &&
             (source.Sequence != PasteBoard.Sequence || !PasteBoard.OwnedBy(source.Target)))
+        {
             _ = SendInputPacket(current, PasteWire.Message(PasteKind.Changed, id));
-        else _ = SendPaste(current, pull: source, choice: selected);
+            return true;
+        }
+        foreach (int key in order) current.Picks.Remove(key);
+        _ = SendPaste(current, pull: source, choices: picks);
         return true;
     }
 }

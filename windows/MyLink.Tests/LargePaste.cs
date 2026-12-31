@@ -33,10 +33,31 @@ internal static partial class Program
         });
         var nested = Directory.CreateDirectory(Path.Combine(source.FullName, "作業"));
         for (int i = 0; i < 140; i++) File.WriteAllText(Path.Combine(nested.FullName, $"{i}.txt"), i.ToString());
+        string note = Path.Combine(dir, "第一筆.txt");
+        File.WriteAllText(note, "start");
+        async Task SelectBatch(DesktopWindow window, string tree, bool reverse)
+        {
+            void Copy(string path)
+            {
+                if (reverse)
+                {
+                    surface.CopySelection = () => b.Select(new(null, [path]));
+                    ClipboardChord(window, Key.C);
+                }
+                else a.CopyFiles(path);
+            }
+            Copy(reverse ? Path.Combine(b.Folder!, Path.GetFileName(note)) : note);
+            await Until(() => window.TransferButtons.Count == 1, "First item not queued");
+            Copy(tree);
+            await Until(() => window.TransferButtons.Count == 2, "Tree not queued");
+            var all = reverse ? window.AllToLocal : window.AllToRemote;
+            all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(window.TransferOrder.Count == 2, "Missing batch");
+        }
         try
         {
             await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "No tree capability");
-            a.Write(new(null, [source.FullName]));
+            await SelectBatch(viewer.RemoteWindow!, source.FullName, false);
             int writes = b.Writes;
             var window = viewer.RemoteWindow!;
             var timer = Stopwatch.StartNew();
@@ -65,16 +86,17 @@ internal static partial class Program
             reconnect();
             await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reconnect failed", 300);
             window = viewer.RemoteWindow!;
-            a.Write(new(null, [source.FullName]));
+            await SelectBatch(window, source.FullName, false);
             timer.Restart();
             ClipboardChord(window, Key.V);
             await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
                 "No resumed transfer", 600);
+            Expect(window.PasteMessage.Contains("第 2/2 筆"), "Missing resumed progress within batch");
             Console.WriteLine("Resumed: " + window.PasteMessage);
             await Until(() => b.Writes > writes || viewer.RemoteWindow == null ||
                 (!window.CancelPaste.IsVisible && !window.PasteMessage.Contains("等待")), "Large transfer timeout", 6000);
             timer.Stop();
-            Expect(b.Writes == writes && window.PasteMessage.StartsWith("已存到遠端"), "Large paste failed: " + window.PasteMessage);
+            Expect(b.Writes == writes && window.PasteMessage.Contains("已存到遠端") && File.ReadAllText(Path.Combine(b.Folder!, Path.GetFileName(note))) == "start", "Large paste failed: " + window.PasteMessage);
             var dest = Path.Combine(b.Folder!, source.Name);
             var file = Path.Combine(dest, Path.GetFileName(data));
             var actual = await Task.Run(() =>
@@ -89,9 +111,7 @@ internal static partial class Program
                 $"{(length-offset)/timer.Elapsed.TotalSeconds/1048576:F2} MiB/s including prefix verification");
 
             int localWrites = a.Writes;
-            surface.CopySelection = () => b.Select(new(null, [dest]));
-            ClipboardChord(window, Key.C);
-            await Until(() => a.PasteHere != null, "No reverse offer");
+            await SelectBatch(window, dest, true);
             await Task.Delay(500);
             Expect(!Directory.Exists(a.Folder) && !Directory.Exists(a.Cache), "Read before paste");
             a.PasteLocal();
@@ -107,8 +127,7 @@ internal static partial class Program
             reconnect();
             await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reverse reconnect failed", 300);
             window = viewer.RemoteWindow!;
-            ClipboardChord(window, Key.C);
-            await Until(() => a.PasteHere != null, "No second offer");
+            await SelectBatch(window, dest, true);
             timer.Restart();
             a.PasteLocal();
             await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
@@ -117,7 +136,7 @@ internal static partial class Program
                 !window.CancelPaste.IsVisible, "Reverse transfer timeout", 6000);
             timer.Stop();
             Console.WriteLine($"Reverse {(length-reverseOffset)/timer.Elapsed.TotalSeconds/1048576:F2} MiB/s including prefix verification");
-            Expect(a.Writes == localWrites && window.PasteMessage.StartsWith("已存到本機") &&
+            Expect(a.Writes == localWrites && window.PasteMessage.Contains("已存到本機") && File.ReadAllText(Path.Combine(a.Folder!, Path.GetFileName(note))) == "start" &&
                 !Directory.EnumerateFileSystemEntries(a.Cache).Any() && !Directory.EnumerateFileSystemEntries(b.Cache).Any(), "Reverse paste failed: " + window.PasteMessage);
             var back = Path.Combine(a.Folder!, source.Name, Path.GetFileName(data));
             var backHash = await Task.Run(() =>

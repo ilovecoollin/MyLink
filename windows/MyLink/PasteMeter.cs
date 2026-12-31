@@ -5,6 +5,32 @@ internal sealed class PasteMeter
     private long total, bytes, lastTime, sampleTime, sampleBytes;
     private bool resumed;
     private double rate;
+    private int[]? roots;
+    private long[]? ends;
+    private int row = -1, rootCount;
+    private long scanned;
+
+    // The manifest is in wire order. A folder and all its children belong
+    // to the same copy gesture. Group boundaries are for display only.
+    internal void Groups(int[] counts)
+    {
+        roots = counts;
+        ends = new long[counts.Length];
+    }
+
+    internal void Entry(int parent, long length)
+    {
+        if (roots == null || ends == null) return;
+        if (parent == -1 && (row < 0 || rootCount == roots[row]))
+        {
+            if (++row >= roots.Length) { roots = null; ends = null; return; }
+            rootCount = 0;
+        }
+        if (row < 0) return;
+        if (parent == -1) rootCount++;
+        if (length > 0 && length <= long.MaxValue - scanned) scanned += length;
+        ends[row] = scanned;
+    }
 
     internal void Start(long length, long offset)
     {
@@ -36,6 +62,11 @@ internal sealed class PasteMeter
             sampleBytes = bytes;
         }
         var action = resumed ? "續傳" : incoming ? "複製到本機" : "傳送";
+        if (ends != null)
+        {
+            int current = Array.FindIndex(ends, end => end >= bytes);
+            if (current >= 0) action += $"　第 {current + 1}/{ends.Length} 筆";
+        }
         string speed = rate >= 1048576 ? $"{rate / 1048576:F1} MiB/s" :
             rate > 0 ? $"{rate / 1024:F1} KiB/s" : "正在測速";
         double seconds = (total - bytes) / rate;

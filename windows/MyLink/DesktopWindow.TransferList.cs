@@ -27,7 +27,19 @@ internal sealed partial class DesktopWindow
     internal readonly Button ListButton = new() { Visibility = Visibility.Collapsed };
     internal readonly Button ClearTransfers = ListAction("清空");
     internal readonly Dictionary<int, Button> TransferButtons = [];
-    internal Action<int>? ChooseTransfer, RemoveTransfer;
+    internal Action<int[]>? ChooseTransfer;
+    internal Action<int>? RemoveTransfer;
+    private readonly StackPanel batchBar = new()
+    {
+        Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed,
+        Margin = new Thickness(0, 0, 0, 6)
+    };
+    internal readonly Button AllToLocal = ListAction("全部到本機");
+    internal readonly Button AllToRemote = ListAction("全部到遠端");
+    internal readonly Button CustomOrder = ListAction("自訂順序");
+    private bool ordering;
+    private int[] marked = [];
+    internal IReadOnlyList<int> TransferOrder => marked;
     internal bool ListVisible => transfers.Visibility == Visibility.Visible;
 
     private static Button ListAction(string label) => new()
@@ -55,11 +67,35 @@ internal sealed partial class DesktopWindow
         };
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
+        DockPanel.SetDock(batchBar, Dock.Top);
+        layout.Children.Add(batchBar);
+        foreach (var button in new[] { AllToLocal, AllToRemote, CustomOrder })
+        {
+            button.Margin = new Thickness(0, 0, 5, 0);
+            button.Background = Brushes.AliceBlue;
+            button.Padding = new Thickness(7, 6, 7, 6);
+            batchBar.Children.Add(button);
+        }
+        AllToLocal.Click += (_, _) => All(true);
+        AllToRemote.Click += (_, _) => All(false);
+        CustomOrder.Click += (_, _) =>
+        {
+            ordering = !ordering;
+            ChooseTransfer?.Invoke([]);
+            MarkTransfer(marked);
+        };
+        CustomOrder.ToolTip = "依序點選要傳送的項目，再點一次可取消該筆";
+        AllToLocal.ToolTip = "按複製先後選取所有遠端項目，再到本機按 Ctrl+V";
+        AllToRemote.ToolTip = "按複製先後選取所有本機項目，再到遠端按 Ctrl+V";
         DockPanel.SetDock(listHelp, Dock.Bottom);
         layout.Children.Add(listHelp);
         transferScroll.Content = transferRows;
         layout.Children.Add(transferScroll);
-        root.SizeChanged += (_, _) => transferScroll.MaxHeight = Math.Clamp(root.ActualHeight - 254, 62, 342);
+        root.SizeChanged += (_, _) =>
+        {
+            transfers.Margin = new Thickness(10, root.ActualHeight < 345 ? 48 : 72, 16, 6);
+            transferScroll.MaxHeight = Math.Clamp(root.ActualHeight - 270, 58, 342);
+        };
         transfers.Child = layout;
         root.Children.Add(transfers);
         ListButton.Click += (_, _) =>
@@ -70,10 +106,11 @@ internal sealed partial class DesktopWindow
         ClearTransferRows();
     }
 
-    internal void EnableTransferList()
+    internal void EnableTransferList(bool batches = true)
     {
         if (ViewOnly) return;
         ListButton.Visibility = Visibility.Visible;
+        batchBar.Visibility = batches ? Visibility.Visible : Visibility.Collapsed;
         LocalPaste.ToolTip = "在本機桌面或檔案總管按 Ctrl+C 加入傳送清單。在遠端目的地按 Ctrl+V 開始傳送。";
         RemoteCopy.ToolTip = "在遠端按 Ctrl+C 加入傳送清單。在本機目的地按 Ctrl+V 開始接收。";
     }
@@ -96,13 +133,16 @@ internal sealed partial class DesktopWindow
         choose.Content = labels;
         choose.ToolTip = $"{first}\n{direction} · {count} 項 · {DateTime.Now:HH:mm:ss}\n選取後到目的地按 Ctrl+V";
         AutomationProperties.SetName(choose, $"選取 {first}，{direction}，{count} 項");
-        choose.Click += (_, _) => ChooseTransfer?.Invoke(id);
-        choose.Tag = new Action<bool>(selected =>
+        choose.Click += (_, _) => SelectRow(id);
+        choose.Tag = new Action<int>(position =>
         {
+            bool selected = position > 0;
             choose.Background = selected ? Brushes.AliceBlue : Brushes.WhiteSmoke;
             choose.BorderBrush = selected ? Blue : Brushes.Transparent;
             choose.BorderThickness = new Thickness(1);
-            detail.Text = $"{direction}  ·  {count} 項  ·  " + (selected ? "已選取" : "點選這一筆");
+            detail.Text = $"{direction}  ·  {count} 項  ·  " + (selected ?
+                (ordering || marked.Length > 1 ? $"第 {position} 筆" : "已選取") :
+                (ordering ? "加入順序" : "點選這一筆"));
         });
         group.Children.Add(choose);
         var remove = ListAction("×");
@@ -119,27 +159,60 @@ internal sealed partial class DesktopWindow
         transferScroll.ScrollToTop();
     }
 
-    private int marked;
-    internal void MarkTransfer(int id)
+    private void All(bool toLocal)
     {
-        marked = id;
-        foreach (var (key, button) in TransferButtons) ((Action<bool>)button.Tag)(key == id);
+        // The signed IDs share one increasing sequence of copy gestures.
+        // File metadata can finish loading in a different order.
+        int[] order = TransferButtons.Keys.Where(key => (key < 0) == toLocal)
+            .OrderBy(key => Math.Abs((long)key)).ToArray();
+        if (order.Length == 0) return;
+        ordering = false;
+        ChooseTransfer?.Invoke(order);
+    }
+
+    private void SelectRow(int id)
+    {
+        if (!ordering) { ChooseTransfer?.Invoke([id]); return; }
+        if (marked.Length != 0 && (id < 0) != (marked[0] < 0))
+        {
+            PasteStatus("一次只能傳送同一方向。請先取消已選項目，或切回單筆模式。");
+            return;
+        }
+        ChooseTransfer?.Invoke(marked.Contains(id) ? marked.Where(key => key != id).ToArray() : [.. marked, id]);
+    }
+
+    internal void MarkTransfer(int[] order)
+    {
+        marked = order;
         int count = TransferButtons.Count;
+        if (count == 0) ordering = false;
+        foreach (var (key, button) in TransferButtons)
+            ((Action<int>)button.Tag)(Array.IndexOf(marked, key) + 1);
         listTitle.Text = $"傳送清單  ·  {count}";
         ListButton.Background = count == 0 ? Blue : Brushes.Teal;
         ListButton.ToolTip = $"傳送清單（{count} 筆）";
         ClearTransfers.IsEnabled = count > 0;
-        listHelp.Text = (id == 0 ? count == 0 ? "在本機或遠端選取檔案，按 Ctrl+C 加入清單。" :
-            "點選要傳送的項目，再到目的地按 Ctrl+V。" :
-            $"到{(id < 0 ? "本機" : "遠端")}桌面或資料夾按 Ctrl+V，傳送選取的這一筆。") +
-            "\n每筆保留 10 分鐘，斷線後清空。";
+        bool local = TransferButtons.Keys.Any(id => id < 0);
+        bool remote = TransferButtons.Keys.Any(id => id > 0);
+        AllToLocal.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        AllToRemote.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
+        AllToLocal.Content = remote ? "全部到本機" : "全部傳送";
+        AllToRemote.Content = local ? "全部到遠端" : "全部傳送";
+        CustomOrder.IsEnabled = count > 0;
+        CustomOrder.Content = ordering ? "返回單筆" : "自訂順序";
+        CustomOrder.Background = ordering ? Blue : Brushes.AliceBlue;
+        CustomOrder.Foreground = ordering ? Brushes.White : Blue;
+        listHelp.Text = (marked.Length == 0 ? count == 0 ? "在本機或遠端選取檔案，按 Ctrl+C 加入清單。" :
+            ordering ? "依序點選同方向項目，再點一次可取消。" : "點選要傳送的項目，再到目的地按 Ctrl+V。" :
+            $"到{(marked[0] < 0 ? "本機" : "遠端")}目的地按一次 Ctrl+V，依序傳送 {marked.Length} 筆。") +
+            (ordering && marked.Length > 0 ? "\n點選其他項目加入順序，再點一次可取消。" : "\n每筆保留 10 分鐘，斷線後清空。");
     }
 
     internal void RemoveTransferRow(int id)
     {
         if (!TransferButtons.Remove(id, out var button)) return;
         transferRows.Children.Remove((Grid)button.Parent);
-        MarkTransfer(id == marked ? 0 : marked);
+        MarkTransfer(marked.Contains(id) ? [] : marked);
         if (TransferButtons.Count == 0) transfers.Visibility = Visibility.Collapsed;
     }
 
@@ -147,7 +220,7 @@ internal sealed partial class DesktopWindow
     {
         transferRows.Children.Clear();
         TransferButtons.Clear();
-        MarkTransfer(0);
+        MarkTransfer([]);
         transfers.Visibility = Visibility.Collapsed;
     }
 }

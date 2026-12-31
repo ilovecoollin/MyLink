@@ -11,7 +11,7 @@ internal static partial class Program
 {
     // Two real TCP/TLS peers on different loopback addresses, isolated profiles,
     // synthetic pixels, speakers, clipboard and input. No public service or LAN bind.
-    private static async Task IpDirect()
+    private static async Task IpDirect(bool largePaste = false)
     {
         Expect(IpTarget.TryParse("192.168.1.7", out var same) && same.Port == 21118, "Default port");
         Expect(IpTarget.TryParse("10.12.0.7:21234", out var other) && other.Port == 21234, "Custom port");
@@ -177,6 +177,11 @@ internal static partial class Program
             Double(viewer);
             await Until(() => viewer.RemoteWindow?.HasFrame == true, "Saved login",300);
             Expect(viewer.RemoteWindow!.Direct, "Not direct");
+            if (largePaste)
+            {
+                await LargePaste(viewer, host, surface, () => Double(viewer), dir);
+                return;
+            }
             viewer.DropLocalRoute();
             await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "No fail-closed on socket loss");
             Expect(surface.CloudFrames == 0,"IP fell back to relay");

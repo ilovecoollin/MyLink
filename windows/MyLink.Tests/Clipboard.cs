@@ -69,12 +69,13 @@ internal static partial class Program
             var before = clipboard.Sequence;
             var path = Path.Combine(dir.FullName, "空白 測試.txt");
             File.WriteAllText(path, text);
-            clipboard.Write(new(null, [path]));
+            var folder = Directory.CreateDirectory(Path.Combine(dir.FullName, "資料夾")).FullName;
+            clipboard.Write(new(null, [path, folder]));
             Expect(clipboard.OwnedBy(editor.Handle), "Windows file clipboard owner");
-            Expect(before != clipboard.Sequence && clipboard.Read().Files.SequenceEqual([path]), "Shell drop list");
+            Expect(before != clipboard.Sequence && clipboard.Read().Files.SequenceEqual([path, folder]), "Shell file and folder drop list");
             Expect(Clipboard.GetData("Preferred DropEffect") is MemoryStream stream &&
                 BitConverter.ToInt32(stream.ToArray()) == 1, "File transfer would not copy");
-            Console.WriteLine("PASS isolated Windows UnicodeText, CF_HDROP, copy effect and clipboard sequence");
+            Console.WriteLine("PASS isolated Windows UnicodeText, file and folder CF_HDROP, copy effect and clipboard sequence");
             return 0;
         }
         finally { dir.Delete(true); }
@@ -181,9 +182,6 @@ internal static partial class Program
             finally { textChanged.RemoveValueChanged(progress, Progress); }
             await Until(() => viewer.PasteMessage.Contains("中止"), "Cannot cancel transfer");
             await Until(() => Directory.GetDirectories(b.Cache).Length == 1, "Partial file not removed");
-            a.Write(new(null, [root]));
-            ClipboardChord(viewer, Key.V);
-            await Until(() => viewer.PasteMessage.Contains("資料夾"), "Unsupported directory accepted");
             Expect(b.Writes == writes + 2 && PasteStrokes() == previousStrokes + 1, "Cancelled transfer wrote clipboard");
             a.Write(new("retry", []));
             b.Target = 0;
@@ -195,6 +193,27 @@ internal static partial class Program
             await Until(() => PasteStrokes() == previousStrokes + 2, "Could not manually paste after target change");
             Expect(b.Writes == writes + 3, "Transferred twice");
             CheckStaging(root);
+            CheckTree(root);
+            Directory.CreateDirectory(Path.Combine(root, "資料夾", "空白"));
+            File.WriteAllBytes(Path.Combine(root, "資料夾", "期末 作業.bin"), bytes);
+            a.Write(new(null, [root]));
+            ClipboardChord(viewer, Key.V);
+            await Until(() => b.Writes == writes + 4 && viewer.PasteMessage == "已送出貼上指令",
+                "Missing folder clipboard");
+            string folder = b.Value.Files.Single();
+            Expect(Path.GetFileName(folder) == Path.GetFileName(root) &&
+                Directory.Exists(Path.Combine(folder, "資料夾", "空白")) &&
+                File.ReadAllBytes(Path.Combine(folder, "資料夾", "期末 作業.bin")).SequenceEqual(bytes) &&
+                new FileInfo(Path.Combine(folder, "空檔.txt")).Length == 0, "Incorrect folder structure");
+            fake.CopySelection = () => b.Select(new(null, [folder]));
+            ClipboardChord(viewer, Key.C);
+            await Until(() => viewer.PasteMessage.Contains("已複製到本機"), "Missing reverse folder clipboard");
+            string reverse = a.Value.Files.Single();
+            Expect(Directory.Exists(Path.Combine(reverse, "資料夾", "空白")) &&
+                File.ReadAllBytes(Path.Combine(reverse, "期末 作業.bin")).SequenceEqual(bytes),
+                "Invalid reverse folder");
+            fake.CopySelection = null;
+            Console.WriteLine("PASS bidirectional folders, duplicate basenames, empty directories and zero-byte files");
             Console.WriteLine("PASS clipboard concurrent input, cancel, retry, focus guard, unsafe names, discard partial files, expiry");
         }
         finally
@@ -207,7 +226,7 @@ internal static partial class Program
     private static async Task CheckCopy(DesktopWindow viewer, TestClipboard a, TestClipboard b,
         FakeSurface fake, bool files)
     {
-        await Until(() => viewer.RemoteCopy.IsEnabled, "Remote copy not negotiated");
+        await Until(() => viewer.RemoteCopy.IsEnabled && viewer.TreeEnabled, "Remote copy or folder support not negotiated");
         Expect(viewer.RemoteCopy.IsChecked == true, "Remote copy not enabled");
         int reads = b.Reads, writes = a.Writes;
         int CopyStrokes() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 67);
@@ -302,6 +321,65 @@ internal static partial class Program
         }
     }
 
+    private static void CheckTree(string root)
+    {
+        PasteTree Start(string scope = "peer1", long stamp = 10)
+        {
+            var batch = new PasteTree(root, scope, PasteWire.Begin(10, 3, 6).AsSpan(PasteWire.Header));
+            batch.Add(new PasteEntry(-1, "folder", -1, stamp).Encode(10).AsSpan(PasteWire.Header));
+            batch.Add(new PasteEntry(0, "a", 2, stamp).Encode(10).AsSpan(PasteWire.Header));
+            Expect(batch.Add(new PasteEntry(0, "b", 4, stamp).Encode(10).AsSpan(PasteWire.Header)), "Missing manifest");
+            return batch;
+        }
+        foreach (var e in new PasteEntry[] { new(-1, @"..\b", 0, 0), new(0, "child", 0, 0),
+            new(-1, "a:ads", 0, 0), new(-1, "AUX", 0, 0), new(-1, "test", -2, 0) })
+        {
+            using var invalid = new PasteTree(root, "test", PasteWire.Begin(10,1,0).AsSpan(PasteWire.Header));
+            try { invalid.Add(e.Encode(10).AsSpan(PasteWire.Header)); throw new Exception("Invalid name or parent"); }
+            catch (InvalidDataException) { }
+        }
+        using (var invalid = new PasteTree(root, "test", PasteWire.Begin(10,2,0).AsSpan(PasteWire.Header)))
+        {
+            invalid.Add(new PasteEntry(-1,"root", -1, 1).Encode(10).AsSpan(PasteWire.Header));
+            try
+            {
+                invalid.Add(new PasteEntry(-1,"ROOT",0,1).Encode(10).AsSpan(PasteWire.Header));
+                throw new Exception("Duplicate accepted");
+            }
+            catch (InvalidDataException) { }
+        }
+        void Interrupt()
+        {
+            using var first = Start();
+            Expect(first.Open(default) == 0, "Stale checkpoint");
+            first.Write([1,2]);
+            first.Write([3,4]);
+            first.Interrupt();
+        }
+        Interrupt();
+        using (var other = Start("peer2")) Expect(other.Open(default) == 0, "Cross-peer reuse");
+        using (var changed = Start(stamp:20)) Expect(changed.Open(default) == 0, "Changed file reused");
+        var part = Directory.GetFiles(Directory.GetDirectories(root, "partial-*").Single(), "2.part").Single();
+        File.WriteAllBytes(part, [3,9]);
+        using (var corrupt = Start())
+        {
+            Expect(corrupt.Open(default) == 4, "Missing checkpoint");
+            corrupt.Restore(4, default);
+            corrupt.Write([5,6]);
+            try
+            {
+                corrupt.Complete(System.Security.Cryptography.SHA256.HashData(new byte[]{1,2,3,4,5,6}), default);
+                throw new Exception("Published a corrupt prefix");
+            }
+            catch (PasteChanged) { }
+        }
+        Interrupt();
+        Directory.SetLastWriteTimeUtc(Directory.GetDirectories(root, "partial-*").Single(), DateTime.UtcNow.AddHours(-25));
+        PasteStaging.Sweep(root);
+        Expect(Directory.GetDirectories(root).Length == 0, "Checkpoint not expired");
+        Console.WriteLine("PASS tree validation, peer and source separation, corrupt prefix refused, 24-hour cleanup");
+    }
+
     private static void CheckStaging(string root)
     {
         void Reject(Action call)
@@ -315,7 +393,7 @@ internal static partial class Program
             Reject(() => stage.Append(PasteKind.File, PasteWire.FileInfo(1, name, 0).AsSpan(PasteWire.Header)));
         }
         Reject(() => new PasteStaging(root, PasteWire.Begin(1, 0, PasteWire.MaxText + 1).AsSpan(PasteWire.Header)));
-        Reject(() => new PasteStaging(root, PasteWire.Begin(1, 1, PasteWire.MaxBytes + 1).AsSpan(PasteWire.Header)));
+        Reject(() => new PasteStaging(root, PasteWire.Begin(1, 1, PasteWire.LegacyBytes + 1).AsSpan(PasteWire.Header)));
         using (var stage = new PasteStaging(root, PasteWire.Begin(1, 2, 4).AsSpan(PasteWire.Header)))
         {
             stage.Append(PasteKind.File, PasteWire.FileInfo(1, "test", 3).AsSpan(PasteWire.Header));

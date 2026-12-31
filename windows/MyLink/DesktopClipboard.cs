@@ -74,20 +74,23 @@ internal sealed class PasteError(string message) : Exception(message);
 internal enum PasteKind : byte
 {
     Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed,
-    CopyReady, CopyKey, NoSelection
+    CopyReady, CopyKey, NoSelection,
+    TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted
 }
 
 // The existing ordered, authenticated channel provides integrity and ordering.
-// Only a basename and size cross the wire. Zero files denotes UTF-8 text.
+// Old clients use Begin/File. Tree transfers use parent indices, never absolute paths.
 internal static class PasteWire
 {
     internal const byte Marker = 0xD8;
     internal const int Header = 6, Direct = 64 * 1024, Relay = 4000, Batch = 32;
-    internal const int MaxFiles = 128, MaxText = 4 * 1024 * 1024;
-    internal const long MaxBytes = 2L * 1024 * 1024 * 1024;
+    internal const int LegacyFiles = 128, MaxText = 4 * 1024 * 1024, MaxBatches = 8;
+    internal const long LegacyBytes = 2L * 1024 * 1024 * 1024;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
     internal static readonly DesktopInput Probe = new(DesktopAction.Frame, 0x4D4C, 13);
     internal static readonly DesktopInput CopyProbe = new(DesktopAction.Frame, 0x4D4C, 14);
+
+    internal static readonly DesktopInput TreeProbe = new(DesktopAction.Frame, 0x4D4C, 15);
 
     internal static byte[] Message(PasteKind kind, int id, int extra = 0)
     {
@@ -143,7 +146,7 @@ internal sealed class PasteStaging : IDisposable
         if (begin.Length != 12) throw new InvalidDataException();
         count = BinaryPrimitives.ReadInt32LittleEndian(begin);
         remaining = BinaryPrimitives.ReadInt64LittleEndian(begin[4..]);
-        if (count is < 0 or > PasteWire.MaxFiles || remaining is < 0 or > PasteWire.MaxBytes)
+        if (count is < 0 or > PasteWire.LegacyFiles || remaining is < 0 or > PasteWire.LegacyBytes)
             throw new InvalidDataException();
         if (count == 0)
         {
@@ -152,7 +155,8 @@ internal sealed class PasteStaging : IDisposable
             return;
         }
         Directory.CreateDirectory(root);
-        if (Linked(root) || Sweep(root) + remaining > 2 * PasteWire.MaxBytes) throw new IOException();
+        if (Linked(root)) throw new IOException();
+        Sweep(root);
         var drive = new DriveInfo(Path.GetPathRoot(root)!);
         if (drive.AvailableFreeSpace < remaining + 64 * 1024 * 1024) throw new IOException();
         folder = Path.Combine(root, Guid.NewGuid().ToString("N"));
@@ -161,26 +165,26 @@ internal sealed class PasteStaging : IDisposable
 
     private static bool Linked(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
-    internal static long Sweep(string root)
+    internal static void Remove(string dir)
     {
-        long used = 0;
-        if (!Directory.Exists(root) || Linked(root)) return 0;
+        try
+        {
+            if (!Linked(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal static void Sweep(string root)
+    {
+        if (!Directory.Exists(root) || Linked(root)) return;
         foreach (var dir in Directory.EnumerateDirectories(root))
         {
-            if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out _) || Linked(dir)) continue;
-            bool expired = Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow.AddDays(-1);
-            foreach (var path in Directory.EnumerateFiles(dir))
-            {
-                if (Linked(path)) continue;
-                if (expired)
-                {
-                    try { File.Delete(path); continue; } catch (IOException) { }
-                }
-                used += new System.IO.FileInfo(path).Length;
-            }
-            if (expired) try { Directory.Delete(dir); } catch (IOException) { }
+            var name = Path.GetFileName(dir);
+            bool partial = name.Length == 72 && name.StartsWith("partial-", StringComparison.Ordinal) &&
+                name[8..].All(char.IsAsciiHexDigit);
+            if ((!partial && !Guid.TryParseExact(name, "N", out _)) || PasteTree.Active(dir)) continue;
+            if (Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow.AddDays(-1)) Remove(dir);
         }
-        return used;
     }
 
     internal void Append(PasteKind kind, ReadOnlySpan<byte> body)

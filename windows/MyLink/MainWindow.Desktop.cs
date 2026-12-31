@@ -50,7 +50,7 @@ public partial class MainWindow
         public bool CaptureOptions, VideoOptions;
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
-        public bool PasteOffered, PasteReady, CopyOffered, CopyReady;
+        public bool PasteOffered, PasteReady, CopyOffered, CopyReady, TreeOffered, TreeReady;
         public int PasteId;
         public PasteSender? Sending;
         public PasteReceiver? Receiving;
@@ -203,8 +203,22 @@ public partial class MainWindow
             }
             long now = Environment.TickCount64;
             if (viewer) current.Window.CheckInput(now);
+            // A large directory scan or re-reading a retained prefix may
+            // legitimately take longer than a packet timeout.
+            if (current.Sending is { Tree: true, Finishing: false } sending && now - sending.Updated > 4000)
+            {
+                sending.Updated = now;
+                _ = SendInputPacket(current, PasteWire.Message(PasteKind.Preparing, sending.Id));
+            }
+            if (current.Receiving is { Tree: true } checking && now - checking.LastReport > 4000 &&
+                (checking.Finishing || now - checking.Updated > 3000))
+            {
+                checking.LastReport = now;
+                _ = SendInputPacket(current, PasteWire.Message(PasteKind.Verifying, checking.Id));
+            }
             if (current.Receiving is { Finishing: false } receiving && now - receiving.Updated > 20000)
             {
+                receiving.Interrupted = true;
                 if (viewer) CancelCopy(current, "等待遠端複製逾時，請重新選取再按 Ctrl+C。");
                 else receiving.Stop.Cancel();
             }
@@ -753,6 +767,8 @@ public partial class MainWindow
 
     private async Task ReadLocal(Call current, DesktopLan? route)
     {
+        int clipboardPackets = 0;
+        Task displayFrame = Task.CompletedTask;
         try
         {
             while (call == current && current.Direct)
@@ -762,9 +778,26 @@ public partial class MainWindow
                 if (call != current || route != current.Lan || !current.Direct) return;
                 if (!CanUseDesktop) { EndDesktop(); return; }
                 if (control) { ReceiveRelay(current, packet); continue; }
-                if (ReceivePaste(current, packet, true)) continue;
+                if (ReceivePaste(current, packet, true))
+                {
+                    // Avoid starving UI input when buffered reads keep completing synchronously.
+                    if (++clipboardPackets == PasteWire.Batch)
+                    {
+                        clipboardPackets = 0;
+                        await Dispatcher.Yield(DispatcherPriority.Input);
+                    }
+                    continue;
+                }
                 if (current.Viewer && packet[0] == SoundData) { ReceiveSoundData(current, packet); continue; }
-                if (current.Viewer) await DisplayFrame(current, packet, true);
+                if (current.Viewer)
+                {
+                    // While copying from the host, consume file/audio packets
+                    // during decoding. Only one decoder may run at a time.
+                    await displayFrame;
+                    if (call != current || !current.Direct || route != current.Lan) return;
+                    displayFrame = DisplayFrame(current, packet, true);
+                    if (current.Receiving is not { Tree: true }) await displayFrame;
+                }
                 else ProcessControl(current, packet);
             }
         }
@@ -876,6 +909,11 @@ public partial class MainWindow
         {
             current.CopyOffered = true;
             _ = SendInputPacket(current, PasteWire.CopyProbe.Encode());
+        }
+        else if (current.CopyReady && !current.TreeOffered && !current.ViewOnly)
+        {
+            current.TreeOffered = true;
+            _ = SendInputPacket(current, PasteWire.TreeProbe.Encode());
         }
         else if (!current.Direct && current.Pipeline && !current.RelayOffered)
         {
@@ -1108,6 +1146,11 @@ public partial class MainWindow
         {
             current.CopyReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
+        }
+        if (current.CopyReady && !current.ViewOnly && input == PasteWire.TreeProbe)
+        {
+            current.TreeReady = true;
+            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.TreeReady]);
         }
         if (current.Modern && input == VideoSettings.Probe)
         {

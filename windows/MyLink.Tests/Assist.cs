@@ -131,7 +131,7 @@ internal static partial class Program
             await Ask(b,a);
             await Accept(b,a,true);
             await Until(()=>b.RemoteWindow!.ShortcutsReady,"Input negotiation");
-            await CheckPaste(b,a,left,false);
+            await CheckPaste(b, a, left, files: uri.IsLoopback);
             Wheel(b);
             await Until(()=>left.Inputs.Any(i=>i.Action==DesktopAction.Wheel) &&
                 left.Inputs.Any(i=>i.Action==DesktopAction.KeyDown),"No direct input");
@@ -263,7 +263,7 @@ internal static partial class Program
             await Dial(password,true,true);
             await Until(()=>viewer.RemoteWindow?.Direct==true && viewer.RemoteWindow.ShortcutsReady,"Password LAN unavailable");
             await VerifyDefaultSound(viewer,host,hostSurface,mute:false);
-            await CheckPaste(viewer,host,hostSurface,false);
+            await CheckPaste(viewer, host, hostSurface, files: uri.IsLoopback);
             Expect(host.InTray && !host.IsVisible,"Automatic audio restored the host window");
             await CheckAudioRoute(viewer,viewerSurface,hostSurface,true);
             Wheel(viewer);

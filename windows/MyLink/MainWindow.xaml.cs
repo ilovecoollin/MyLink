@@ -69,6 +69,13 @@ public partial class MainWindow : Window
         VersionLabel.Text = "Windows   /   v" + SoftwareUpdate.Current;
         Closing += (_, e) =>
         {
+            if (updateStop != null)
+            {
+                e.Cancel = true;
+                closeAfterPause = true;
+                PauseUpdate();
+                return;
+            }
             if (emailPending != null) emailPending.Cancel();
             if (busy || savingIp || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;

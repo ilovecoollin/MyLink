@@ -44,29 +44,9 @@ internal static partial class Program
                 else if (args is ["--test-playback", var mp4]) await TestPlayback(mp4);
                 else if (args is ["--email"]) await Email();
                 else if (args is ["--rename", var port]) await VerifyRenameFallback(int.Parse(port));
-                else if (args is ["--release-check"])
-                {
-                    var release = await SoftwareUpdate.Check(new Version(0,2,38));
-                    Expect(release?.Version == SoftwareUpdate.Current, "Wrong latest version");
-                    Expect(await SoftwareUpdate.Check() == null, "Update loop");
-                    Console.WriteLine("PASS GitHub latest release and upgrade detection");
-                    using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                    var file = await release!.Download(new Progress<int>(), deadline.Token);
-                    try
-                    {
-                        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine("artifacts", Path.GetFileName(file)))));
-                        Expect(hash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase), "Release differs from local build");
-                        using var http = new HttpClient();
-                        var published = await http.GetStringAsync(release.Url.AbsoluteUri + ".sha256");
-                        Expect(published.Trim() == release.Sha256 + "  " + Path.GetFileName(file), "Checksum file differs");
-                        Console.WriteLine("PASS published installer download, SHA-256 and checksum file");
-                    }
-                    finally
-                    {
-                        File.Delete(file);
-                        Directory.Delete(Path.GetDirectoryName(file)!);
-                    }
-                }
+                else if (args is ["--updates"]) await Updates();
+                else if (args is ["--update-live"]) await LiveUpdate(false);
+                else if (args is ["--release-check"]) await LiveUpdate(true);
                 else { await Run(int.Parse(args[0])); await Recover(int.Parse(args[1])); }
                 result = 0;
             }
@@ -258,7 +238,7 @@ internal static partial class Program
             Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.39";
+            view.UpdateButton.Content = "更新至 v0.2.40";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&
@@ -370,10 +350,9 @@ internal static partial class Program
         var installer = SoftwareUpdate.InstallClient(file);
         Expect(installer.FileName == file && installer.WorkingDirectory == Path.GetDirectoryName(file) &&
             installer.UseShellExecute && installer.Arguments == "/UPDATE", "Wrong installer mode");
-        var progress=new Progress<int>();
-        await update.CopyVerified(new MemoryStream(bytes),Stream.Null,progress,default);
+        await update.Verify(new MemoryStream(bytes),default);
         bytes[0]=0;
-        try { await update.CopyVerified(new MemoryStream(bytes),Stream.Null,progress,default); throw new Exception("Bad checksum"); }
+        try { await update.Verify(new MemoryStream(bytes),default); throw new Exception("Bad checksum"); }
         catch(InvalidDataException) { }
         var device = new Device(Guid.NewGuid(),"Test","desktop",0,true,false,1000);
         Expect(MainWindow.Lamp(device,true)=="#109968" &&
@@ -381,6 +360,7 @@ internal static partial class Program
                MainWindow.Lamp(device with { Online=false },true)=="#DF4545" &&
                MainWindow.Lamp(device,false)=="#93A3BB","Status colors");
         Console.WriteLine("PASS device status colors, release rules and download checksum");
+        await TestDownloads();
     }
 
     private static string Card(MainWindow view, int index) => ((MainWindow.DeviceCard)view.Rows.Items[index]).Title;

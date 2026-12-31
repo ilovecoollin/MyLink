@@ -90,6 +90,15 @@ internal sealed partial class DesktopWindow
         RemoteCopy.ToolTip = "中斷後 24 小時內，在遠端重新選取同一批檔案按 Ctrl+C 續傳。完成後回本機按 Ctrl+V。";
     }
 
+    internal bool PlaceEnabled { get; private set; }
+    internal void EnablePlace()
+    {
+        EnableTree();
+        PlaceEnabled = true;
+        LocalPaste.ToolTip = "在遠端桌面或檔案總管資料夾按 Ctrl+V，才會傳送檔案。中斷後請貼到同一個位置續傳。";
+        RemoteCopy.ToolTip = "在遠端按 Ctrl+C 選好檔案，再回本機桌面或檔案總管按 Ctrl+V 開始接收。";
+    }
+
     internal void PasteStatus(string message, bool sending = false)
     {
         dismissPaste.Stop();

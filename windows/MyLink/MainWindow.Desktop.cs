@@ -51,6 +51,9 @@ public partial class MainWindow
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
         public bool PasteOffered, PasteReady, CopyOffered, CopyReady, TreeOffered, TreeReady;
+        public bool PlaceOffered, PlaceReady;
+        public FileOffer? Source;
+        public PendingFiles? Pending;
         public int PasteId;
         public PasteSender? Sending;
         public PasteReceiver? Receiving;
@@ -203,6 +206,10 @@ public partial class MainWindow
             }
             long now = Environment.TickCount64;
             if (viewer) current.Window.CheckInput(now);
+            if (current.Pending is { } pending && (pending.Sequence != PasteBoard.Sequence || now >= pending.Expires))
+                CancelCopy(current, "檔案選取已失效，請在遠端重新複製。");
+            if (current.Source is { } source && (source.Sequence != PasteBoard.Sequence || now >= source.Expires))
+                current.Source = null;
             // A large directory scan or re-reading a retained prefix may
             // legitimately take longer than a packet timeout.
             if (current.Sending is { Tree: true, Finishing: false } sending && now - sending.Updated > 4000)
@@ -220,7 +227,7 @@ public partial class MainWindow
             {
                 receiving.Interrupted = true;
                 if (viewer) CancelCopy(current, "等待遠端複製逾時，請重新選取再按 Ctrl+C。");
-                else receiving.Stop.Cancel();
+                else DiscardIncoming(current);
             }
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 (viewer ? !current.Window.IsVisible : !CanShare(current)))
@@ -900,17 +907,24 @@ public partial class MainWindow
             current.SoundOffered = true;
             _ = SendInputPacket(current, DesktopInput.SoundOptions.Encode());
         }
-        else if (!current.ViewOnly && current.Modern && !current.PasteOffered && current.Window.HasFrame)
+        // Negotiate deferred copy before exposing either clipboard direction.
+        // An older host treats the request as a normal frame; probe legacy modes next.
+        else if (!current.ViewOnly && current.Modern && !current.PlaceOffered && current.Window.HasFrame)
+        {
+            current.PlaceOffered = true;
+            _ = SendInputPacket(current, PasteWire.PlaceProbe.Encode());
+        }
+        else if (!current.ViewOnly && current.Modern && !current.PasteOffered && !current.PasteReady && current.Window.HasFrame)
         {
             current.PasteOffered = true;
             _ = SendInputPacket(current, PasteWire.Probe.Encode());
         }
-        else if (current.PasteReady && !current.CopyOffered && !current.ViewOnly)
+        else if (current.PasteReady && !current.CopyOffered && !current.CopyReady && !current.ViewOnly)
         {
             current.CopyOffered = true;
             _ = SendInputPacket(current, PasteWire.CopyProbe.Encode());
         }
-        else if (current.CopyReady && !current.TreeOffered && !current.ViewOnly)
+        else if (current.CopyReady && !current.TreeOffered && !current.PlaceReady && !current.ViewOnly)
         {
             current.TreeOffered = true;
             _ = SendInputPacket(current, PasteWire.TreeProbe.Encode());
@@ -1146,6 +1160,11 @@ public partial class MainWindow
         {
             current.CopyReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
+        }
+        if (current.Modern && !current.ViewOnly && input == PasteWire.PlaceProbe)
+        {
+            current.PasteReady = current.CopyReady = current.PlaceReady = current.TreeReady = true;
+            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.PlaceReady]);
         }
         if (current.CopyReady && !current.ViewOnly && input == PasteWire.TreeProbe)
         {

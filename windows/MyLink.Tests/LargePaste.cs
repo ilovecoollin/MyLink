@@ -35,7 +35,7 @@ internal static partial class Program
         for (int i = 0; i < 140; i++) File.WriteAllText(Path.Combine(nested.FullName, $"{i}.txt"), i.ToString());
         try
         {
-            await Until(() => viewer.RemoteWindow?.TreeEnabled == true, "No tree capability");
+            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "No tree capability");
             a.Write(new(null, [source.FullName]));
             int writes = b.Writes;
             var window = viewer.RemoteWindow!;
@@ -53,14 +53,17 @@ internal static partial class Program
             Console.WriteLine("Before disconnect: " + window.PasteMessage);
             viewer.DropLocalRoute();
             await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "Drop failed");
-            await Until(() => Directory.Exists(b.Cache) && Directory.GetDirectories(b.Cache, "partial-*")
+            await Until(() => Directory.Exists(b.Folder) && Directory.GetDirectories(b.Folder, ".MyLink-*.partial")
                 .Any(p => !PasteTree.Active(p)), "Missing interrupted batch");
-            string pending = Directory.GetDirectories(b.Cache, "partial-*").Single();
+            string pending = Directory.GetDirectories(b.Folder!, ".MyLink-*.partial").Single();
             long offset = Directory.GetFiles(pending).Sum(f => new FileInfo(f).Length);
             Expect(offset > 0 && offset < length && b.Writes == writes, "Partial published");
+            Expect(Directory.GetFiles(b.Cache).Single().EndsWith(".resume") &&
+                Directory.GetDirectories(b.Cache).Length == 0 && !Directory.Exists(Path.Combine(b.Folder!,source.Name)),
+                "Unexpected cache or partial folder");
             Console.WriteLine($"Retained {offset} bytes");
             reconnect();
-            await Until(() => viewer.RemoteWindow?.TreeEnabled == true, "Reconnect failed", 300);
+            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reconnect failed", 300);
             window = viewer.RemoteWindow!;
             a.Write(new(null, [source.FullName]));
             timer.Restart();
@@ -71,8 +74,8 @@ internal static partial class Program
             await Until(() => b.Writes > writes || viewer.RemoteWindow == null ||
                 (!window.CancelPaste.IsVisible && !window.PasteMessage.Contains("等待")), "Large transfer timeout", 6000);
             timer.Stop();
-            Expect(b.Writes == writes + 1, "Large paste failed: " + window.PasteMessage);
-            var dest = b.Value.Files.Single();
+            Expect(b.Writes == writes && window.PasteMessage.StartsWith("已存到遠端"), "Large paste failed: " + window.PasteMessage);
+            var dest = Path.Combine(b.Folder!, source.Name);
             var file = Path.Combine(dest, Path.GetFileName(data));
             var actual = await Task.Run(() =>
             {
@@ -88,41 +91,48 @@ internal static partial class Program
             int localWrites = a.Writes;
             surface.CopySelection = () => b.Select(new(null, [dest]));
             ClipboardChord(window, Key.C);
+            await Until(() => a.PasteHere != null, "No reverse offer");
+            await Task.Delay(500);
+            Expect(!Directory.Exists(a.Folder) && !Directory.Exists(a.Cache), "Read before paste");
+            a.PasteLocal();
             await Until(() => window.PasteMessage.Contains("MiB/s"), "Missing reverse progress", 600);
             viewer.DropLocalRoute();
             await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "Reverse drop failed");
-            await Until(() => Directory.Exists(a.Cache) && Directory.GetDirectories(a.Cache, "partial-*")
+            await Until(() => Directory.Exists(a.Folder) && Directory.GetDirectories(a.Folder, ".MyLink-*.partial")
                 .Any(p => !PasteTree.Active(p)), "Missing reverse checkpoint");
             Expect(a.Writes == localWrites, "Published partial reverse tree");
-            long reverseOffset = Directory.GetFiles(Directory.GetDirectories(a.Cache, "partial-*").Single())
+            long reverseOffset = Directory.GetFiles(Directory.GetDirectories(a.Folder!, ".MyLink-*.partial").Single())
                 .Sum(f => new FileInfo(f).Length);
             Console.WriteLine($"Reverse retained {reverseOffset} bytes");
             reconnect();
-            await Until(() => viewer.RemoteWindow?.TreeEnabled == true, "Reverse reconnect failed", 300);
+            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reverse reconnect failed", 300);
             window = viewer.RemoteWindow!;
-            timer.Restart();
             ClipboardChord(window, Key.C);
+            await Until(() => a.PasteHere != null, "No second offer");
+            timer.Restart();
+            a.PasteLocal();
             await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
                 "Reverse transfer restarted", 600);
             await Until(() => a.Writes > localWrites || viewer.RemoteWindow == null ||
                 !window.CancelPaste.IsVisible, "Reverse transfer timeout", 6000);
             timer.Stop();
             Console.WriteLine($"Reverse {(length-reverseOffset)/timer.Elapsed.TotalSeconds/1048576:F2} MiB/s including prefix verification");
-            Expect(a.Writes == localWrites+1, "Reverse paste failed: " + window.PasteMessage);
-            var back = Path.Combine(a.Value.Files.Single(), Path.GetFileName(data));
+            Expect(a.Writes == localWrites && window.PasteMessage.StartsWith("已存到本機") &&
+                !Directory.EnumerateFileSystemEntries(a.Cache).Any() && !Directory.EnumerateFileSystemEntries(b.Cache).Any(), "Reverse paste failed: " + window.PasteMessage);
+            var back = Path.Combine(a.Folder!, source.Name, Path.GetFileName(data));
             var backHash = await Task.Run(() =>
             {
                 using var stream = File.OpenRead(back);
                 return SHA256.HashData(stream);
             });
             Expect(backHash.SequenceEqual(expected), "Damaged reverse tree");
-            Console.WriteLine("PASS reverse large folder after reconnect and explicit remote Ctrl+C");
+            Console.WriteLine("PASS reverse large folder after reconnect and explicit remote Ctrl+C and local Ctrl+V, no duplicate payload");
         }
         finally
         {
             surface.CopySelection = null;
-            if (Directory.Exists(a.Cache)) Directory.Delete(a.Cache,true);
-            if (Directory.Exists(b.Cache)) Directory.Delete(b.Cache,true);
+            a.Cleanup();
+            b.Cleanup();
         }
     }
 }

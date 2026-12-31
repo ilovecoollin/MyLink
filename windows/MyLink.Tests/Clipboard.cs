@@ -75,6 +75,11 @@ internal static partial class Program
             Expect(before != clipboard.Sequence && clipboard.Read().Files.SequenceEqual([path, folder]), "Shell file and folder drop list");
             Expect(Clipboard.GetData("Preferred DropEffect") is MemoryStream stream &&
                 BitConverter.ToInt32(stream.ToArray()) == 1, "File transfer would not copy");
+            var start = clipboard.Sequence;
+            using (clipboard.Arm(_ => throw new Exception("Unexpected local paste")))
+                Expect(clipboard.Sequence != start && !Clipboard.ContainsFileDropList() && !Clipboard.ContainsText() &&
+                    Clipboard.ContainsData("MyLink.PendingFiles"), "Pending marker published files or text");
+            Console.WriteLine("PASS inert Windows offer marker, no files until paste");
             Console.WriteLine("PASS isolated Windows UnicodeText, file and folder CF_HDROP, copy effect and clipboard sequence");
             return 0;
         }
@@ -90,6 +95,27 @@ internal static partial class Program
         public bool OwnedBy(nint target) => MatchingOwner && target == Target;
         internal PasteContent Value = new(null, []);
         internal int Reads, Writes;
+        public string? Folder { get; set; } = Path.GetFullPath($"artifacts/drop-{Guid.NewGuid():N}");
+        public string? Destination(nint target) =>
+            target == Target && target != 0 && Folder != null ? Directory.CreateDirectory(Folder).FullName : null;
+        internal Action<nint>? PasteHere;
+        internal void PasteLocal()
+        {
+            Expect(PasteHere != null, "No pending file offer");
+            PasteHere!(Target);
+        }
+        internal void Cleanup()
+        {
+            if (Folder != null && Directory.Exists(Folder)) Directory.Delete(Folder, true);
+            if (Directory.Exists(Cache)) Directory.Delete(Cache, true);
+        }
+        internal sealed class Watch(Action stop) : IDisposable { public void Dispose() => stop(); }
+        public IDisposable Arm(Action<nint> paste)
+        {
+            PasteHere = paste;
+            Select(new(null, []));
+            return new Watch(() => PasteHere = null);
+        }
         public PasteContent Read() { Reads++; return Value; }
         internal void Select(PasteContent content) { Value = content; Sequence++; }
         public void Write(PasteContent content) { Select(content); Writes++; }
@@ -138,6 +164,8 @@ internal static partial class Program
         if (!files) return;
 
         int previousStrokes = PasteStrokes();
+        writes = b.Writes;
+        var dest = b.Folder!;
         string root = a.Cache;
         Directory.CreateDirectory(root);
         try
@@ -149,13 +177,22 @@ internal static partial class Program
             File.WriteAllBytes(empty, []);
             a.Write(new(null, [first, empty]));
             ClipboardChord(viewer, Key.V);
-            await Until(() => b.Writes == writes + 2 && viewer.PasteMessage == "已送出貼上指令", "Missing file clipboard");
-            var paths = b.Value.Files;
-            Expect(paths.Length == 2 && paths[0].StartsWith(b.Cache) && Path.GetFileName(paths[0]) == "期末 作業.bin" &&
-                File.ReadAllBytes(paths[0]).SequenceEqual(bytes) && File.ReadAllBytes(first).SequenceEqual(bytes) &&
-                new FileInfo(paths[1]).Length == 0 && File.ReadAllText(paths[0]+":Zone.Identifier").Contains("ZoneId=3") &&
-                WindowsClipboard.Formats(b.Value).GetFileDropList().Cast<string>().SequenceEqual(paths) &&
-                PasteStrokes() == previousStrokes + 1, "Invalid file paths, bytes, shell format, zone marker or Ctrl+V");
+            await Until(() => viewer.PasteMessage.StartsWith("已存到遠端"), "Failed to write to remote destination");
+            string saved = Path.Combine(dest, Path.GetFileName(first));
+            Expect(File.ReadAllBytes(saved).SequenceEqual(bytes) && File.ReadAllBytes(first).SequenceEqual(bytes) &&
+                new FileInfo(Path.Combine(dest, Path.GetFileName(empty))).Length == 0 &&
+                File.ReadAllText(saved + ":Zone.Identifier").Contains("ZoneId=3") &&
+                PasteStrokes() == previousStrokes && b.Writes == writes && !Directory.EnumerateFileSystemEntries(b.Cache).Any(),
+                "File paste must not stage or synthesize another Ctrl+V");
+            File.WriteAllText(saved, "keep");
+            ClipboardChord(viewer, Key.V);
+            await Until(() => viewer.PasteMessage.Contains("自動編號"), "No conflict policy");
+            Expect(File.ReadAllText(saved) == "keep" && File.ReadAllBytes(Path.Combine(dest,"期末 作業 (2).bin")).SequenceEqual(bytes),
+                "Overwrote a user's file");
+            b.Target = 0;
+            ClipboardChord(viewer, Key.V);
+            await Until(() => viewer.PasteMessage.Contains("空白處"), "Unknown folder not rejected");
+            b.Target = 123;
             Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} batched transfer {bytes.Length} bytes, multiple files and zero length");
             // Cancel in the middle of an actual transfer, well after metadata.
             var progress = FindVisual<TextBlock>(viewer, t => t.Text == viewer.PasteMessage)!;
@@ -181,34 +218,38 @@ internal static partial class Program
             }
             finally { textChanged.RemoveValueChanged(progress, Progress); }
             await Until(() => viewer.PasteMessage.Contains("中止"), "Cannot cancel transfer");
-            await Until(() => Directory.GetDirectories(b.Cache).Length == 1, "Partial file not removed");
-            Expect(b.Writes == writes + 2 && PasteStrokes() == previousStrokes + 1, "Cancelled transfer wrote clipboard");
+            await Until(() => Directory.GetDirectories(dest).Length == 0 &&
+                !Directory.EnumerateFileSystemEntries(b.Cache).Any(), "Partial file not removed");
+            Expect(b.Writes == writes && PasteStrokes() == previousStrokes, "Cancelled transfer wrote clipboard");
             a.Write(new("retry", []));
             b.Target = 0;
             ClipboardChord(viewer, Key.V);
             await Until(() => viewer.PasteMessage.Contains("已放入遠端"), "No clipboard-only fallback");
             b.Target = 123;
-            Expect(b.Value.Text == "retry" && PasteStrokes() == previousStrokes + 1, "Pasted into a changed target");
+            Expect(b.Value.Text == "retry" && PasteStrokes() == previousStrokes, "Pasted into a changed target");
             ClipboardChord(viewer, Key.V);
-            await Until(() => PasteStrokes() == previousStrokes + 2, "Could not manually paste after target change");
-            Expect(b.Writes == writes + 3, "Transferred twice");
+            await Until(() => PasteStrokes() == previousStrokes + 1, "Could not manually paste after target change");
+            Expect(b.Writes == writes + 1, "Transferred twice");
             CheckStaging(root);
             CheckTree(root);
+            CheckPlace(root);
             Directory.CreateDirectory(Path.Combine(root, "資料夾", "空白"));
             File.WriteAllBytes(Path.Combine(root, "資料夾", "期末 作業.bin"), bytes);
             a.Write(new(null, [root]));
             ClipboardChord(viewer, Key.V);
-            await Until(() => b.Writes == writes + 4 && viewer.PasteMessage == "已送出貼上指令",
-                "Missing folder clipboard");
-            string folder = b.Value.Files.Single();
+            await Until(() => viewer.PasteMessage.StartsWith("已存到遠端"), "Missing folder");
+            string folder = Path.Combine(dest, Path.GetFileName(root));
             Expect(Path.GetFileName(folder) == Path.GetFileName(root) &&
                 Directory.Exists(Path.Combine(folder, "資料夾", "空白")) &&
                 File.ReadAllBytes(Path.Combine(folder, "資料夾", "期末 作業.bin")).SequenceEqual(bytes) &&
                 new FileInfo(Path.Combine(folder, "空檔.txt")).Length == 0, "Incorrect folder structure");
             fake.CopySelection = () => b.Select(new(null, [folder]));
             ClipboardChord(viewer, Key.C);
-            await Until(() => viewer.PasteMessage.Contains("已複製到本機"), "Missing reverse folder clipboard");
-            string reverse = a.Value.Files.Single();
+            await Until(() => a.PasteHere != null, "Missing reverse folder offer");
+            Expect(!Directory.Exists(a.Folder), "Folder transferred before Ctrl+V");
+            a.PasteLocal();
+            await Until(() => viewer.PasteMessage.StartsWith("已存到本機"), "Missing reverse folder");
+            string reverse = Path.Combine(a.Folder!, Path.GetFileName(root));
             Expect(Directory.Exists(Path.Combine(reverse, "資料夾", "空白")) &&
                 File.ReadAllBytes(Path.Combine(reverse, "期末 作業.bin")).SequenceEqual(bytes),
                 "Invalid reverse folder");
@@ -218,15 +259,15 @@ internal static partial class Program
         }
         finally
         {
-            Directory.Delete(root, true);
-            if (Directory.Exists(b.Cache)) Directory.Delete(b.Cache, true);
+            a.Cleanup();
+            b.Cleanup();
         }
     }
 
     private static async Task CheckCopy(DesktopWindow viewer, TestClipboard a, TestClipboard b,
         FakeSurface fake, bool files)
     {
-        await Until(() => viewer.RemoteCopy.IsEnabled && viewer.TreeEnabled, "Remote copy or folder support not negotiated");
+        await Until(() => viewer.RemoteCopy.IsEnabled && viewer.PlaceEnabled, "Remote copy or folder support not negotiated");
         Expect(viewer.RemoteCopy.IsChecked == true, "Remote copy not enabled");
         int reads = b.Reads, writes = a.Writes;
         int CopyStrokes() => fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 67);
@@ -278,13 +319,44 @@ internal static partial class Program
             File.WriteAllBytes(second, []);
             fake.CopySelection = () => b.Select(new(null, [first, second]));
             ClipboardChord(viewer, Key.C);
-            await Until(() => viewer.PasteMessage.Contains("已複製到本機"), "Missing B to A files");
-            var paths = a.Value.Files;
-            Expect(paths.Length == 2 && Path.GetFileName(paths[0]) == Path.GetFileName(first) &&
-                paths.All(f => f.StartsWith(a.Cache)) && File.ReadAllBytes(paths[0]).SequenceEqual(bytes) &&
-                File.ReadAllBytes(first).SequenceEqual(bytes) && new FileInfo(paths[1]).Length == 0 &&
-                File.ReadAllText(paths[0] + ":Zone.Identifier").Contains("ZoneId=3") && a.Writes == writes + 2,
+            await Until(() => a.PasteHere != null, "Missing B to A offer");
+            await Task.Delay(100);
+            Expect(!Directory.Exists(a.Cache) && !Directory.Exists(a.Folder) && a.Writes == writes + 1,
+                "Unrequested file transfer");
+            a.Target = 0;
+            a.PasteLocal();
+            Expect(a.PasteHere != null && !Directory.Exists(a.Cache), "Invalid destination consumed offer");
+            a.Target = 123;
+            b.Select(new("unrelated replacement", []));
+            a.PasteLocal();
+            await Until(() => viewer.PasteMessage.Contains("來源已變更"), "Changed source accepted");
+            ClipboardChord(viewer, Key.C);
+            await Until(() => a.PasteHere != null, "Cannot retry offer");
+            a.Select(new("local replacement", []));
+            a.PasteLocal();
+            Expect(a.PasteHere == null && a.Value.Text == "local replacement", "Stale offer accepted");
+            ClipboardChord(viewer, Key.C);
+            await Until(() => a.PasteHere != null, "Replacement offer missing");
+            viewer.RemoteCopy.IsChecked = false;
+            Expect(a.PasteHere == null, "Watch survived opt-out");
+            viewer.RemoteCopy.IsChecked = true;
+            ClipboardChord(viewer, Key.C);
+            await Until(() => a.PasteHere != null, "Offer after opt-in missing");
+            using (File.Open(first, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Task.Delay(150);
+                Expect(a.PasteHere != null && !Directory.Exists(a.Cache), "Read contents on Ctrl+C");
+            }
+            a.PasteLocal();
+            await Until(() => viewer.PasteMessage.StartsWith("已存到本機"), "Missing B to A files");
+            var dest = a.Folder!;
+            var path = Path.Combine(dest, Path.GetFileName(first));
+            Expect(File.ReadAllBytes(path).SequenceEqual(bytes) &&
+                File.ReadAllBytes(first).SequenceEqual(bytes) && new FileInfo(Path.Combine(dest, Path.GetFileName(second))).Length == 0 &&
+                File.ReadAllText(path + ":Zone.Identifier").Contains("ZoneId=3") && a.Writes == writes + 1 &&
+                !Directory.EnumerateFileSystemEntries(a.Cache).Any() && a.PasteHere == null,
                 "Incomplete B to A file paste");
+            Console.WriteLine("PASS no bytes on Ctrl+C, local and remote selection changes, opt-out, paste to folder without staging");
             int native = fake.Inputs.Count(i => i.Action == DesktopAction.KeyDown && i.Value == 86);
             int localReads = a.Reads;
             ClipboardChord(viewer, Key.V);
@@ -303,21 +375,24 @@ internal static partial class Program
             try
             {
                 ClipboardChord(viewer, Key.C);
+                await Until(() => a.PasteHere != null, "Missing B to A cancellation offer");
+                a.PasteLocal();
                 await Until(() => viewer.PasteMessage.Contains("已取消"), "Could not cancel B to A");
             }
             finally { change.RemoveValueChanged(label, Cancel); }
             fake.CopySelection = () => b.Select(new("retry copy", []));
             ClipboardChord(viewer, Key.C);
             await Until(() => a.Value.Text == "retry copy", "Failed to retry B to A");
-            await Until(() => Directory.GetDirectories(a.Cache).Length == 1, "Retained partial reverse paste");
-            Expect(a.Writes == writes + 3, "Cancelled data published");
+            await Until(() => Directory.GetDirectories(dest).Length == 0 &&
+                !Directory.EnumerateFileSystemEntries(a.Cache).Any(), "Retained partial reverse paste");
+            Expect(a.Writes == writes + 2, "Cancelled data published");
             Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} B to A {bytes.Length} bytes, empty file, no echo, cancel, retry and local override");
         }
         finally
         {
             fake.CopySelection = null;
             temp.Delete(true);
-            if (Directory.Exists(a.Cache)) Directory.Delete(a.Cache, true);
+            a.Cleanup();
         }
     }
 
@@ -378,6 +453,63 @@ internal static partial class Program
         PasteStaging.Sweep(root);
         Expect(Directory.GetDirectories(root).Length == 0, "Checkpoint not expired");
         Console.WriteLine("PASS tree validation, peer and source separation, corrupt prefix refused, 24-hour cleanup");
+    }
+
+    private static void CheckPlace(string cache)
+    {
+        using var digest = System.Security.Cryptography.SHA256.Create();
+        var temp = Directory.CreateTempSubdirectory("MyLink-places");
+        string first = temp.CreateSubdirectory("第一個位置").FullName;
+        string second = temp.CreateSubdirectory("第二個位置").FullName;
+        var occupied = Directory.CreateDirectory(Path.Combine(first, "資料夾")).FullName;
+        File.WriteAllText(Path.Combine(occupied, "原本的檔案"), "keep");
+        PasteTree Start(string destination)
+        {
+            var tree = new PasteTree(cache, "place-test", PasteWire.Begin(1,2,4).AsSpan(PasteWire.Header), destination);
+            tree.Add(new PasteEntry(-1, "資料夾", -1, 1).Encode(1).AsSpan(PasteWire.Header));
+            tree.Add(new PasteEntry(0, "file", 4, 2).Encode(1).AsSpan(PasteWire.Header));
+            return tree;
+        }
+
+        try
+        {
+            using (var tree = Start(first))
+            {
+                Expect(tree.Open(default) == 0, "False start");
+                tree.Write([1,2]);
+                tree.Interrupt();
+            }
+            using (var other = Start(second))
+                Expect(other.Open(default) == 0, "Resumed in the wrong folder");
+            using (var tree = Start(first))
+            {
+                long offset = tree.Open(default);
+                Expect(offset == 2, "No direct resume");
+                tree.Restore(offset,default);
+                tree.Write([3,4]);
+                var data = tree.Complete(digest.ComputeHash(new byte[] {1,2,3,4}), default);
+                Expect(tree.Save(data), "No folder conflict detected");
+            }
+            Expect(File.ReadAllText(Path.Combine(occupied, "原本的檔案")) == "keep" &&
+                File.ReadAllBytes(Path.Combine(first,"資料夾 (2)","file")).SequenceEqual(new byte[] {1,2,3,4}),
+                "Folder overwritten or incomplete");
+            using (var tree = Start(second))
+            {
+                tree.Open(default);
+                tree.Write([1]);
+                tree.Interrupt();
+            }
+            string receipt = Directory.GetFiles(cache,"*.resume").Single();
+            var unrelated = Directory.CreateDirectory(Path.Combine(second, ".MyLink-" + Guid.NewGuid().ToString("N") + ".partial"));
+            var original = Directory.GetDirectories(second).Single(d => d != unrelated.FullName);
+            File.SetLastWriteTimeUtc(receipt, DateTime.UtcNow.AddHours(-25));
+            unrelated.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-2);
+            PasteStaging.Sweep(cache);
+            Expect(!File.Exists(receipt) && !Directory.Exists(original) && Directory.Exists(unrelated.FullName) &&
+                Directory.Exists(occupied), "Expired unrelated files or stale checkpoints");
+            Console.WriteLine("PASS separate destinations, folder collision, one-copy resume and scoped expiration");
+        }
+        finally { temp.Delete(true); }
     }
 
     private static void CheckStaging(string root)

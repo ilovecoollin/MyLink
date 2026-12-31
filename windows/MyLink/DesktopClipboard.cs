@@ -15,6 +15,8 @@ internal interface IDesktopClipboard
     nint Target { get; }
     bool OwnedBy(nint target);
     string Cache { get; }
+    string? Destination(nint target);
+    IDisposable Arm(Action<nint> paste);
     PasteContent Read();
     void Write(PasteContent content);
 }
@@ -43,6 +45,9 @@ internal sealed class WindowsClipboard : IDesktopClipboard
             GetWindowThreadProcessId(owner, out uint source) != 0 && source == app;
     }
 
+    public string? Destination(nint target) => PasteFolder.Resolve(target);
+    public IDisposable Arm(Action<nint> paste) => new PendingShellPaste(paste);
+
     public PasteContent Read()
     {
         if (Clipboard.ContainsFileDropList()) return new(null, Clipboard.GetFileDropList().Cast<string>().ToArray());
@@ -63,9 +68,14 @@ internal sealed class WindowsClipboard : IDesktopClipboard
             data.SetFileDropList(paths);
             data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1))); // DROPEFFECT_COPY
         }
+        LocalOnly(data);
+        return data;
+    }
+
+    internal static void LocalOnly(DataObject data)
+    {
         data.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
         data.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
-        return data;
     }
 }
 
@@ -75,7 +85,8 @@ internal enum PasteKind : byte
 {
     Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed,
     CopyReady, CopyKey, NoSelection,
-    TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted
+    TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted,
+    PlaceReady, Offer, Pull, Locate, Located, NotFolder, Saved, Renamed
 }
 
 // The existing ordered, authenticated channel provides integrity and ordering.
@@ -91,6 +102,7 @@ internal static class PasteWire
     internal static readonly DesktopInput CopyProbe = new(DesktopAction.Frame, 0x4D4C, 14);
 
     internal static readonly DesktopInput TreeProbe = new(DesktopAction.Frame, 0x4D4C, 15);
+    internal static readonly DesktopInput PlaceProbe = new(DesktopAction.Frame, 0x4D4C, 16);
 
     internal static byte[] Message(PasteKind kind, int id, int extra = 0)
     {
@@ -177,6 +189,7 @@ internal sealed class PasteStaging : IDisposable
     internal static void Sweep(string root)
     {
         if (!Directory.Exists(root) || Linked(root)) return;
+        PastePlace.Sweep(root);
         foreach (var dir in Directory.EnumerateDirectories(root))
         {
             var name = Path.GetFileName(dir);

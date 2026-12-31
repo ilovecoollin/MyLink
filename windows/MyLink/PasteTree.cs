@@ -120,6 +120,8 @@ internal sealed class PasteSpace() : IOException;
 internal sealed class PasteTree : IDisposable
 {
     private readonly string root;
+    private readonly string? destination;
+    private PastePlace? place;
     private readonly int count;
     private readonly long total;
     private readonly List<(PasteEntry Entry, int Depth)> entries = [];
@@ -133,13 +135,15 @@ internal sealed class PasteTree : IDisposable
     private bool keep;
     private static readonly HashSet<string> active = new(StringComparer.OrdinalIgnoreCase);
 
-    internal PasteTree(string cache, string scope, ReadOnlySpan<byte> begin)
+    internal PasteTree(string cache, string scope, ReadOnlySpan<byte> begin, string? destination = null)
     {
         if (begin.Length != 12) throw new InvalidDataException();
         root = cache;
         count = BinaryPrimitives.ReadInt32LittleEndian(begin);
         total = BinaryPrimitives.ReadInt64LittleEndian(begin[4..]);
         if (count is < 1 or > PasteEntry.MaxEntries || total < 0) throw new InvalidDataException();
+        this.destination = destination;
+        if (destination != null) identity.AppendData(Encoding.UTF8.GetBytes("drop\0" + destination.ToUpperInvariant() + "\0"));
         identity.AppendData(Encoding.UTF8.GetBytes(scope));
         identity.AppendData(begin);
     }
@@ -176,13 +180,15 @@ internal sealed class PasteTree : IDisposable
         Directory.CreateDirectory(root);
         CheckPath(root);
         PasteStaging.Sweep(root);
-        string path = Path.Combine(root, "partial-" + Convert.ToHexString(identity.GetHashAndReset()));
+        var key = Convert.ToHexString(identity.GetHashAndReset());
+        if (destination != null) place = new PastePlace(root, destination, key);
+        string path = place?.Open() ?? Path.Combine(root, "partial-" + key);
         lock (active)
         {
             if (!active.Add(path)) throw new IOException();
             partial = path;
         }
-        Directory.CreateDirectory(path);
+        if (place == null) Directory.CreateDirectory(path);
         CheckPath(path);
         Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow);
         long offset = 0;
@@ -198,11 +204,13 @@ internal sealed class PasteTree : IDisposable
             offset += existing.Length;
             if (existing.Length < length) break;
         }
-        if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace - 64L * 1024 * 1024 < total - offset)
+        try
         {
-            keep = true;
-            throw new PasteSpace();
+            if (place != null) place.CheckSpace(total - offset);
+            else if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace - 64L * 1024 * 1024 < total - offset)
+                throw new PasteSpace();
         }
+        catch (PasteSpace) { keep = offset > 0; throw; }
         retained = offset;
         return offset;
     }
@@ -263,7 +271,7 @@ internal sealed class PasteTree : IDisposable
             throw new InvalidDataException();
         if (!content.GetHashAndReset().AsSpan().SequenceEqual(digest)) throw new PasteChanged();
         CheckPath(partial);
-        published = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        published = Path.Combine(place == null ? root : partial, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(published);
         var roots = new List<string>();
         var directories = new Dictionary<int, string>();
@@ -297,6 +305,8 @@ internal sealed class PasteTree : IDisposable
         return new(null, roots.ToArray());
     }
 
+    internal bool Save(PasteContent content) => place!.Publish(content.Files);
+
     internal void Published() => published = null;
 
     internal void Interrupt()
@@ -321,7 +331,8 @@ internal sealed class PasteTree : IDisposable
             {
                 try
                 {
-                    if (keep) Directory.SetLastWriteTimeUtc(partial, DateTime.UtcNow);
+                    if (place != null) place.Close(keep);
+                    else if (keep) Directory.SetLastWriteTimeUtc(partial, DateTime.UtcNow);
                     else PasteStaging.Remove(partial);
                 }
                 finally { lock (active) active.Remove(partial); }

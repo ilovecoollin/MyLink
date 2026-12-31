@@ -66,6 +66,7 @@ internal static partial class Program
             Expect(clipboard.Sequence != sequence && clipboard.OwnedBy(editor.Handle) &&
                 clipboard.Read().Text == text, "Copy from Windows EDIT");
             Expect(clipboard.Read().Text == text, "Unicode system paste");
+            Expect(clipboard.CopiedFiles(editor.Handle, clipboard.Sequence) == null, "Queued text as files");
             var before = clipboard.Sequence;
             var path = Path.Combine(dir.FullName, "空白 測試.txt");
             File.WriteAllText(path, text);
@@ -76,6 +77,13 @@ internal static partial class Program
             Expect(Clipboard.GetData("Preferred DropEffect") is MemoryStream stream &&
                 BitConverter.ToInt32(stream.ToArray()) == 1, "File transfer would not copy");
             var start = clipboard.Sequence;
+            using (clipboard.WatchCopies((_, _) => throw new Exception("Unexpected file copy")))
+            {
+                Expect(clipboard.Sequence == start && clipboard.CopiedFiles(editor.Handle, start)?.SequenceEqual([path, folder]) == true &&
+                    clipboard.CopiedFiles(editor.Handle, before) == null && clipboard.CopiedFiles(0, start) == null,
+                    "File list, owner or clipboard sequence check failed");
+            }
+            Console.WriteLine("PASS isolated file list, ignores text and rejects stale or unrelated copies");
             using (clipboard.Arm(_ => throw new Exception("Unexpected local paste")))
                 Expect(clipboard.Sequence != start && !Clipboard.ContainsFileDropList() && !Clipboard.ContainsText() &&
                     Clipboard.ContainsData("MyLink.PendingFiles"), "Pending marker published files or text");
@@ -115,6 +123,17 @@ internal static partial class Program
             PasteHere = paste;
             Select(new(null, []));
             return new Watch(() => PasteHere = null);
+        }
+        internal Action<uint, string[]>? FilesCopied;
+        public IDisposable WatchCopies(Action<uint, string[]> add)
+        {
+            FilesCopied = add;
+            return new Watch(() => FilesCopied = null);
+        }
+        internal void CopyFiles(params string[] paths)
+        {
+            Select(new(null, paths));
+            FilesCopied?.Invoke(Sequence, paths);
         }
         public PasteContent Read() { Reads++; return Value; }
         internal void Select(PasteContent content) { Value = content; Sequence++; }
@@ -162,6 +181,7 @@ internal static partial class Program
         Console.WriteLine($"PASS {(viewer.Direct ? "direct" : "relay")} Unicode clipboard, Ctrl+V, repeat suppression, remote copy and opt-out");
         await CheckCopy(viewer, a, b, fake, files);
         if (!files) return;
+        await CheckTransferList(viewer, a, b, fake);
 
         int previousStrokes = PasteStrokes();
         writes = b.Writes;

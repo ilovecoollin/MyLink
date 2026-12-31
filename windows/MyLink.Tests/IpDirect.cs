@@ -158,9 +158,12 @@ internal static partial class Program
             await Until(() => viewer.RemoteWindow!.ShortcutsReady && viewer.RemoteWindow.ResolutionPicker.IsEnabled, "Capabilities");
             await VerifyDefaultSound(viewer,host,surface,mute:true);
             await CheckPaste(viewer,host,surface,true);
+            var clipboard = (TestClipboard)viewer.PasteBoard;
+            Expect(clipboard.FilesCopied != null, "Missing local copy watch");
             Expect(host.SharingLabel.Text.Contains("IP 直連") && host.TrayStopControl!.Available, "Missing sharing notice");
             Press(host.StopControl);
             await Until(() => viewer.RemoteWindow == null, "Remote stop");
+            Expect(clipboard.FilesCopied == null && clipboard.PasteHere == null, "Clipboard watch survived disconnect");
             var recent = (RecentConnections.Entry)viewer.RecentRows.Items[0];
             Expect(recent.Remembered && recent.IsIp && recent.Number == address, "Missing remembered IP");
             CardAction(viewer,recent,"設定別名");

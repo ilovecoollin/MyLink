@@ -51,7 +51,11 @@ public partial class MainWindow
         public bool StreamOptions, Pipeline, DecodingRelay;
         public bool Diagnostics, KeyboardOptions;
         public bool PasteOffered, PasteReady, CopyOffered, CopyReady, TreeOffered, TreeReady;
-        public bool PlaceOffered, PlaceReady;
+        public bool PlaceOffered, PlaceReady, ListOffered, ListReady;
+        public readonly Dictionary<int, TransferPick> Picks = [];
+        public IDisposable? LocalCopies;
+        public int LocalPick;
+        public uint PickSequence;
         public FileOffer? Source;
         public PendingFiles? Pending;
         public int PasteId;
@@ -206,6 +210,7 @@ public partial class MainWindow
             }
             long now = Environment.TickCount64;
             if (viewer) current.Window.CheckInput(now);
+            if (current.ListReady) ExpirePicks(current, now);
             if (current.Pending is { } pending && (pending.Sequence != PasteBoard.Sequence || now >= pending.Expires))
                 CancelCopy(current, "檔案選取已失效，請在遠端重新複製。");
             if (current.Source is { } source && (source.Sequence != PasteBoard.Sequence || now >= source.Expires))
@@ -348,6 +353,8 @@ public partial class MainWindow
     {
         if (call is not { } current) return;
         call = null;
+        current.LocalCopies?.Dispose();
+        current.LocalCopies = null;
         AbortPaste(current);
         current.FirstFrame = null;
         RefreshRecent();
@@ -909,7 +916,12 @@ public partial class MainWindow
         }
         // Negotiate deferred copy before exposing either clipboard direction.
         // An older host treats the request as a normal frame; probe legacy modes next.
-        else if (!current.ViewOnly && current.Modern && !current.PlaceOffered && current.Window.HasFrame)
+        else if (!current.ViewOnly && current.Modern && !current.ListOffered && current.Window.HasFrame)
+        {
+            current.ListOffered = true;
+            _ = SendInputPacket(current, PasteWire.ListProbe.Encode());
+        }
+        else if (!current.ViewOnly && current.Modern && !current.PlaceOffered && !current.PlaceReady && current.Window.HasFrame)
         {
             current.PlaceOffered = true;
             _ = SendInputPacket(current, PasteWire.PlaceProbe.Encode());
@@ -1160,6 +1172,11 @@ public partial class MainWindow
         {
             current.CopyReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
+        }
+        if (current.Modern && !current.ViewOnly && input == PasteWire.ListProbe)
+        {
+            current.ListReady = current.PasteReady = current.CopyReady = current.PlaceReady = current.TreeReady = true;
+            _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.ListReady]);
         }
         if (current.Modern && !current.ViewOnly && input == PasteWire.PlaceProbe)
         {

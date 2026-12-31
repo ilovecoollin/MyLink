@@ -215,6 +215,7 @@ internal sealed partial class DesktopWindow
         close.Click += (_, _) => typing.Visibility = Visibility.Collapsed;
         typing.Children.Add(close);
         row.Children.Add(keyboard);
+        BuildTransferList(root, row);
         row.Children.Add(IconButton("遠端聲音", "M0 0 L1 1", existing: Speaker));
         ToolTipService.SetShowOnDisabled(Speaker, true);
         ShowSound(false, false, "遠端聲音需兩端皆為 v0.2.14 以上");
@@ -263,7 +264,7 @@ internal sealed partial class DesktopWindow
         toolbar.SizeChanged += (_, _) => Position();
         root.SizeChanged += (_, _) =>
         {
-            summary.MaxWidth = Math.Clamp(root.ActualWidth - 281, 70, 180);
+            summary.MaxWidth = Math.Clamp(root.ActualWidth - 317, 60, 180);
             drawer.MaxWidth = Math.Max(200, root.ActualWidth - 16);
             Position();
         };

@@ -101,8 +101,9 @@ public partial class MainWindow
         }
         current.Pending = null;
         pending.Watch.Dispose();
+        if (current.Picks.Remove(id)) current.Window.RemoveTransferRow(id);
         current.Receiving = new PasteReceiver(id, target, pending.Sequence) { Destination = destination };
         current.Window.PasteStatus("準備接收遠端檔案…", true);
-        _ = SendInputPacket(current, PasteWire.Message(PasteKind.Pull, id));
+        _ = SendInputPacket(current, PasteWire.Message(pending.Manual ? PasteKind.ListPull : PasteKind.Pull, id));
     }
 }

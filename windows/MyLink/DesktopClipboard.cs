@@ -17,6 +17,7 @@ internal interface IDesktopClipboard
     string Cache { get; }
     string? Destination(nint target);
     IDisposable Arm(Action<nint> paste);
+    IDisposable WatchCopies(Action<uint, string[]> add);
     PasteContent Read();
     void Write(PasteContent content);
 }
@@ -47,6 +48,14 @@ internal sealed class WindowsClipboard : IDesktopClipboard
 
     public string? Destination(nint target) => PasteFolder.Resolve(target);
     public IDisposable Arm(Action<nint> paste) => new PendingShellPaste(paste);
+    public IDisposable WatchCopies(Action<uint, string[]> add) => new PendingShellPaste(this, add);
+
+    internal string[]? CopiedFiles(nint target, uint version)
+    {
+        if (version == 0 || Sequence != version || !OwnedBy(target) || !Clipboard.ContainsFileDropList()) return null;
+        var files = Clipboard.GetFileDropList().Cast<string>().ToArray();
+        return files.Length > 0 && Sequence == version && OwnedBy(target) ? files : null;
+    }
 
     public PasteContent Read()
     {
@@ -86,7 +95,8 @@ internal enum PasteKind : byte
     Ready, Begin, File, Data, Finish, Cancel, Ack, Pasted, Copied, Failed,
     CopyReady, CopyKey, NoSelection,
     TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted,
-    PlaceReady, Offer, Pull, Locate, Located, NotFolder, Saved, Renamed
+    PlaceReady, Offer, Pull, Locate, Located, NotFolder, Saved, Renamed,
+    ListReady, ListOffer, ListPull
 }
 
 // The existing ordered, authenticated channel provides integrity and ordering.
@@ -103,6 +113,7 @@ internal static class PasteWire
 
     internal static readonly DesktopInput TreeProbe = new(DesktopAction.Frame, 0x4D4C, 15);
     internal static readonly DesktopInput PlaceProbe = new(DesktopAction.Frame, 0x4D4C, 16);
+    internal static readonly DesktopInput ListProbe = new(DesktopAction.Frame, 0x4D4C, 17);
 
     internal static byte[] Message(PasteKind kind, int id, int extra = 0)
     {

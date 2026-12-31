@@ -110,6 +110,7 @@ internal sealed partial class DesktopWindow
     }
 
     internal void UseRemoteClipboard(uint version) => remoteCopy = version;
+    internal void UseLocalClipboard() => remoteCopy = null;
 
     private bool HandlePaste(DesktopInput input)
     {

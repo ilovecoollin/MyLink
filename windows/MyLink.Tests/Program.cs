@@ -29,6 +29,7 @@ internal static partial class Program
                 if (args is ["--installed", var folder]) await Installed(folder);
                 else if (args is ["--shell-paste"]) await ShellPaste();
                 else if (args is ["--cards"]) CardLayouts();
+                else if (args is ["--list"]) TransferLayout();
                 else if (args is ["--ip"]) await IpDirect();
                 else if (args is ["--large-paste"]) await IpDirect(largePaste:true);
                 else if (args is ["--rename-cloud"]) await RenameCloud();
@@ -174,7 +175,7 @@ internal static partial class Program
     }
 
     // Render the local XAML into an image offline. No capture of the user's desktop.
-    private static void Preview(MainWindow view, string filename, int width = 944, int height = 672)
+    private static void Preview(Window view, string filename, int width = 944, int height = 672)
     {
         var root = (FrameworkElement)view.Content;
         var size = new Size(width, height);
@@ -238,7 +239,7 @@ internal static partial class Program
             Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.40";
+            view.UpdateButton.Content = "更新至 v0.2.41";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&

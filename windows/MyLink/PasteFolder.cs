@@ -120,26 +120,33 @@ internal static class PasteFolder
     }
 }
 
-// Armed only after a tagged remote file copy. The clipboard contains an inert
-// marker, not a path/stream a previewer can request. Observe only physical
-// Ctrl+V in a shell file view. Don't reserve a global Windows hotkey, suppress
+// Separate, session-scoped watches for local file copies and pending remote
+// pastes. Only physical Ctrl+C / Ctrl+V in a focused shell file view qualify.
+// Never reserve a global Windows hotkey, suppress
 // keystrokes, or do COM, disk or network work inside the Windows callback.
 internal sealed class PendingShellPaste : IDisposable
 {
     private delegate nint Filter(int code, nint message, nint data);
     private readonly Filter filter;
     private readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
-    private readonly Action<nint> paste;
+    private readonly Action<nint>? paste;
+    private readonly WindowsClipboard? board;
+    private readonly Action<uint, string[]>? add;
     private nint hook;
     private uint sequence;
     private bool pressed;
+    private int gesture;
 
-    internal PendingShellPaste(Action<nint> paste)
+    private PendingShellPaste()
     {
-        this.paste = paste;
         filter = Dispatch;
         hook = SetWindowsHookExW(13, filter, GetModuleHandleW(null), 0);
         if (hook == 0) throw new IOException();
+    }
+
+    internal PendingShellPaste(Action<nint> paste) : this()
+    {
+        this.paste = paste;
         try
         {
             var marker = new System.Windows.DataObject();
@@ -151,25 +158,56 @@ internal sealed class PendingShellPaste : IDisposable
         catch { Dispose(); throw; }
     }
 
+    internal PendingShellPaste(WindowsClipboard board, Action<uint, string[]> add) : this()
+    {
+        this.board = board;
+        this.add = add;
+    }
+
+    // The shell publishes CF_HDROP after processing the physical key. Never
+    // look up text, file streams, previous clipboard data or another app's copy.
+    private async void ReadCopy(nint target, nint view, uint before, int current)
+    {
+        for (int i = 0; i < 60 && hook != 0; ++i)
+        {
+            await Task.Delay(20);
+            if (hook == 0 || current != gesture || PasteFolder.FocusedView(target) != view) return;
+            uint now = board!.Sequence;
+            if (now == 0 || now == before || !board.OwnedBy(target)) continue;
+            try
+            {
+                var paths = board.CopiedFiles(target, now);
+                if (board.Sequence != now) continue;
+                if (hook != 0 && current == gesture && paths != null && PasteFolder.FocusedView(target) == view)
+                    add!(now, paths);
+                return;
+            }
+            catch (COMException) { /* Explorer may still be publishing this selection. */ }
+            catch { return; }
+        }
+    }
+
     private nint Dispatch(int code, nint message, nint data)
     {
         try
         {
-            if (code == 0 && hook != 0 && Marshal.ReadInt32(data) == 86 && (Marshal.ReadInt32(data, 8) & 0x10) == 0)
+            if (code == 0 && hook != 0 && Marshal.ReadInt32(data) == (add != null ? 67 : 86) && (Marshal.ReadInt32(data, 8) & 0x10) == 0)
             {
                 if (message is 0x101 or 0x105) pressed = false;
                 else if (!pressed && message == 0x100 && GetAsyncKeyState(17) < 0 &&
                     GetAsyncKeyState(16) >= 0 && GetAsyncKeyState(18) >= 0 &&
                     GetAsyncKeyState(91) >= 0 && GetAsyncKeyState(92) >= 0 &&
-                    sequence != 0 && GetClipboardSequenceNumber() == sequence)
+                    (add != null || sequence != 0 && GetClipboardSequenceNumber() == sequence))
                 {
                     pressed = true;
                     nint target = GetForegroundWindow();
                     nint view = PasteFolder.FocusedView(target);
+                    uint before = GetClipboardSequenceNumber();
                     if (view != 0) ui.InvokeAsync(() =>
                     {
-                        if (hook != 0 && GetClipboardSequenceNumber() == sequence &&
-                            PasteFolder.FocusedView(target) == view) paste(target);
+                        if (hook == 0 || PasteFolder.FocusedView(target) != view) return;
+                        if (add != null) ReadCopy(target, view, before, ++gesture);
+                        else if (GetClipboardSequenceNumber() == sequence) paste!(target);
                     }, DispatcherPriority.Send);
                 }
             }

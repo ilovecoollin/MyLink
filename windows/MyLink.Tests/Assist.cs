@@ -278,10 +278,22 @@ internal static partial class Program
             remote.ScalePicker.SelectedIndex=(int)DesktopScale.Native;
             await Click(viewer,remote.Speaker);
             await Until(()=>hostSurface.Audio!.Closed && !host.TrayStopSound!.Available,"Tray mute failed");
-            viewer.DropLocalRoute();
+            if (uri.IsLoopback) await CheckTransferSwitch(viewer, host, remote, dir);
+            else viewer.DropLocalRoute();
             await Until(()=>!remote.Direct && hostSurface.CloudFrames>2,"No muted relay");
             Expect(!remote.Listening && hostSurface.Audio!.Closed,"Relay unmuted sound");
             await Until(()=>remote.Direct,"No muted LAN recovery",260);
+            if (uri.IsLoopback)
+            {
+                var board = (TestClipboard)host.PasteBoard;
+                await Until(() => remote.Jobs.Count == 0, "Automatic transfer switch failed", 600);
+                var source = Path.Combine(dir, "切換路徑.bin");
+                var files = Directory.GetFiles(board.Folder!, "切換路徑*.bin");
+                Expect(files.Length == 1 && File.ReadAllBytes(files[0]).SequenceEqual(File.ReadAllBytes(source)),
+                    "Duplicated or damaged payload during switch");
+                board.Cleanup();
+                Console.WriteLine("PASS file transfer survives LAN and relay path changes without second paste");
+            }
             Expect(!remote.Listening && hostSurface.Audio!.Closed && remote.ScalePicker.SelectedIndex==(int)DesktopScale.Native,
                 "LAN recovery reset mute or scale");
             Console.WriteLine("PASS fit and automatic audio from tray, manual mute and zoom preserved across relay and LAN");
@@ -410,6 +422,7 @@ internal static partial class Program
                 File.Delete(Path.Combine(dir,name));
                 File.Delete(Path.Combine(dir,name+".recent"));
             }
+            File.Delete(Path.Combine(dir, "切換路徑.bin"));
             Directory.Delete(dir);
         }
     }

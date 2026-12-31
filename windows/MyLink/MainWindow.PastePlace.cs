@@ -108,6 +108,11 @@ public partial class MainWindow
         }
         current.Pending = null;
         pending.Watch.Dispose();
+        if (current.CenterReady && picks != null)
+        {
+            StartQueue(current, picks, destination, pending.Manual);
+            return;
+        }
         foreach (int key in order)
             if (current.Picks.Remove(key)) current.Window.RemoveTransferRow(key);
         var receiver = current.Receiving = new PasteReceiver(id, target, pending.Sequence)

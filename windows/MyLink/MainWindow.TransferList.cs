@@ -69,6 +69,8 @@ public partial class MainWindow
         var window = current.Window;
         window.ChooseTransfer = order => ChoosePicks(current, order, true);
         window.RemoveTransfer = id => RemovePick(current, id);
+        window.JobAction = (id, action) => ChangeJob(current, id, action);
+        window.ReorderJobs = (id, target) => ReorderJobs(current, id, target);
         window.LocalPaste.Checked += (_, _) => WatchLocal(current);
         window.LocalPaste.Unchecked += (_, _) =>
         {
@@ -107,7 +109,7 @@ public partial class MainWindow
                 current.Window.PasteStatus("無法加入清單，請確認檔案仍在原處且可讀取。");
             return;
         }
-        if (call != current || watch != current.LocalCopies || generation != current.RouteEpoch ||
+        if (call != current || watch != current.LocalCopies || !current.CenterReady && generation != current.RouteEpoch ||
             !current.Ready || current.ViewOnly || !CanUseDesktop || !current.Window.HasFrame) return;
         AddPick(current, pick);
         if (PasteBoard.Sequence == sequence && current.Sending == null && current.Receiving == null)
@@ -117,7 +119,12 @@ public partial class MainWindow
     private void AddPick(Call current, TransferPick pick)
     {
         if (current.Picks.Count >= MaxPicks)
-            RemovePick(current, current.Picks.Values.MinBy(item => item.Expires)!.Id);
+        {
+            var oldest = current.Picks.Values.Where(p => !current.Book.Reserved(p.Id))
+                .MinBy(item => item.Expires);
+            if (oldest == null) { current.ViewerWindow?.PasteStatus("傳檔中心已滿，請等候目前傳輸完成。"); return; }
+            RemovePick(current, oldest.Id);
+        }
         current.Picks.Add(pick.Id, pick);
         current.ViewerWindow?.AddTransfer(pick.Id, pick.Name, pick.Count);
     }
@@ -125,6 +132,7 @@ public partial class MainWindow
     private void RemovePick(Call current, int id)
     {
         if (!current.Picks.Remove(id)) return;
+        current.Book.Held.Remove(id);
         if (current.LocalOrder.Contains(id))
         {
             current.LocalOrder = [];
@@ -138,11 +146,12 @@ public partial class MainWindow
         }
         current.ViewerWindow?.RemoveTransferRow(id);
         if (current.Viewer && id < 0 && call == current && current.Ready && CanUseDesktop)
-            _ = SendInputPacket(current, PasteWire.Message(PasteKind.Cancel, id));
+            QueueCleanup(current, PasteWire.Message(PasteKind.Cancel, id));
     }
 
     private void ClearPicks(Call current, bool remote)
     {
+        if (current.Book.Queue is { } batch && batch.Remote == remote) CancelQueue(current);
         foreach (int id in current.Picks.Keys.Where(id => (id < 0) == remote).ToArray()) RemovePick(current, id);
     }
 
@@ -154,8 +163,10 @@ public partial class MainWindow
             current.Window.MarkTransfer([]);
         }
         if (current.Picks.Count == 0) return;
+        if (current.Book.Queue is { } batch && batch.Expires <= now && !current.RunningQueue)
+            CancelQueue(current);
         foreach (var pick in current.Picks.Values)
-            if (pick.Expires <= now) RemovePick(current, pick.Id);
+            if (pick.Expires <= now && !current.Book.Reserved(pick.Id)) RemovePick(current, pick.Id);
     }
 
     private static string SavedMessage(bool local, int count, bool renamed)
@@ -190,9 +201,9 @@ public partial class MainWindow
     {
         var window = current.Window;
         if (call != current || !current.Ready || current.ViewOnly || !CanUseDesktop || !window.HasFrame) return;
-        if (current.Sending != null || current.Receiving != null)
+        if (current.Book.Queue != null || current.Sending != null || current.Receiving != null)
         {
-            window.PasteStatus("請等目前的傳輸完成，再選擇下一筆。", true);
+            window.PasteStatus("請先完成或取消目前的傳送工作。", current.ActiveJob != null);
             return;
         }
         CancelCopy(current);
@@ -262,7 +273,11 @@ public partial class MainWindow
         else
         {
             if (packet.Length != PasteWire.Header) return false;
-            if (kind == PasteKind.Cancel && current.Picks.Remove(id)) return true;
+            if (kind == PasteKind.Cancel && current.Picks.ContainsKey(id))
+            {
+                RemovePick(current, id);
+                return true;
+            }
             if (kind is not (PasteKind.Pull or PasteKind.ListPull)) return false;
             order = [id];
         }

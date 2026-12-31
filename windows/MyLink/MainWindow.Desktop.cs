@@ -52,14 +52,20 @@ public partial class MainWindow
         public bool Diagnostics, KeyboardOptions;
         public bool PasteOffered, PasteReady, CopyOffered, CopyReady, TreeOffered, TreeReady;
         public bool PlaceOffered, PlaceReady, ListOffered, ListReady;
-        public readonly Dictionary<int, TransferPick> Picks = [];
+        public TransferBook Book = new();
+        public Dictionary<int, TransferPick> Picks => Book.Picks;
+        public bool CenterOffered, CenterReady, RunningQueue;
+        public long InputAt;
+        public TransferJob? ActiveJob;
+        public readonly Queue<byte[]> Cleanup = new();
+        public bool Cleaning;
         public IDisposable? LocalCopies;
         public bool BatchOffered, BatchReady;
         public int[] LocalOrder = [];
         public uint PickSequence;
         public FileOffer? Source;
         public PendingFiles? Pending;
-        public int PasteId;
+        public int PasteId { get => Book.Counter; set => Book.Counter = value; }
         public PasteSender? Sending;
         public PasteReceiver? Receiving;
         public bool SoundOffered, SoundReady, SoundBlocked;
@@ -232,7 +238,8 @@ public partial class MainWindow
             if (current.Receiving is { Finishing: false } receiving && now - receiving.Updated > 20000)
             {
                 receiving.Interrupted = true;
-                if (viewer) CancelCopy(current, "等待遠端複製逾時，請重新選取再按 Ctrl+C。");
+                if (viewer && current.ActiveJob != null) StopAttempt(current, true);
+                else if (viewer) CancelCopy(current, "等待遠端複製逾時，請重新選取再按 Ctrl+C。");
                 else DiscardIncoming(current);
             }
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
@@ -281,6 +288,7 @@ public partial class MainWindow
         {
             if (!current.ViewOnly && call == current && current.Ready && window.HasFrame)
             {
+                current.InputAt = Environment.TickCount64;
                 window.ExpectInput(input);
                 _ = SendInputPacket(current, input.Encode());
             }
@@ -353,6 +361,7 @@ public partial class MainWindow
     private void EndDesktop(bool notify = true, bool close = true, string? message = null)
     {
         if (call is not { } current) return;
+        SaveCenter(current);
         call = null;
         current.LocalCopies?.Dispose();
         current.LocalCopies = null;
@@ -763,7 +772,7 @@ public partial class MainWindow
 
     private void ActivateLan(Call current)
     {
-        AbortPaste(current);
+        AbortPaste(current, switching: true);
         current.Direct = true;
         current.RouteEpoch++;
         current.Streaming = current.VideoRequested = false;
@@ -827,7 +836,7 @@ public partial class MainWindow
             EndDesktop(message: "IP 直連已中斷。請確認對方仍在接收，並檢查網路後重新連線。");
             return;
         }
-        AbortPaste(current);
+        AbortPaste(current, switching: true);
         current.Direct = current.SwitchRequested = current.Connected = false;
         current.RouteEpoch++;
         current.Streaming = current.VideoRequested = false;
@@ -1087,6 +1096,7 @@ public partial class MainWindow
         if (input.Action != DesktopAction.Frame)
         {
             if (current.ViewOnly) return;
+            current.InputAt = Environment.TickCount64;
             if (!current.Presented || (input.Action == DesktopAction.Text && !current.Modern)) return;
             if (input.ExtendedKey && !current.KeyboardOptions) return;
             if (current.Receiving is { } paste &&

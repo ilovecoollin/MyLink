@@ -10,6 +10,7 @@ internal static partial class Program
     {
         var viewer = new DesktopWindow("教室電腦");
         viewer.EnableTransferList();
+        viewer.EnableCenter();
         viewer.AddTransfer(-1, "本週聯絡簿.docx", 1);
         viewer.AddTransfer(-2, "教學影片範例.mp4", 1);
         viewer.AddTransfer(3, "七年級自然科期末評量_參考答案及補充資料.pdf", 3);
@@ -46,7 +47,34 @@ internal static partial class Program
         Click(viewer.CustomOrder);
         Click(viewer.TransferButtons[-2]);
         Expect(viewer.TransferOrder.SequenceEqual([-2]), "Cannot return to single transfer");
+        viewer.MoveRow(-1, -3);
+        Expect(viewer.TransferOrder.SequenceEqual([-1, -3, -2]), "Drag did not follow visual order");
+        viewer.ShowQueue(false, [-1, -3, -2], 1);
+        viewer.DisplayJob(-1, 2, "傳送中", "暫停");
+        viewer.DisplayJob(-3, 3, "已暫停", "繼續");
+        viewer.DisplayJob(-2, 4, "傳送失敗", "重試");
+        viewer.JobProgress(-1, 64);
+        viewer.JobProgress(-3, 28);
+        PreviewOrder("transfer-center");
+        viewer.ShowQueue(true, [-3, -2], 2);
+        Expect(viewer.ContinueQueue.Visibility == Visibility.Visible, "Resume button missing");
         viewer.Close();
+        var pacing = new PastePacing(true, 1000);
+        for (int i = 0; i < 12; i++) pacing.Acknowledged();
+        Expect(pacing.Window == 7, "Idle direct window");
+        pacing.Sample(550, 520, 0, 1);
+        Expect(pacing.Interactive && pacing.Window == 1 && pacing.GiveWay(128 * 1024), "Input must take priority");
+        pacing.Sample(1200, 520, 0, 50);
+        pacing.Acknowledged();
+        Expect(pacing.Window == 1, "Slow write ignored");
+        pacing.Sample(2100, 520, 0, 1);
+        pacing.Acknowledged();
+        Expect(pacing.Window == 2 && !pacing.Interactive, "Slow start recovery");
+        pacing.Sample(2400, 520, 3000, 1);
+        Expect(pacing.Window == 1, "Video pressure ignored");
+        var relay = new PastePacing(false, 1000);
+        relay.Acknowledged();
+        Expect(relay.Window == 1, "Relay queue unbounded");
         var request = PasteWire.BatchRequest([-4, -7, -2]);
         Expect(PasteWire.BatchIds(request, 32)?.SequenceEqual([-4, -7, -2]) == true &&
             PasteWire.BatchIds(request[..^1], 32) == null && PasteWire.BatchIds(request, 2) == null &&
@@ -207,6 +235,7 @@ internal static partial class Program
             Expect(!viewer.ListVisible && rows.Count == 0 && local.PasteHere == null, "List clear did not disarm");
             Console.WriteLine($"PASS bidirectional transfer list, independent order, folder choice, source change, opt-out, clear, direct={viewer.Direct}");
             await CheckBatch(viewer, local, remote, Copy, Make);
+            await CheckCenter(viewer, local, remote, Copy, Make);
 
             // A multi-selection is one row even in a full queue. Metadata reads
             // may finish out of order, so compare the resulting files as well.

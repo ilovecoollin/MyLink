@@ -13,8 +13,8 @@ internal static partial class Program
     // Explicit integration test, never install or use the user's update cache.
     private static async Task LiveUpdate(bool published)
     {
-        var version = new Version(0, 2, 41);
-        var release = await SoftwareUpdate.Check(published ? version : new Version(0, 2, 40))
+        var version = new Version(0, 2, 42);
+        var release = await SoftwareUpdate.Check(published ? version : new Version(0, 2, 41))
             ?? throw new Exception("Missing latest update");
         Expect(release.Version == (published ? SoftwareUpdate.Current : version), "Wrong latest version");
         Expect(await SoftwareUpdate.Check() == null, "Update loop");

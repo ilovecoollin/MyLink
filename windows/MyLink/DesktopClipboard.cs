@@ -96,7 +96,8 @@ internal enum PasteKind : byte
     CopyReady, CopyKey, NoSelection,
     TreeReady, Tree, Entry, Resume, Verifying, NoSpace, Changed, Preparing, Interrupted,
     PlaceReady, Offer, Pull, Locate, Located, NotFolder, Saved, Renamed,
-    ListReady, ListOffer, ListPull, BatchReady, BatchPull
+    ListReady, ListOffer, ListPull, BatchReady, BatchPull,
+    CenterHello, CenterReady, CenterLocate, CenterPull, CenterHold, CenterDrop
 }
 
 // The existing ordered, authenticated channel provides integrity and ordering.

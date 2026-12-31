@@ -189,6 +189,8 @@ internal sealed class PasteTree : IDisposable
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
     }
 
+    internal PastePlace? Checkpoint => place;
+
     internal long Open(CancellationToken token)
     {
         if (entries.Count != count || total != declared || partial != null) throw new InvalidDataException();

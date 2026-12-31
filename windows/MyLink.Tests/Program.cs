@@ -244,7 +244,7 @@ internal static partial class Program
             Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.42";
+            view.UpdateButton.Content = "更新至 v0.2.43";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&

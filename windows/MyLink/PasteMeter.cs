@@ -2,6 +2,8 @@ namespace MyLink;
 
 internal sealed class PasteMeter
 {
+    internal string? Position;
+    internal int JobId;
     private long total, bytes, lastTime, sampleTime, sampleBytes;
     private bool resumed;
     private double rate;
@@ -62,6 +64,7 @@ internal sealed class PasteMeter
             sampleBytes = bytes;
         }
         var action = resumed ? "續傳" : incoming ? "複製到本機" : "傳送";
+        if (Position != null) action += Position;
         if (ends != null)
         {
             int current = Array.FindIndex(ends, end => end >= bytes);
@@ -72,7 +75,9 @@ internal sealed class PasteMeter
         double seconds = (total - bytes) / rate;
         string eta = rate <= 0 ? "估算中" : seconds >= 86400 ? $"{seconds / 86400:F1} 天" :
             TimeSpan.FromSeconds(Math.Ceiling(seconds)).ToString(@"hh\:mm\:ss");
-        window.PasteStatus($"{action}　{Math.Floor(100d * bytes / total)}%　{Size(bytes)} / {Size(total)}\n{speed}　剩餘 {eta}", true);
+        int percent = (int)Math.Floor(100d * bytes / total);
+        window.JobProgress(JobId, percent);
+        window.PasteStatus($"{action}　{percent}%　{Size(bytes)} / {Size(total)}\n{speed}　剩餘 {eta}", true);
     }
 
     private static string Size(long n) => n switch

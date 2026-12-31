@@ -121,6 +121,18 @@ internal sealed class PastePlace
         return renamed;
     }
 
+    internal void DiscardPaused()
+    {
+        lock (gate)
+        {
+            try
+            {
+                if (work != null && ReadReceipt(receipt) == work && !PasteTree.Active(work)) Remove(receipt, work);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     internal void Close(bool keep)
     {
         if (work == null) return;

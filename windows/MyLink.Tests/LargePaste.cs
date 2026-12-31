@@ -56,7 +56,7 @@ internal static partial class Program
         }
         try
         {
-            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "No tree capability");
+            await Until(() => viewer.RemoteWindow?.CenterEnabled == true, "No center capability");
             await SelectBatch(viewer.RemoteWindow!, source.FullName, false);
             int writes = b.Writes;
             var window = viewer.RemoteWindow!;
@@ -70,7 +70,18 @@ internal static partial class Program
             image.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent });
             await Until(() => surface.Inputs.Count(i => i.Action == DesktopAction.Wheel) > before, "Input stalled");
             Console.WriteLine($"PASS wheel during transfer observed within {timer.ElapsedMilliseconds-inputAt} ms (50 ms polling)");
-            await Task.Delay(1000);
+            await Task.Delay(500);
+            int active = window.Jobs.Single();
+            void Press(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Press(window.JobButton(active));
+            await Until(() => !window.CancelPaste.IsVisible && (string)window.JobButton(active).Content == "繼續" &&
+                Directory.GetDirectories(b.Folder!, ".MyLink-*.partial").Any(p => !PasteTree.Active(p)), "Pause failed");
+            Expect(File.ReadAllText(Path.Combine(b.Folder!, Path.GetFileName(note))) == "start", "First row hidden until whole batch ends");
+            Press(window.JobButton(active));
+            await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
+                "No resumed progress after pause", 600);
+            Console.WriteLine("PASS first row available, second paused and resumed independently");
+            await Task.Delay(500);
             Console.WriteLine("Before disconnect: " + window.PasteMessage);
             viewer.DropLocalRoute();
             await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "Drop failed");
@@ -84,11 +95,12 @@ internal static partial class Program
                 "Unexpected cache or partial folder");
             Console.WriteLine($"Retained {offset} bytes");
             reconnect();
-            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reconnect failed", 300);
+            await Until(() => viewer.RemoteWindow?.ContinueQueue.IsVisible == true, "Reconnect failed", 300);
             window = viewer.RemoteWindow!;
-            await SelectBatch(window, source.FullName, false);
+            await Task.Delay(500);
+            Expect(window.Jobs.SequenceEqual([active]) && !PasteTree.Active(pending), "Resume lacked user action");
             timer.Restart();
-            ClipboardChord(window, Key.V);
+            Press(window.ContinueQueue);
             await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
                 "No resumed transfer", 600);
             Expect(window.PasteMessage.Contains("第 2/2 筆"), "Missing resumed progress within batch");
@@ -125,11 +137,11 @@ internal static partial class Program
                 .Sum(f => new FileInfo(f).Length);
             Console.WriteLine($"Reverse retained {reverseOffset} bytes");
             reconnect();
-            await Until(() => viewer.RemoteWindow?.PlaceEnabled == true, "Reverse reconnect failed", 300);
+            await Until(() => viewer.RemoteWindow?.ContinueQueue.IsVisible == true, "Reverse reconnect failed", 300);
             window = viewer.RemoteWindow!;
-            await SelectBatch(window, dest, true);
+            Expect(window.Jobs.Count == 1 && !window.CancelPaste.IsVisible, "Reverse restored completed file");
             timer.Restart();
-            a.PasteLocal();
+            Press(window.ContinueQueue);
             await Until(() => window.PasteMessage.StartsWith("續傳") && window.PasteMessage.Contains('%'),
                 "Reverse transfer restarted", 600);
             await Until(() => a.Writes > localWrites || viewer.RemoteWindow == null ||
@@ -144,8 +156,35 @@ internal static partial class Program
                 using var stream = File.OpenRead(back);
                 return SHA256.HashData(stream);
             });
-            Expect(backHash.SequenceEqual(expected), "Damaged reverse tree");
-            Console.WriteLine("PASS reverse large folder after reconnect and explicit remote Ctrl+C and local Ctrl+V, no duplicate payload");
+            Expect(backHash.SequenceEqual(expected) && Directory.GetFiles(a.Folder!, "第一筆*.txt").Length == 1 &&
+                Directory.GetFiles(b.Folder!, "第一筆*.txt").Length == 1, "Damaged tree or repeated completed row");
+            Console.WriteLine("PASS reverse large folder after reconnect and one click resume, no duplicate payload");
+            foreach (bool reverse in new[] { false, true })
+            {
+                var board = reverse ? a : b;
+                if (reverse)
+                {
+                    surface.CopySelection = () => b.Select(new(null, [file]));
+                    ClipboardChord(window, Key.C);
+                }
+                else a.CopyFiles(data);
+                await Until(() => window.TransferOrder.Count == 1, "No item to test paused cancellation");
+                if (reverse) a.PasteLocal();
+                else ClipboardChord(window, Key.V);
+                await Until(() => window.PasteMessage.Contains("MiB/s") && window.Jobs.Count == 1, "Transfer did not start");
+                int row = window.Jobs.Single();
+                Press(window.JobButton(row));
+                await Until(() => !window.CancelPaste.IsVisible &&
+                    Directory.GetDirectories(board.Folder!, ".MyLink-*.partial").Any(p => !PasteTree.Active(p)),
+                    "Inactive partial missing");
+                Press(window.RemoveButton(row));
+                await Until(() => window.Jobs.Count == 0 && !Directory.EnumerateFileSystemEntries(board.Cache).Any() &&
+                    Directory.GetDirectories(board.Folder!, ".MyLink-*.partial").Length == 0,
+                    "Cancelling a paused transfer left a partial on disk");
+                Expect(File.Exists(data) && File.Exists(file) && File.Exists(back) &&
+                    !File.Exists(Path.Combine(board.Folder!, Path.GetFileName(data))), "Cancellation published or removed a file");
+            }
+            Console.WriteLine("PASS both directions cancel paused large files, clear receipts and keep originals");
         }
         finally
         {

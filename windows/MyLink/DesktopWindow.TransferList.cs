@@ -63,6 +63,7 @@ internal sealed partial class DesktopWindow
         header.Children.Add(listTitle);
         ClearTransfers.Click += (_, _) =>
         {
+            if (jobs.Length > 0) JobAction?.Invoke(0, "清空");
             foreach (int id in TransferButtons.Keys.ToArray()) RemoveTransfer?.Invoke(id);
         };
         DockPanel.SetDock(header, Dock.Top);
@@ -76,6 +77,9 @@ internal sealed partial class DesktopWindow
             button.Padding = new Thickness(7, 6, 7, 6);
             batchBar.Children.Add(button);
         }
+        ContinueQueue.Visibility = Visibility.Collapsed;
+        batchBar.Children.Add(ContinueQueue);
+        ContinueQueue.Click += (_, _) => JobAction?.Invoke(0, "繼續");
         AllToLocal.Click += (_, _) => All(true);
         AllToRemote.Click += (_, _) => All(false);
         CustomOrder.Click += (_, _) =>
@@ -120,6 +124,7 @@ internal sealed partial class DesktopWindow
         var group = new Grid { Margin = new Thickness(0, 2, 0, 2), Tag = id };
         group.ColumnDefinitions.Add(new ColumnDefinition());
         group.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        group.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         string direction = id < 0 ? "遠端 → 本機" : "本機 → 遠端";
         var title = new TextBlock { Text = first, TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Navy, FontWeight = FontWeights.SemiBold, FontSize = 14 };
@@ -130,7 +135,17 @@ internal sealed partial class DesktopWindow
         labels.Children.Add(detail);
         var choose = ListAction("");
         choose.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        choose.Content = labels;
+        if (center)
+        {
+            var content = new DockPanel();
+            var grip = new TextBlock { Text = "⠿", FontSize = 16, Foreground = Brushes.SlateGray,
+                Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.SizeNS, ToolTip = "拖曳調整傳送順序" };
+            content.Children.Add(grip);
+            content.Children.Add(labels);
+            choose.Content = content;
+        }
+        else choose.Content = labels;
         choose.ToolTip = $"{first}\n{direction} · {count} 項 · {DateTime.Now:HH:mm:ss}\n選取後到目的地按 Ctrl+V";
         AutomationProperties.SetName(choose, $"選取 {first}，{direction}，{count} 項");
         choose.Click += (_, _) => SelectRow(id);
@@ -145,12 +160,24 @@ internal sealed partial class DesktopWindow
                 (ordering ? "加入順序" : "點選這一筆"));
         });
         group.Children.Add(choose);
+        var action = ListAction("暫停");
+        action.Visibility = Visibility.Collapsed;
+        action.Click += (_, _) => JobAction?.Invoke(id, (string)action.Content);
+        Grid.SetColumn(action, 1);
+        group.Children.Add(action);
+        rowTools.Add(id, (detail, action));
+        HookDrag(choose, id);
         var remove = ListAction("×");
         remove.FontSize = 18;
         remove.ToolTip = "從清單移除，保留原檔";
         AutomationProperties.SetName(remove, "移除 " + first);
-        Grid.SetColumn(remove, 1);
-        remove.Click += (_, _) => RemoveTransfer?.Invoke(id);
+        Grid.SetColumn(remove, 2);
+        remove.Click += (_, _) =>
+        {
+            if (jobs.Contains(id)) JobAction?.Invoke(id, "取消");
+            else RemoveTransfer?.Invoke(id);
+        };
+        rowRemove[id] = remove;
         group.Children.Add(remove);
         TransferButtons.Add(id, choose);
         transferRows.Children.Insert(0, group);
@@ -172,6 +199,7 @@ internal sealed partial class DesktopWindow
 
     private void SelectRow(int id)
     {
+        if (jobs.Length > 0) return;
         if (!ordering) { ChooseTransfer?.Invoke([id]); return; }
         if (marked.Length != 0 && (id < 0) != (marked[0] < 0))
         {
@@ -188,9 +216,9 @@ internal sealed partial class DesktopWindow
         if (count == 0) ordering = false;
         foreach (var (key, button) in TransferButtons)
             ((Action<int>)button.Tag)(Array.IndexOf(marked, key) + 1);
-        listTitle.Text = $"傳送清單  ·  {count}";
+        listTitle.Text = $"{(center ? "傳檔中心" : "傳送清單")}  ·  {count}";
         ListButton.Background = count == 0 ? Blue : Brushes.Teal;
-        ListButton.ToolTip = $"傳送清單（{count} 筆）";
+        ListButton.ToolTip = $"{(center ? "傳檔中心" : "傳送清單")}（{count} 筆）";
         ClearTransfers.IsEnabled = count > 0;
         bool local = TransferButtons.Keys.Any(id => id < 0);
         bool remote = TransferButtons.Keys.Any(id => id > 0);
@@ -198,6 +226,7 @@ internal sealed partial class DesktopWindow
         AllToRemote.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
         AllToLocal.Content = remote ? "全部到本機" : "全部傳送";
         AllToRemote.Content = local ? "全部到遠端" : "全部傳送";
+        CustomOrder.Visibility = Visibility.Visible;
         CustomOrder.IsEnabled = count > 0;
         CustomOrder.Content = ordering ? "返回單筆" : "自訂順序";
         CustomOrder.Background = ordering ? Blue : Brushes.AliceBlue;
@@ -205,13 +234,20 @@ internal sealed partial class DesktopWindow
         listHelp.Text = (marked.Length == 0 ? count == 0 ? "在本機或遠端選取檔案，按 Ctrl+C 加入清單。" :
             ordering ? "依序點選同方向項目，再點一次可取消。" : "點選要傳送的項目，再到目的地按 Ctrl+V。" :
             $"到{(marked[0] < 0 ? "本機" : "遠端")}目的地按一次 Ctrl+V，依序傳送 {marked.Length} 筆。") +
-            (ordering && marked.Length > 0 ? "\n點選其他項目加入順序，再點一次可取消。" : "\n每筆保留 10 分鐘，斷線後清空。");
+            (ordering && marked.Length > 0 ? "\n點選其他項目加入順序，再點一次可取消。" :
+                center ? "\n可拖曳排序，未貼上項目保留 10 分鐘。" : "\n每筆保留 10 分鐘，斷線後清空。");
+        if (center && jobs.Length == 0 && marked.Length > 1) BringRowsInOrder(marked);
+        ApplyJobs();
     }
 
     internal void RemoveTransferRow(int id)
     {
         if (!TransferButtons.Remove(id, out var button)) return;
         transferRows.Children.Remove((Grid)button.Parent);
+        rowTools.Remove(id);
+        rowRemove.Remove(id);
+        statuses.Remove(id);
+        percentages.Remove(id);
         MarkTransfer(marked.Contains(id) ? [] : marked);
         if (TransferButtons.Count == 0) transfers.Visibility = Visibility.Collapsed;
     }
@@ -220,6 +256,11 @@ internal sealed partial class DesktopWindow
     {
         transferRows.Children.Clear();
         TransferButtons.Clear();
+        rowTools.Clear();
+        rowRemove.Clear();
+        statuses.Clear();
+        percentages.Clear();
+        jobs = [];
         MarkTransfer([]);
         transfers.Visibility = Visibility.Collapsed;
     }

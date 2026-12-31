@@ -31,7 +31,11 @@ public partial class MainWindow
         public int Id => id;
         public nint Target = target;
         public string? Destination;
-        public int BatchSize;
+        public int BatchSize, JobId;
+        public Guid Batch;
+        public FolderGrant? Grant;
+        public readonly TaskCompletionSource<PasteKind> Outcome = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public uint Sequence => sequence;
         public long Updated = Environment.TickCount64;
         public long LastReport = Environment.TickCount64;
@@ -51,6 +55,7 @@ public partial class MainWindow
         window.ClipboardVersion = () => PasteBoard.Sequence;
         window.PasteRequested = () =>
         {
+            if (current.Book.Queue != null) { window.PasteStatus("請先完成或取消傳檔中心的工作。", current.ActiveJob != null); return; }
             if (current.Sending != null || current.Receiving is { Destination: not null }) return;
             CancelCopy(current);
             if (current.LocalOrder.Length > 0 && current.PickSequence == PasteBoard.Sequence)
@@ -61,13 +66,14 @@ public partial class MainWindow
                     window.PasteStatus("選取已過期，請重新複製。");
                     return;
                 }
-                _ = SendPaste(current, choices: picks);
+                if (current.CenterReady) StartQueue(current, picks, null, true);
+                else _ = SendPaste(current, choices: picks);
             }
             else _ = SendPaste(current);
         };
         window.CopyRequested = () =>
         {
-            if (!CanReceiveCopy(current) || current.Sending != null || current.Receiving is { Destination: not null })
+            if (current.Book.Queue != null || !CanReceiveCopy(current) || current.Sending != null || current.Receiving is { Destination: not null })
                 return false;
             current.LocalOrder = [];
             window.MarkTransfer([]);
@@ -83,7 +89,8 @@ public partial class MainWindow
         window.RemoteCopy.Unchecked += (_, _) => CancelCopy(current, "已取消從遠端複製。");
         window.StopPaste = () =>
         {
-            if (current.Sending is { Finishing: false } sending) sending.Stop.Cancel();
+            if (current.ActiveJob is { } active) ChangeJob(current, active.Pick.Id, "取消");
+            else if (current.Sending is { Finishing: false } sending) sending.Stop.Cancel();
             else CancelCopy(current, "已取消從遠端複製。");
         };
     }
@@ -98,7 +105,8 @@ public partial class MainWindow
         current.Receiving = null;
         receiver.Stop.Cancel();
         // Once Begin has arrived, ReceiveContents owns disposal.
-        if (!receiver.Started) receiver.Stop.Dispose();
+        receiver.Outcome.TrySetResult(PasteKind.Failed);
+        if (!receiver.Started) { receiver.Stop.Dispose(); receiver.Closed.TrySetResult(); }
     }
 
     private void CancelCopy(Call current, string? message = null)
@@ -121,10 +129,24 @@ public partial class MainWindow
             _ = SendInputPacket(current, PasteWire.Message(PasteKind.Cancel, receiver.Id));
     }
 
-    private static void AbortPaste(Call current)
+    private static void AbortPaste(Call current, bool switching = false)
     {
         current.Source = null;
-        current.Picks.Clear();
+        if (current.CenterReady && switching)
+        {
+            if (current.ActiveJob is { } job) job.Switched = true;
+            if (current.Sending is { } outgoing)
+            {
+                outgoing.Interrupted = true;
+                outgoing.Stop.Cancel();
+                current.Sending = null;
+            }
+            if (current.Receiving is { } incoming) incoming.Interrupted = true;
+            DiscardIncoming(current);
+            if (current.ActiveJob != null) current.Window.PasteStatus("正在切換連線，將自動續傳…");
+            return;
+        }
+        if (!current.CenterReady) current.Picks.Clear();
         current.LocalOrder = [];
         current.ViewerWindow?.ClearTransferRows();
         current.Pending?.Watch.Dispose();
@@ -158,17 +180,18 @@ public partial class MainWindow
         return null;
     }
 
-    private async Task SendPaste(Call current, CopySource? copy = null, FileOffer? pull = null, TransferPick[]? choices = null)
+    private async Task SendPaste(Call current, CopySource? copy = null, FileOffer? pull = null, TransferPick[]? choices = null, TransferJob? job = null)
     {
         if (call != current || !current.Ready || current.ViewOnly || !current.PasteReady ||
             current.Sending != null || !CanUseDesktop || current.Viewer != (copy == null && pull == null) ||
             (current.Viewer ? !current.Window.HasFrame : !current.CopyReady || !CanPaste(current))) return;
         var sending = current.Sending = new PasteSender(copy?.Id ?? pull?.Id ?? ++current.PasteId);
+        int epoch = current.RouteEpoch;
         var token = sending.Stop.Token;
         int limit = (current.Direct ? PasteWire.Direct : PasteWire.Relay) - PasteWire.Header;
         int sent = 0, outstanding = 0;
         long total = 0;
-        var meter = new PasteMeter();
+        var meter = new PasteMeter { Position = job == null ? null : Position(current), JobId = job?.Pick.Id ?? 0 };
         byte[]? digest = null;
         bool tree = false;
         bool started = false, completed = false, selectionRenamed = false;
@@ -202,31 +225,54 @@ public partial class MainWindow
 
         // Keep several acknowledged batches in flight on direct links. Writes
         // remain ordered and small so input, video and sound can interleave.
-        int maxWindow = current.Direct ? Math.Clamp(current.Selected.Mbps / 200 + 2, 2, PasteWire.MaxBatches) : 1;
+        var pacing = new PastePacing(current.Direct, current.Direct ? current.Selected.Mbps : 0);
         long yieldAt = Environment.TickCount64 + 8;
         async Task Ack()
         {
             if ((await Reply()).Kind != PasteKind.Ack) throw new IOException();
             outstanding--;
+            pacing.Acknowledged();
             if (!current.Viewer && current.IdleMinutes > 0) current.Idle.Transfer(Environment.TickCount64);
         }
 
-        async Task Part(byte[] packet)
+        async Task WritePart(byte[] packet)
         {
+            long before = Environment.TickCount64;
             await Send(packet);
+            long now = Environment.TickCount64;
+            if (tree) pacing.Sample(now, current.InputAt, current.CongestedUntil, now - before);
             if (packet[1] == (byte)PasteKind.Data)
                 meter.Advance(window, false, packet.Length - PasteWire.Header);
             if (++sent == PasteWire.Batch)
             {
                 sent = 0;
                 outstanding++;
-                int windowSize = tree && current.CongestedUntil <= Environment.TickCount64 ? maxWindow : 1;
+                int windowSize = tree ? pacing.Window : 1;
                 while (outstanding >= windowSize) await Ack();
             }
+            if (tree && pacing.GiveWay(packet.Length)) await Task.Delay(2, token);
             if (Environment.TickCount64 >= yieldAt)
             {
                 await Dispatcher.Yield(DispatcherPriority.Input);
-                yieldAt = Environment.TickCount64 + 8;
+                yieldAt = Environment.TickCount64 + (pacing.Interactive ? 2 : 8);
+            }
+        }
+
+        async Task Part(byte[] packet)
+        {
+            const int slice = 16 * 1024;
+            if (!tree || !pacing.Interactive || packet.Length <= slice + PasteWire.Header ||
+                packet[1] != (byte)PasteKind.Data)
+            {
+                await WritePart(packet);
+                return;
+            }
+            for (int i = PasteWire.Header; i < packet.Length; i += slice)
+            {
+                int size = Math.Min(slice, packet.Length - i);
+                var piece = PasteWire.Message(PasteKind.Data, sending.Id, size);
+                Buffer.BlockCopy(packet, i, piece, PasteWire.Header, size);
+                await WritePart(piece);
             }
         }
 
@@ -335,11 +381,22 @@ public partial class MainWindow
                 {
                     // Pin the receiving folder at the key press, before a potentially slow directory walk.
                     started = true;
-                    await Send(PasteWire.Message(PasteKind.Locate, sending.Id));
+                    await Send(job == null ? PasteWire.Message(PasteKind.Locate, sending.Id) :
+                        JobMessage(PasteKind.CenterLocate, sending.Id, job.Pick.Id, job.Group, !current.Book.Queue!.Located));
                     var reply = await Reply();
                     if (reply.Kind == PasteKind.NotFolder)
+                    {
+                        if (job != null) job.Result = PasteKind.NotFolder;
                         throw new PasteError("請點一下遠端桌面或檔案總管的資料夾空白處，再按 Ctrl+V。");
+                    }
+                    if (job != null && reply.Kind is PasteKind.Saved or PasteKind.Renamed)
+                    {
+                        job.Result = reply.Kind;
+                        completed = true;
+                        return;
+                    }
                     if (reply.Kind != PasteKind.Located) throw new IOException();
+                    if (job != null) current.Book.Queue!.Located = true;
                 }
                 tree = true;
                 sending.Tree = true;
@@ -384,6 +441,7 @@ public partial class MainWindow
             if (result is PasteKind.Saved or PasteKind.Renamed && tree && current.PlaceReady)
             {
                 completed = true;
+                if (job != null) { job.Result = result; return; }
                 if (current.Viewer && choices != null)
                 {
                     bool original = choices.Length == 1 && choices[0].Source!.Sequence == PasteBoard.Sequence;
@@ -402,8 +460,10 @@ public partial class MainWindow
         catch (Exception e)
         {
             if (e is PasteChanged) failure = PasteKind.Changed;
+            if (job != null && job.Result != PasteKind.NotFolder)
+                job.Result = e is PasteSpace ? PasteKind.NoSpace : failure;
             if (tree && e is OperationCanceledException && !token.IsCancellationRequested) sending.Interrupted = true;
-            if (call == current && window != null)
+            if (call == current && window != null && job == null)
             {
                 window.PasteStatus(e is PasteError ? e.Message :
                     e is PasteChanged ? "來源或續傳內容已變更，請重新複製。" :
@@ -416,9 +476,9 @@ public partial class MainWindow
         }
         finally
         {
-            if (!completed && call == current && current.Ready && CanUseDesktop)
+            if (!completed && call == current && current.Ready && CanUseDesktop && epoch == current.RouteEpoch)
             {
-                if (sending.Interrupted && tree && started)
+                if (sending.Interrupted && started)
                     _ = SendInputPacket(current, PasteWire.Message(PasteKind.Interrupted, sending.Id));
                 else if (!current.Viewer && !token.IsCancellationRequested)
                     _ = SendInputPacket(current, PasteWire.Message(failure, sending.Id));
@@ -481,6 +541,7 @@ public partial class MainWindow
             current.Window.EnableCopy();
             current.Window.EnablePlace();
             current.Window.EnableTransferList(current.BatchReady);
+            OfferCenter(current);
             WatchLocal(current);
             return true;
         }
@@ -498,11 +559,19 @@ public partial class MainWindow
             if (!current.PlaceReady) current.Window.EnableTree();
             return true;
         }
+        if (!direct && current.BatchReady && !current.CenterReady && packet.Length == PasteWire.Header + 16 &&
+            packet[1] == (byte)(current.Viewer ? PasteKind.CenterReady : PasteKind.CenterHello) &&
+            (!current.Viewer || current.CenterOffered))
+        {
+            BindCenter(current, new Guid(packet.AsSpan(PasteWire.Header)));
+            return true;
+        }
         if (!current.PasteReady || direct != current.Direct || packet.Length < PasteWire.Header ||
             packet.Length > (direct ? PasteWire.Direct : PasteWire.Relay)) return true;
         int id = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(2));
         var kind = (PasteKind)packet[1];
         if (id == 0 || (id < 0 && !current.CopyReady)) return true;
+        if (current.CenterReady && ReceiveCenter(current, kind, id, packet)) return true;
         if (current.ListReady && HandleList(current, id, kind, packet)) return true;
         if (current.PlaceReady && packet.Length == PasteWire.Header && HandlePlace(current, id, kind)) return true;
         if (current.Viewer == (id > 0))
@@ -531,6 +600,7 @@ public partial class MainWindow
                 }
                 else if (kind is PasteKind.Failed or PasteKind.Ack or PasteKind.Changed or PasteKind.NoSpace or PasteKind.Verifying ||
                     (current.PlaceReady && kind is PasteKind.Located or PasteKind.NotFolder) ||
+                    (current.CenterReady && current.Viewer && current.ActiveJob != null && !sending.Tree && kind is PasteKind.Saved or PasteKind.Renamed) ||
                     (sending.Finishing && kind is PasteKind.Pasted or PasteKind.Copied or PasteKind.Saved or PasteKind.Renamed))
                 {
                     // A final receipt and the next Ctrl+C can be drained together.
@@ -548,7 +618,9 @@ public partial class MainWindow
             if (current.Receiving is not { } pending || pending.Id != id || !CanReceiveCopy(current)) return true;
             if (kind is PasteKind.Failed or PasteKind.NoSelection or PasteKind.Changed)
             {
+                pending.Outcome.TrySetResult(kind);
                 DiscardIncoming(current);
+                if (pending.JobId != 0) return true;
                 current.Window.PasteStatus(kind == PasteKind.NoSelection ?
                     "沒有複製到新內容，請在遠端選取後再按 Ctrl+C。" :
                     kind == PasteKind.Changed ? "來源已變更，請重新複製。" :
@@ -618,7 +690,7 @@ public partial class MainWindow
             if (current.Receiving == receiver)
             {
                 current.Receiving = null;
-                if (current.Viewer)
+                if (current.Viewer && receiver.JobId == 0)
                 {
                     current.Window.PasteStatus(result is PasteKind.Saved or PasteKind.Renamed ?
                         SavedMessage(true, receiver.BatchSize, result == PasteKind.Renamed) :
@@ -671,6 +743,8 @@ public partial class MainWindow
                         if (ready)
                         {
                             long offset = tree!.Open(token);
+                            if (receiver.JobId != 0 && tree.Checkpoint != null)
+                                current.Book.Checkpoints[(receiver.Batch, receiver.JobId)] = tree.Checkpoint;
                             var reply = PasteWire.Message(PasteKind.Resume, receiver.Id, 8);
                             BinaryPrimitives.WriteInt64LittleEndian(reply.AsSpan(PasteWire.Header), offset);
                             await Dispatcher.InvokeAsync(() =>
@@ -731,8 +805,18 @@ public partial class MainWindow
         catch (Exception) { /* No clipboard contents or local paths in diagnostics. */ }
         finally
         {
+            if (result is PasteKind.Saved or PasteKind.Renamed && receiver.Grant is { } grant)
+                grant.Saved[receiver.JobId] = result;
+            if (receiver.JobId != 0 && result is PasteKind.Saved or PasteKind.Renamed)
+            {
+                if (current.Viewer && current.Book.Queue?.Jobs.Any(j => j.Group == receiver.Batch && j.Pick.Id == receiver.JobId) == true)
+                    current.Book.Delivered[(receiver.Batch, receiver.JobId)] = result;
+                current.Book.Checkpoints.TryRemove((receiver.Batch, receiver.JobId), out _);
+            }
+            receiver.Outcome.TrySetResult(result);
             Notify();
             receiver.Stop.Dispose();
+            receiver.Closed.TrySetResult();
         }
     }
 

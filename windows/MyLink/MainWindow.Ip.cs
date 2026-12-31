@@ -125,7 +125,7 @@ public partial class MainWindow
         RefreshFeatures();
     }
 
-    private bool IpAvailable(IpReceiver receiver) => ipEnabled && !ipFailed && !savingIp && IpSetup.Visibility != Visibility.Visible && !busy &&
+    private bool IpAvailable(IpReceiver receiver) => !SafetyOpen && Policy.Screen && ipEnabled && !ipFailed && !savingIp && IpSetup.Visibility != Visibility.Visible && !busy &&
         IsLoaded && IsEnabled && (OnHome || ConnectionPage) && !EditingAccess && !configuringDisplay &&
         ipDial == null && call == null && invitation == null && !EditingDevice &&
         ReferenceEquals(receiver, Features.Value.Receiver);
@@ -165,7 +165,12 @@ public partial class MainWindow
             {
                 channel = new(client, local);
                 if (!await channel.Accept(cert, receiver, Features,
-                    () => !deadline.IsCancellationRequested && IpAvailable(receiver), deadline.Token)) continue;
+                    () => !deadline.IsCancellationRequested && IpAvailable(receiver), deadline.Token))
+                {
+                    if (channel.Refusal != null)
+                        LogAttempt(peer.Address.ToString(), false, "IP 直連", channel.Refusal);
+                    continue;
+                }
                 if (deadline.IsCancellationRequested || !IpAvailable(receiver)) continue;
                 if (MenuOpen) CloseFeatures(this, new RoutedEventArgs());
                 BeginIp(channel, peer.Address.ToString(), false, null);
@@ -256,6 +261,7 @@ public partial class MainWindow
         }
         catch (IpPasswordRejected)
         {
+            LogAttempt(address, true, "IP 直連", BadPassword);
             if (recent?.Remembered == true)
             {
                 try { QuickIdentity.Recents.Forget(address); }
@@ -265,6 +271,8 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            if (client != null) LogAttempt(address, true, "IP 直連",
+                ex is OperationCanceledException ? ipDial != timeout ? "已取消" : "連線逾時" : NotAccepted);
             IpMessage(ex switch
             {
                 ClientError => ex.Message,

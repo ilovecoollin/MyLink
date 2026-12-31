@@ -222,7 +222,7 @@ internal static partial class Program
                     viewer.RemoteWindow?.HasFrame==true, "No password result", 380);
                 Expect(!host.AssistOffer.IsVisible && (viewer.RemoteWindow?.HasFrame==true) == ok &&
                     host.HostControlsAvailable==ok,"Unattended result: "+viewer.AssistInfo.Text+" / "+host.AssistInfo.Text);
-                if (ok) Expect(host.SharingLabel.Text.Contains("無人值守") && !host.EditAccess.IsEnabled &&
+                if (ok) Expect(host.SharingLabel.Text.Contains(value.StartsWith("ML!") ? "一次性密碼" : "無人值守") && !host.EditAccess.IsEnabled &&
                     host.TrayStopControl!.Available,"Missing host notice or remote settings unlocked");
             }
             async Task SetPassword(string value)
@@ -409,22 +409,74 @@ internal static partial class Program
             {
                 await Click(host,host.EditAccess);
                 await SetPassword(password);
+                await Until(() => host.AssistDial.IsVisible && viewer.AssistDial.IsVisible, "Reject not finished");
+                // Exercise trust with a new helper, independent of the previous user's
+                // saved cards and request budget. Keep the local hub's normal limits.
+                viewer.Close();
+                devices.Remove(viewer);
+                viewer = await Open("helper",new FakeSurface());
+                SafetyClick(host.FeatureButton);
+                SafetyClick(host.OpenSafety);
+                SafetyClick(host.TrustTab);
+                SafetyClick(host.TrustedOnly);
+                SafetyClick(host.ExitSecurity);
+                await Task.Delay(3700);
+                await Dial(password, false);
+                Expect(host.Security.History.First().Result == "非信任 ID", "Untrusted peer accepted");
+                SafetyClick(host.FeatureButton);
+                SafetyClick(host.OpenSafety);
+                SafetyClick(host.TrustTab);
+                host.TrustId.Text = viewer.MyAssistId.Text;
+                SafetyClick(host.TrustAdd);
+                Expect(host.Security.Policy.AcceptId(viewer.QuickIdentity.Number!), "Not added");
+                SafetyClick(host.CodeTab);
+                SafetyClick(host.CreateCode);
+                await Until(() => host.RevokeCode.IsEnabled, "No code");
+                SafetyClick(host.RevokeCode);
+                Expect(!host.RevokeCode.IsEnabled, "Not revoked");
+                SafetyClick(host.CreateCode);
+                await Until(() => host.RevokeCode.IsEnabled, "No replacement code");
+                var once = host.CodeText.Text;
+                Expect(once.Length == 19 && AssistPassword.Valid(once), "Invalid one-use format");
+                SafetyClick(host.ExitSecurity);
+                await Task.Delay(3700);
+                await Dial(password, false);
+                await Task.Delay(3700);
+                await Dial(once,true,true);
+                await Until(() => viewer.QuickIdentity.Recents.Items.Count == 1, "Missing one-use history");
+                Expect(!viewer.QuickIdentity.Recents.Items.Single().Remembered && host.CodeText.Text == "",
+                    "One-use password retained");
+                await Click(host,host.StopControl);
+                await Until(() => viewer.RemoteWindow == null, "Session not closed");
+                await Task.Delay(3700);
+                await Dial(once,false);
+                await Task.Delay(3700);
+                await Dial(password,true);
+                await Click(host,host.StopControl);
+                await Until(() => viewer.RemoteWindow == null, "Password not restored");
+                Expect(host.Security.History.Any(x => x.Mode == "ID 一次性密碼" && x.Result == "正常結束") &&
+                    host.Security.History.Any(x => x.Result == "驗證失敗"), "Missing ID outcomes");
+                Console.WriteLine("PASS trust, code revocation, replacement, one-use, no storage, replay denied, permanent access restored");
                 for(int i=0;i<5;i++)host.QuickIdentity.FailedAccess();
                 host.Close();
                 devices.Remove(host);
                 host=await Open("host",hostSurface);
                 Expect(host.QuickIdentity.Locked,"Lockout lost after restart");
+                await Task.Delay(3700);
                 await Dial(password,false);
+                Expect(host.Security.History.First().Result == "暫時鎖定", "Request did not reach the locked host");
                 Console.WriteLine("PASS persisted retry limit");
             }
         }
         finally
         {
             foreach(var view in devices) view.Close();
-            foreach(var name in new[]{"a.dat","b.dat","host.dat","viewer.dat"})
+            foreach(var name in new[]{"a.dat","b.dat","host.dat","viewer.dat","helper.dat"})
             {
                 File.Delete(Path.Combine(dir,name));
                 File.Delete(Path.Combine(dir,name+".recent"));
+                File.Delete(Path.Combine(dir,name+".security"));
+                File.Delete(Path.Combine(dir,name+".security.log"));
             }
             File.Delete(Path.Combine(dir, "切換路徑.bin"));
             Directory.Delete(dir);

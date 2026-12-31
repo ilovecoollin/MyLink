@@ -189,11 +189,12 @@ for (const [previous, sha256, legacy, hasWizard] of [
   ["0.2.42", "4166d97304eb9e4bf7291992b6f97482c557920658e17b02a0d565494958b150", false, true],
   ["0.2.43", "a456d6a9afd36dc3cb5fb57978ef8ec033f5779b86731b82dc805716c5adec69", false, true],
   ["0.2.44", "4e69feb29bc7dd36eb62d5372ad6d51324f2ab2fbf3e4e2a7dc3a088be88ee25", false, true],
+  ["0.2.45", "b3d8f52d6c0e0573a5c4745fbf031f8932bebb119cc17809304b2736315cc689", false, true],
 ]) {
   const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
   if (!existsSync(prior)) continue
   assert.equal(digest(prior), sha256)
-  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42","0.2.43","0.2.44"].includes(previous) ? ["/WITHWIZARD"] : [])])
+  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42","0.2.43","0.2.44","0.2.45"].includes(previous) ? ["/WITHWIZARD"] : [])])
   assert.notEqual(digest(client), expected)
   upgrade(legacy, hasWizard)
   assert.equal(readFileSync(checksum, "utf8"), digest(bundle))

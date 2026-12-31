@@ -1,5 +1,7 @@
 # MyLink Personal ｜ ID 連線、IP 直連與管理模式
 
+**v0.2.46 安全性與使用紀錄**　在齒輪開啟「安全性與使用紀錄」，設定六項分享權限、產生一次性 ID 協助密碼、限制連入的 ID、管理記住的密碼和查看本機歷程。使用前請在被控端確認權限。[查看操作圖解](docs/windows-client.md#安全性與使用紀錄)
+
 **v0.2.45 我的最愛與裝置分組**　在「我的裝置」或「最近連線」點星號收藏常用電腦。從卡片的「⋮」選「移至分組」，可依班級、地點整理。選好分組再按「我的最愛」，就能只看該組的收藏。設定只保存在本機。[查看操作圖解](docs/windows-client.md#我的最愛與裝置分組)
 
 **v0.2.44 統一首頁**　同一頁即可輸入九位數 ID、私有 IP 或裝置別名，也能直接雙擊管理裝置。已啟用的連線方式可同時待命，每次仍只接受一組遠端控制。要暫停接收 ID，請取消勾選左側的接收選項。[查看首頁與操作說明](docs/windows-client.md#統一首頁)
@@ -60,7 +62,7 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 
 **v0.2.14 遠端聲音**　兩端更新後，移到遠端視窗上緣，點工具列的喇叭即可切換被控端的系統聲音。支援直連與雲端中繼。會分享預設播放裝置上的所有聲音，包含通知音，麥克風不會開啟。[操作與疑難排解](docs/windows-client.md#遠端聲音)
 
-**v0.2.45 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
+**v0.2.46 雙向遠端桌面**　兩台 Windows 電腦使用相同個人服務並以同一個 Email 驗證登入後，雙擊另一台電腦的圖示即可操作主螢幕。兩端都能主動連線，連線時不會再次詢問。請只在自己的電腦啟用。[啟用條件與測試步驟](docs/windows-client.md#雙向遠端桌面)
 
 **區網影片加速**　使用 WGC 並建立區網或跨子網直連時，可自動啟用 H.265 或 H.264 硬體編解碼。點工具列上的連線狀態查看實際編碼、幀率和各階段耗時。[影片與連線品質](docs/windows-client.md#中文輸入影片與連線品質)
 
@@ -82,9 +84,9 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 
 ## 已發佈的版本
 
-**[下載 Windows x64 安裝程式 v0.2.45](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.45/MyLink-Setup-0.2.45-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.45)
+**[下載 Windows x64 安裝程式 v0.2.46](https://github.com/ilovecoollin/MyLink/releases/download/v0.2.46/MyLink-Setup-0.2.46-win-x64.exe)** · [版本說明與 SHA-256 校驗值](https://github.com/ilovecoollin/MyLink/releases/tag/v0.2.46)
 
-開啟 `MyLink-Setup-0.2.45-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。管理模式與網頁版共用同一份裝置清單。
+開啟 `MyLink-Setup-0.2.46-win-x64.exe`，按「安裝」，完成後開啟 MyLink。安裝檔已包含壓縮的 Cloudflare 部署精靈，第一次使用精靈時才會解壓，不必另外安裝 Node.js。管理模式與網頁版共用同一份裝置清單。
 
 已安裝 v0.1.5 以上版本，可在每台電腦按「檢查更新」取得已發佈的版本。要使用閒置設定，部署者需先[更新原 Worker](docs/personal-setup.md#更新已啟用的舊版服務)至 v0.2.21，已更新的服務無須重複操作。已授權的電腦保留原登入，兩端都升級後可直接雙擊另一台的圖示。裝置加入時完成驗證，連線時不用再收信或輸入配對碼。
 
@@ -123,7 +125,7 @@ ID 連線使用獨立的 Cloudflare ID 中心，優先區網直連，不通時�
 | 從 GitHub 下載原始碼 | 依 [Windows 使用指南](docs/windows-client.md) 建置完整安裝檔或免安裝版 |
 | 已有 Windows x64 單檔版 | 複製 `MyLink.exe` 到另一台自己的電腦，使用 Email 登入，無須安裝開發工具 |
 
-Windows v0.2.45 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。Windows 版的雙向傳檔請參考[遠端剪貼簿](docs/windows-client.md#遠端剪貼簿)。
+Windows v0.2.46 和網頁版配合新版個人雲端，一台電腦改名時會同時通知其他在線裝置。即使漏收 WebSocket 廣播，也可從另一條 HTTPS 連線取得最新名稱。Windows 版與網頁版支援即時上線、重新命名、私人配對、移除裝置及斷線重連。關閉程式即停止回報。同一台電腦的 Windows 程式和瀏覽器各算一台裝置。Windows 版的雙向傳檔請參考[遠端剪貼簿](docs/windows-client.md#遠端剪貼簿)。
 
 ## 第一次部署
 

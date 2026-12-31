@@ -339,6 +339,9 @@ public partial class MainWindow
             if ((choices == null && version != PasteBoard.Sequence) || (copy != null &&
                 (copy.Target != PasteBoard.Target || !PasteBoard.OwnedBy(copy.Target))))
                 throw new PasteError("本機剪貼簿已變更，請再按一次 Ctrl+V。");
+            // Do not send a name, offer, directory manifest or bytes until the host authorizes this type.
+            if (!current.Viewer && !(source.Text != null ? current.Permissions.Text : current.Permissions.Export))
+                return;
             if (source.Text is { } value)
             {
                 if (value.Length == 0 || value.Contains('\0')) throw new PasteError("請先在本機複製文字。");
@@ -514,6 +517,16 @@ public partial class MainWindow
 
     private bool CanReceivePaste(Call current) => current.Viewer ? CanReceiveCopy(current) : CanPaste(current);
 
+    private static bool DeniedPaste(HostPolicy policy, PasteKind kind, byte[] packet, int id) => kind switch
+    {
+        PasteKind.Begin or PasteKind.Tree => packet.Length != PasteWire.Header + 12 ||
+            !policy.AllowsStart(kind, BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(PasteWire.Header))),
+        PasteKind.CenterLocate or PasteKind.Locate => !policy.Import,
+        PasteKind.CenterHold or PasteKind.CenterPull or PasteKind.Pull or PasteKind.BatchPull or PasteKind.ListPull => !policy.Export,
+        PasteKind.CenterDrop => id > 0 ? !policy.Import : !policy.Export,
+        _ => false
+    };
+
     private bool ReceivePaste(Call current, byte[] packet, bool direct)
     {
         if (packet.Length == 0 || packet[0] != PasteWire.Marker) return false;
@@ -571,6 +584,11 @@ public partial class MainWindow
         int id = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(2));
         var kind = (PasteKind)packet[1];
         if (id == 0 || (id < 0 && !current.CopyReady)) return true;
+        if (!current.Viewer && DeniedPaste(current.Permissions, kind, packet, id))
+        {
+            _ = SendInputPacket(current, PasteWire.Message(PasteKind.Failed, id));
+            return true;
+        }
         if (current.CenterReady && ReceiveCenter(current, kind, id, packet)) return true;
         if (current.ListReady && HandleList(current, id, kind, packet)) return true;
         if (current.PlaceReady && packet.Length == PasteWire.Header && HandlePlace(current, id, kind)) return true;

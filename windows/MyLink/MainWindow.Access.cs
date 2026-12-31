@@ -46,7 +46,7 @@ public partial class MainWindow
         RememberAccess.Visibility = AccessPassword.Visibility = VisibleIf(password);
         AssistHint.Text = IpInput ? "請使用對方的 IP 直連密碼。自訂連接埠時請輸入 IP:連接埠。" :
             !idEnabled ? (ipEnabled ? "輸入私有 IP 或卡片別名。IP 直連不經雲端。" : "請輸入管理裝置的名稱或別名。") :
-            password ? "記住密碼後，使用此 Windows 帳戶的人可雙擊連線。共用電腦請勿勾選。" :
+            password ? "可輸入一次性密碼或無人值守密碼。共用電腦請勿記住密碼。" :
             "輸入 ID 需對方同意。使用別名會沿用該卡片的連線方式。";
     }
 
@@ -121,6 +121,7 @@ public partial class MainWindow
     private void DisableAccessClick(object sender, RoutedEventArgs e)
     {
         if (!OnHome || !idEnabled || QuickIdentity.Credential == null || busy) return;
+        ClearCode();
         if (invitation is {Viewer:false, Password:true}) CancelInvitation("已取消密碼連線。");
         if (call is {Quick:true, Viewer:false, PasswordAccess:true}) EndDesktop();
         try
@@ -141,17 +142,21 @@ public partial class MainWindow
     private bool AccessAllowed(Invitation req) =>
         req == invitation && CanAssist && !busy && !EditingAccess && !configuringDisplay &&
         call == null && !QuickIdentity.Paused && !QuickIdentity.Locked && !QuickIdentity.Blocked(req.Peer) &&
-        req.Credential != null && ReferenceEquals(QuickIdentity.Credential, req.Credential) &&
+        req.Credential != null && Policy.AcceptId(req.Peer) && (req.Once ?
+            req.Approved == true || CodeValid && ReferenceEquals(oneTime, req.Credential) :
+            ReferenceEquals(QuickIdentity.Credential, req.Credential)) &&
         Environment.TickCount64 - req.Created < 45000;
 
     private void StartHostAuth(AssistEvent msg)
     {
-        if (assist?.SupportsAccess != true || QuickIdentity.Credential is not { } credential || QuickIdentity.Locked)
+        bool once = CodeValid;
+        if (assist?.SupportsAccess != true || (once ? oneTime : QuickIdentity.Credential) is not { } credential || QuickIdentity.Locked)
         {
+            LogAttempt(AssistIdentity.Format(msg.Peer!), false, IdMethod(true, once), QuickIdentity.Locked ? "暫時鎖定" : NotAccepted);
             _ = SendAssist(new {type="end", id=msg.Id});
             return;
         }
-        var req = new Invitation(msg.Id, msg.Peer!, msg.Ticket, msg.Key) {Password=true, Credential=credential};
+        var req = new Invitation(msg.Id, msg.Peer!, msg.Ticket, msg.Key) {Password=true, Credential=credential, Once=once};
         BeginInvitation(req);
         try
         {
@@ -193,12 +198,14 @@ public partial class MainWindow
                 catch
                 {
                     // A cancelled connection must not reset the retry budget.
-                    if (ReferenceEquals(req.Credential,QuickIdentity.Credential)) QuickIdentity.FailedAccess();
+                    if (req.Once || ReferenceEquals(req.Credential,QuickIdentity.Credential)) QuickIdentity.FailedAccess();
                     throw;
                 }
                 if (!AccessAllowed(req)) { CryptographicOperations.ZeroMemory(result.Key); return; }
                 req.Cipher = new DesktopCipher(AssistConnection.Protocol,req.Id,false);
                 req.Cipher.ConnectPassword(req.Key!,result.Key,QuickIdentity.Number!,req.Peer);
+                // Consume before sending the grant. Only this invitation may finish.
+                if (req.Once) ClearCode();
                 QuickIdentity.SuccessfulAccess();
                 req.Approved = true;
                 await SendAssist(new {type="grant", id=req.Id, ticket=req.Ticket, key=req.Cipher.PublicKey,
@@ -209,7 +216,7 @@ public partial class MainWindow
         }
         catch
         {
-            if (invitation == req) CancelInvitation(QuickIdentity.Locked ? AccessLocked : "密碼驗證失敗，未建立連線。");
+            if (invitation == req) CancelInvitation(QuickIdentity.Locked ? AccessLocked : "密碼驗證失敗，未建立連線。", BadPassword);
         }
     }
 }

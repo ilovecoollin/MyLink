@@ -25,10 +25,16 @@ public partial class MainWindow
         public bool Quick { get; } = assistCipher != null;
         public Action? FirstFrame;
         public bool PasswordAccess { get; init; }
-        public bool ViewOnly { get; } = viewOnly;
+        public bool ViewOnly { get; set; } = viewOnly;
+        public HostPolicy Permissions { get; init; } = HostPolicy.Default;
+        public bool Once { get; init; }
+        public bool PolicyOffered, PeerPolicy;
+        public readonly Guid VisitId = Guid.NewGuid();
+        public DateTimeOffset Started = DateTimeOffset.Now;
+        public long StartTick;
         // Only the locally verified session can grant audio. An ordinary
         // assistance invitation grants desktop access alone.
-        public bool AllowsSound => !ViewOnly && (!Quick || PasswordAccess);
+        public bool AllowsSound => !ViewOnly && Permissions.Audio && (!Quick || PasswordAccess);
         public Guid Instance { get; } = instance;
         public IpChannel? Ip { get; init; }
         public DesktopLan.Route Selected => Ip?.Selected ?? Lan!.Selected;
@@ -192,10 +198,13 @@ public partial class MainWindow
         catch { EndDesktop(); Notice("無法開啟遠端桌面。", true); }
     }
 
-    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false, bool password = false, IpChannel? ip = null)
+    private Call StartDesktop(Guid id, Device peer, bool viewer, DesktopCipher? assistCipher = null, bool viewOnly = false, bool password = false, IpChannel? ip = null, bool once = false)
     {
         var instance = ip != null ? Guid.Empty : assistCipher == null ? target!.Instance : AssistConnection.Protocol;
-        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password, Ip = ip };
+        var policy = viewer ? HostPolicy.Default : Policy;
+        if (!viewer && (!policy.Screen || SafetyOpen)) throw new InvalidOperationException();
+        var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly || !policy.Input)
+            { PasswordAccess = password, Ip = ip, Permissions = policy, Once = once };
         AccessPassword.Clear();
         RememberAccess.IsChecked = false;
         RefreshAssist();
@@ -247,7 +256,7 @@ public partial class MainWindow
             }
             if (now - current.Activity > 10000 || (current.Direct && now - current.LastRelay > 8000) ||
                 (viewer ? !current.Window.IsVisible : !CanShare(current)))
-                EndDesktop(message: "已中斷遠端桌面。");
+                EndDesktop(message: "已中斷遠端桌面。", outcome: LostLink);
             else if (current.Direct && now - current.LastLease >= 1900)
             {
                 current.LastLease = now;
@@ -268,7 +277,7 @@ public partial class MainWindow
                     else _ = Signal("activity", current.Id, ageMs: age);
                 }
                 if (ip != null && now - current.LastUse >= current.IdleMinutes.Value * 60_000L)
-                    EndDesktop(message: "IP 直連已閒置逾時。");
+                    EndDesktop(message: "IP 直連已閒置逾時。", outcome: IdleEnd);
             }
         };
         current.Timer.Start();
@@ -362,9 +371,11 @@ public partial class MainWindow
         navigate?.Invoke();
     }
 
-    private void EndDesktop(bool notify = true, bool close = true, string? message = null)
+    private void EndDesktop(bool notify = true, bool close = true, string? message = null, string? outcome = null)
     {
         if (call is not { } current) return;
+        outcome ??= !current.Ready ? NotAccepted : message == null ? NormalEnd : "連線中斷";
+        LogCall(current, outcome);
         SaveCenter(current);
         call = null;
         current.LocalCopies?.Dispose();
@@ -393,7 +404,9 @@ public partial class MainWindow
             _ = pending.ContinueWith(_ => current.Codec.Dispose(), TaskScheduler.Default);
         else _ = Task.Run(current.Codec.Dispose);
         current.CloseCipher();
-        current.Ip?.Dispose();
+        if (current.Ip != null && current.PeerPolicy && notify && outcome is NormalEnd or IdleEnd)
+            _ = FinishIp(current.Ip, outcome == IdleEnd);
+        else current.Ip?.Dispose();
         current.PendingRelay.Clear();
         current.Previous = null;
         current.Player?.Close();
@@ -479,6 +492,12 @@ public partial class MainWindow
                     _ = Signal("end", msg.Id);
                     return;
                 }
+                if (!Policy.Screen)
+                {
+                    LogAttempt(peer.Name, false, "管理模式", Denied);
+                    _ = Signal("end", msg.Id);
+                    return;
+                }
                 var host = StartDesktop(msg.Id, peer, false);
                 host.Cipher.Connect(msg.Key);
                 _ = Signal("accept", host.Id, host.Peer.Id, host.Cipher.PublicKey, HostIdleMinutes);
@@ -487,7 +506,7 @@ public partial class MainWindow
             if (call is not { } current || current.Id != msg.Id) return;
             if (msg.Type != "ready")
             {
-                EndDesktop(false, message: msg.Type switch
+                EndDesktop(false, outcome: msg.Type is "idle" or "expired" ? IdleEnd : current.Ready ? NormalEnd : NotAccepted, message: msg.Type switch
                 {
                     "unavailable" => "無法連線。請確認對方已驗證登入、保持在線且沒有其他控制連線。",
                     "idle" => $"遠端控制已閒置 {current.IdleMinutes} 分鐘，自動斷線。需要時可重新連線。",
@@ -511,6 +530,7 @@ public partial class MainWindow
         else if (!current.Viewer && minutes > 0)
             current.Surface!.MonitorPlayback();
         current.Ready = true;
+        LogCall(current);
         if (!current.Viewer && CanShare(current)) display?.Renew();
         if (current.Ip != null)
         {
@@ -536,6 +556,33 @@ public partial class MainWindow
         if (data is [DesktopLan.Lease]) return;
         if (ReceivePaste(current, data, false)) return;
         if (current.Modern && ReceiveSound(current, data)) return;
+        if (current.Ip != null && current.PeerPolicy && data is [IpEnd, 0 or 1])
+        {
+            EndDesktop(false, message: data[1] == 1 ? "IP 直連已閒置逾時。" : "對方已結束 IP 直連。",
+                outcome: data[1] == 1 ? IdleEnd : NormalEnd);
+            return;
+        }
+        if (current.Viewer && current.PolicyOffered && !current.PeerPolicy && data is [PolicyReply, var flags] && flags <= 31)
+        {
+            current.PeerPolicy = true;
+            if ((flags & 1) == 0 && !current.ViewOnly)
+            {
+                current.ViewOnly = current.Window.ViewOnly = true;
+                current.Window.Title += "（僅觀看）";
+                current.Window.OpenPlayer.Visibility = Visibility.Collapsed;
+            }
+            if ((flags & 2) == 0 || current.ViewOnly)
+                current.Window.ShowSound(false, false, "本次連線未授權分享聲音。");
+            if (!current.ViewOnly && (flags & 28) != 28)
+            {
+                var limits = new List<string>();
+                if ((flags & 4) == 0) limits.Add("文字複製");
+                if ((flags & 8) == 0) limits.Add("傳入檔案");
+                if ((flags & 16) == 0) limits.Add("取出檔案");
+                current.Window.Title += "  ·  未授權" + string.Join("、", limits);
+            }
+            return;
+        }
         if (current.Viewer && current.SettingsOffered && data is [VideoSettings.Ready])
         {
             current.SettingsReady = true;
@@ -837,7 +884,7 @@ public partial class MainWindow
         if (call != current || !(current.Direct || current.SwitchRequested)) return;
         if (current.Ip != null)
         {
-            EndDesktop(message: "IP 直連已中斷。請確認對方仍在接收，並檢查網路後重新連線。");
+            EndDesktop(message: "IP 直連已中斷。請確認對方仍在接收，並檢查網路後重新連線。", outcome: LostLink);
             return;
         }
         AbortPaste(current, switching: true);
@@ -891,6 +938,17 @@ public partial class MainWindow
     private Task SendInputPacket(Call current, byte[] data) =>
         current.Direct ? SendLocal(current, data) : SendPacket(current, data);
 
+    private static readonly DesktopInput PolicyProbe = new(DesktopAction.Frame, 0x4D4C, 19);
+    private const byte PolicyReply = 0xCB, IpEnd = 0xCC;
+
+    // Send a normal/idle close only to hosts that negotiated the new capability.
+    private static async Task FinishIp(IpChannel channel, bool idle)
+    {
+        try { await channel.Write([IpEnd, (byte)(idle ? 1 : 0)], true); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        finally { channel.Dispose(); }
+    }
+
     private void RequestFrame(Call current)
     {
         current.Requested.Enqueue(Environment.TickCount64);
@@ -917,6 +975,11 @@ public partial class MainWindow
             // Old peers treat this capability request as a regular frame.
             current.Diagnostics = true;
             _ = SendInputPacket(current, DesktopInput.Diagnostics.Encode());
+        }
+        else if (current.Modern && !current.PolicyOffered && !current.ViewOnly)
+        {
+            current.PolicyOffered = true;
+            _ = SendInputPacket(current, PolicyProbe.Encode());
         }
         else if (current.Modern && !current.KeyboardOptions)
         {
@@ -1089,8 +1152,8 @@ public partial class MainWindow
         enabled && elapsed is >= 85 and <= 240 && size is > 1 and <= 180 * 1024 ? 2 : 1;
 
     private bool CanShare(Call current) =>
-        call == current && !current.Viewer && CanUseDesktop && (current.Ip != null || (current.Quick || AcceptPersonalControl) &&
-        (!current.PasswordAccess || (QuickIdentity.Credential != null && !QuickIdentity.Paused))) &&
+        call == current && !current.Viewer && current.Permissions.Screen && CanUseDesktop && (current.Ip != null || (current.Quick || AcceptPersonalControl) &&
+        (!current.PasswordAccess || ((current.Once || QuickIdentity.Credential != null) && !QuickIdentity.Paused))) &&
         HostControlsAvailable && current.Surface is { Available: true };
 
     private void ProcessControl(Call current, byte[] data, int copyId = 0)
@@ -1166,7 +1229,12 @@ public partial class MainWindow
             current.Pipeline = true;
             _ = SendPacket(current, [DesktopLan.Pipeline]);
         }
-        if (current.Modern && input == DesktopInput.KeyboardOptions)
+        if (current.Modern && !current.PeerPolicy && input == PolicyProbe)
+        {
+            current.PeerPolicy = true;
+            _ = SendPacket(current, [PolicyReply, current.Permissions.Flags]);
+        }
+        if (current.Modern && !current.ViewOnly && input == DesktopInput.KeyboardOptions)
         {
             current.KeyboardOptions = true;
             _ = SendPacket(current, [DesktopLan.KeyboardReady]);
@@ -1183,7 +1251,7 @@ public partial class MainWindow
             current.SoundOffered = true;
             _ = SendPacket(current, [SoundAvailable]);
         }
-        if (current.Modern && !current.ViewOnly && !current.PasteReady && input == PasteWire.Probe)
+        if (current.Modern && current.Permissions.Clipboard && !current.ViewOnly && !current.PasteReady && input == PasteWire.Probe)
         {
             current.PasteReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.Ready]);
@@ -1193,13 +1261,13 @@ public partial class MainWindow
             current.CopyReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.CopyReady]);
         }
-        if (current.Modern && !current.ViewOnly && (input == PasteWire.ListProbe || input == PasteWire.BatchProbe))
+        if (current.Modern && current.Permissions.Clipboard && !current.ViewOnly && (input == PasteWire.ListProbe || input == PasteWire.BatchProbe))
         {
             if (input == PasteWire.BatchProbe) current.BatchReady = true;
             current.ListReady = current.PasteReady = current.CopyReady = current.PlaceReady = current.TreeReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)(input == PasteWire.BatchProbe ? PasteKind.BatchReady : PasteKind.ListReady)]);
         }
-        if (current.Modern && !current.ViewOnly && input == PasteWire.PlaceProbe)
+        if (current.Modern && current.Permissions.Clipboard && !current.ViewOnly && input == PasteWire.PlaceProbe)
         {
             current.PasteReady = current.CopyReady = current.PlaceReady = current.TreeReady = true;
             _ = SendPacket(current, [PasteWire.Marker, (byte)PasteKind.PlaceReady]);

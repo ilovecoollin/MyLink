@@ -50,6 +50,7 @@ public partial class MainWindow
             var audio = current.Sound != null;
             var label = audio ? "分享桌面與聲音中" : "分享桌面中";
             if (current.Ip != null) label = "IP 直連 · " + label;
+            else if (current.Once) label = "一次性密碼 · " + label;
             else if (current.PasswordAccess) label = "無人值守 · " + label;
             if (display is { Active: true, Failed: false }) label += " · 虛擬顯示器";
             label += $" · {current.Peer.Name} " + (current.ViewOnly ? "正在觀看本機" : "正在控制本機");

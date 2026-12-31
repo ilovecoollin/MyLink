@@ -1214,7 +1214,11 @@ internal static partial class Program
         {
             foreach (var window in windows) window.Close();
             foreach (var store in stores) store.Forget();
-            foreach (var file in ids) File.Delete(file);
+            foreach (var file in ids)
+            {
+                File.Delete(file);
+                File.Delete(file + ".security.log");
+            }
         }
     }
 }

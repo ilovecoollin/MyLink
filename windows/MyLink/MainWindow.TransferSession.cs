@@ -39,7 +39,7 @@ public partial class MainWindow
 
     private readonly Dictionary<string, TransferBook> books = [];
     private static string PeerScope(Call c) =>
-        $"{c.Viewer}/{c.PasswordAccess}/" + (c.Ip is { } ip ? $"ip/{ip.Fingerprint}/{c.Peer.Name}" :
+        $"{c.Viewer}/{c.PasswordAccess}/{c.Once}/{c.Permissions.Flags}/" + (c.Ip is { } ip ? $"ip/{ip.Fingerprint}/{c.Peer.Name}" :
             c.Quick ? $"id/{c.Peer.Name}" : $"personal/{c.Instance}/{c.Peer.Id}");
 
     private TransferBook? LastBook(Call current)

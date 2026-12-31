@@ -8,7 +8,7 @@ public partial class MainWindow
 {
     private ConnectionFeatures Features => QuickIdentity.Features;
     private bool idEnabled = true, ipEnabled, savingIp, featuresReady;
-    private bool MenuOpen => FeatureMenu.Visibility == Visibility.Visible;
+    private bool MenuOpen => SafetyOpen || FeatureMenu.Visibility == Visibility.Visible;
     private bool ConnectionPage => DevicesPage.Visibility == Visibility.Visible ||
         WelcomePage.Visibility == Visibility.Visible || AddressPage.Visibility == Visibility.Visible;
     private bool preferIpDial;
@@ -99,6 +99,7 @@ public partial class MainWindow
     {
         if (busy || !featuresReady || invitation != null || EditingAccess || EditingDevice || ipDial != null ||
             (!StandaloneHome && !ConnectionPage)) { Notice("請先完成目前操作再開啟功能表。", true); return; }
+        OpenSafety.IsEnabled = call == null;
         FeatureStatus.Text = "";
         FeatureMenu.Visibility = Visibility.Visible;
         Dashboard.IsEnabled = false;
@@ -137,6 +138,7 @@ public partial class MainWindow
         IpOptions.Visibility = VisibleIf(ipEnabled);
         ReceiveIp.IsEnabled = !savingIp && !editing && (call == null || call is { Ip:not null, Viewer:false });
         EditIp.Visibility = VisibleIf(!editing && r != null);
+        OpenSafety.IsEnabled = !savingIp && !editing && call == null;
         EditIp.IsEnabled = call == null;
         CloseMenu.IsEnabled = IpSetup.IsEnabled = !savingIp;
         RefreshButtons();

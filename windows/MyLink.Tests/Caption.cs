@@ -77,8 +77,15 @@ internal static partial class Program
             simulated = handled = true;
             return 2;
         }
+        int sent = 0, received = 0;
+        void CountInput(DesktopInput message)
+        {
+            if (message.Action is DesktopAction.Down or DesktopAction.Up) sent++;
+        }
+        viewer.Control += CountInput;
         fake.DashboardButton = input =>
         {
+            received++;
             bool inject = ambiguousRelease && input.Action == DesktopAction.Up;
             if (inject) source.AddHook(CaptionOnRelease);
             try { return surface.Apply(minimize with { Action = input.Action }); }
@@ -93,11 +100,12 @@ internal static partial class Program
             {
                 throw new TimeoutException($"Minimize failed after {moves} moves, state {host.WindowState}, " +
                     $"in tray {host.InTray}, visible {host.IsVisible}, sharing {host.HostControlsAvailable}, " +
-                    $"last input {viewer.LastInput}", ex);
+                    $"last input {viewer.LastInput}, sent={sent}, received={received}, direct={viewer.Direct}, " +
+                    $"view only={viewer.ViewOnly}, image={image.ActualWidth}x{image.ActualHeight}", ex);
             }
             Expect(moves == 6, "Unexpected number of caption input events");
             Expect(!ambiguousRelease || simulated, "Did not exercise ambiguous title-bar hit");
         }
-        finally { fake.DashboardButton = null; }
+        finally { fake.DashboardButton = null; viewer.Control -= CountInput; }
     }
 }

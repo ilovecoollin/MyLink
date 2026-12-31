@@ -148,6 +148,7 @@ internal sealed class IpChannel : IDisposable
 
     // Called on the UI dispatcher. Serialize verifications and commit the
     // attempt even if the peer closes its socket while verification runs.
+    internal string? Refusal { get; private set; }
     internal async Task<bool> Accept(X509Certificate2 certificate, IpReceiver receiver,
         ConnectionFeatures settings, Func<bool> available, CancellationToken ct)
     {
@@ -160,6 +161,7 @@ internal sealed class IpChannel : IDisposable
         if (hello.Type != Protocol) return false;
         if (!available() || settings.Value.Locked)
         {
+            Refusal = settings.Value.Locked ? "暫時鎖定" : "未接受連線";
             await Send(new(settings.Value.Locked ? "locked" : "busy"), ct);
             return false;
         }
@@ -179,6 +181,7 @@ internal sealed class IpChannel : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (ReferenceEquals(receiver, settings.Value.Receiver)) settings.RecordProof(false);
+            Refusal = "驗證失敗";
             await Send(new("denied"), ct);
             return false;
         }

@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         else NewServiceButton.Tag = "此版本未包含部署精靈。請使用 MyLink 完整安裝檔。";
         Icon = (ImageSource)Resources["Mark"];
         timer.Tick += (_, _) => UpdateClock();
+        Closed += (_, _) => codeClock.Stop();
         VersionLabel.Text = "Windows   /   v" + SoftwareUpdate.Current;
         Closing += (_, e) =>
         {
@@ -188,7 +189,7 @@ public partial class MainWindow : Window
         Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
         synced = connected;
         StatusPill.ToolTip = connected ? "管理服務已連線" : "管理服務 · " + text;
-        if (!connected && call is { Quick:false, Ip:null }) EndDesktop(false);
+        if (!connected && call is { Quick:false, Ip:null }) EndDesktop(false, outcome: LostLink);
     }
 
     private void Stop()

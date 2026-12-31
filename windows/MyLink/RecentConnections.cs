@@ -104,6 +104,9 @@ internal sealed class RecentConnections(string path)
     internal void SetAlias(string number, string? nickname) =>
         Save(Items.Select(i => i.Number == number ? i with { Nickname = nickname } : i).ToArray());
 
+    internal void ForgetAll() =>
+        Save(Items.Select(i => i with { ProtectedPassword = null }).ToArray());
+
     internal void Forget(string number) =>
         Save(Items.Select(i => i.Number == number ? i with { ProtectedPassword = null } : i).ToArray());
 

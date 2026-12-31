@@ -722,6 +722,12 @@
         <ScrollViewer x:Name="FeatureScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Margin="0,0,6,0">
             <Button x:Name="OpenSafety" Click="OpenSecurity" Content="安全性與使用紀錄    ›" Margin="0,0,0,12"/>
+            <CheckBox x:Name="AutoStart" Content="登入 Windows 時自動啟動" Click="ChangeLaunchSetting" Style="{StaticResource Switch}"/>
+            <TextBlock Style="{StaticResource Note}" FontSize="13" Text="只套用到目前帳戶。若 Windows 已停用，請到「設定 → 應用程式 → 啟動」開啟。"/>
+            <CheckBox x:Name="StartInTray" Content="啟動時縮小至通知區" Click="ChangeLaunchSetting" Margin="0,6,0,0" Style="{StaticResource Switch}"/>
+            <TextBlock Style="{StaticResource Note}" FontSize="13" Text="手動開啟也適用。按通知區圖示或再次開啟 MyLink 即可還原。"/>
+            <TextBlock x:Name="LaunchNotice" Visibility="Collapsed" Foreground="#A33A35" FontSize="13" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite"/>
+            <Border Height="1" Background="#E2EAF5" Margin="0,12,0,8"/>
             <CheckBox x:Name="IdFeature" Content="ID 連線" Style="{StaticResource Switch}" Click="FeatureClick"/>
             <TextBlock Style="{StaticResource Note}" FontSize="13" Text="透過 ID 中心連線。關閉後會暫停 ID 請求和無人值守。"/>
             <Border Height="1" Background="#E2EAF5" Margin="0,12,0,8"/>

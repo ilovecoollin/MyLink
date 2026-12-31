@@ -33,9 +33,13 @@ public partial class App : Application
     private EventWaitHandle? signal;
     private RegisteredWaitHandle? listener;
     internal static bool OpenSetup { get; private set; }
+    internal static bool ShowDashboard { get; private set; }
+    internal static bool RestoreOnRepeat(string[] args) => args is not [StartupSettings.Arguments];
+
     protected override void OnStartup(StartupEventArgs e)
     {
         OpenSetup = e.Args is ["--setup"];
+        ShowDashboard = OpenSetup || e.Args is ["--show"] or ["--check-package"];
         if (e.Args is ["--check-package"])
         {
             // Load both codecs from the package without opening any audio devices.
@@ -51,6 +55,7 @@ public partial class App : Application
         single = new Mutex(true, @"Local\MyLink.Personal.Client", out bool first);
         if (!first)
         {
+            if (!RestoreOnRepeat(e.Args)) { Shutdown(); return; }
             if (EventWaitHandle.TryOpenExisting(RestoreEvent, out var existing))
             {
                 using (existing) existing.Set();

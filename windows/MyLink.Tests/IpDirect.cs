@@ -43,12 +43,13 @@ internal static partial class Program
         }
         address += ":" + port;
         var password = "Pw!" + Guid.NewGuid().ToString("N");
-        async Task<MainWindow> Open(string name, bool restart = false)
+        async Task<MainWindow> Open(string name, bool restart = false, bool tray = false)
         {
             var fake = name == "viewer" ? new FakeSurface() : surface;
             var view = new MainWindow(new ProfileStore(Path.Combine(dir,name)), _ => throw new Exception("Unexpected cloud"))
             {
                 ShowActivated = false, ShowInTaskbar = false, Left = -20000, Top = -20000, Opacity = 0,
+                LaunchSettings = new StartupSettings(dir, typeof(Program).Assembly.Location, dir),
                 WindowStartupLocation = WindowStartupLocation.Manual, CreateSurface = () => fake,
                 PasteBoard = new TestClipboard(), CreateAudio = () => fake.Audio = new TestOutput(),
                 AssistUri = new Uri("ws://127.0.0.1:1/"),
@@ -62,6 +63,11 @@ internal static partial class Program
                 w.Opacity = 0;
             };
             windows.Add(view);
+            if (tray)
+            {
+                view.LaunchSettings.SetMinimize(true);
+                view.PrepareLaunch(false);
+            }
             view.Show();
             await view.Start(quickStart:restart);
             return view;
@@ -198,6 +204,19 @@ internal static partial class Program
             Console.WriteLine("PASS TLS/SRP, no ID, offline frames, sound, controls, password, alias, restart, double click, no relay");
             Expect(host.Security.History.First() is { Mode:"IP 直連", Outgoing:false, Result:"網路中斷" } &&
                 viewer.Security.History.Any(r => r.Result == "驗證失敗"), "Missing IP events");
+            host.Close();
+            host = await Open("host", restart:true, tray:true);
+            await Until(() => host.InTray && !host.IsVisible, "Host not minimized at startup");
+            Double(viewer);
+            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Tray host not ready",300);
+            Expect(host.InTray && !host.IsVisible && host.HostControlsAvailable && viewer.RemoteWindow!.Direct,
+                "Sharing changed tray visibility or lost stop controls");
+            host.TrayStopControl!.PerformClick();
+            await Until(() => viewer.RemoteWindow == null && !host.HostControlsAvailable, "Tray stop failed");
+            host.RestoreWindow();
+            host.LaunchSettings.SetMinimize(false);
+            Expect(host.IsVisible && host.IpCard.IsVisible, "IP dashboard not restored");
+            Console.WriteLine("PASS minimized-on-launch IP host, direct control, visible tray stop and restore");
             host.Security.Save(HostPolicy.Default with { Screen = false });
             int originalFrames = surface.DirectFrames;
             Double(viewer);

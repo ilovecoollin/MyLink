@@ -29,6 +29,7 @@ internal static partial class Program
                 if (args is ["--installed", var folder]) await Installed(folder);
                 else if (args is ["--shell-paste"]) await ShellPaste();
                 else if (args is ["--cards"]) CardLayouts();
+                else if (args is ["--startup"]) await StartupTest();
                 else if (args is ["--security"]) LocalSecurityTest();
                 else if (args is ["--groups"]) await TestGroups();
                 else if (args is ["--list"]) TransferLayout();
@@ -246,7 +247,7 @@ internal static partial class Program
             Console.WriteLine("PASS adjacent ID and IP actions at minimum, default and wide widths");
             view.AccountName.Text = "classroom.teacher.with.a.very.long.account@example.edu.tw";
             view.SharingPanel.Visibility = Visibility.Visible;
-            view.UpdateButton.Content = "更新至 v0.2.46";
+            view.UpdateButton.Content = "更新至 v0.2.47";
             Preview(view, "windows-header-compact", 764);
             Expect(view.AccountName.ActualWidth > 60 && view.AccountName.ActualHeight <= 25 &&
                 view.AccountName.TextTrimming == TextTrimming.CharacterEllipsis &&

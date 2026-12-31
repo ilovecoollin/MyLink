@@ -99,6 +99,7 @@ public partial class MainWindow
     {
         if (busy || !featuresReady || invitation != null || EditingAccess || EditingDevice || ipDial != null ||
             (!StandaloneHome && !ConnectionPage)) { Notice("請先完成目前操作再開啟功能表。", true); return; }
+        LoadLaunchSettings();
         OpenSafety.IsEnabled = call == null;
         FeatureStatus.Text = "";
         FeatureMenu.Visibility = Visibility.Visible;
@@ -139,6 +140,11 @@ public partial class MainWindow
         ReceiveIp.IsEnabled = !savingIp && !editing && (call == null || call is { Ip:not null, Viewer:false });
         EditIp.Visibility = VisibleIf(!editing && r != null);
         OpenSafety.IsEnabled = !savingIp && !editing && call == null;
+        if (FeatureMenu.Visibility == Visibility.Visible)
+        {
+            StartInTray.IsEnabled = OpenSafety.IsEnabled;
+            AutoStart.IsEnabled = OpenSafety.IsEnabled && shortcutAvailable;
+        }
         EditIp.IsEnabled = call == null;
         CloseMenu.IsEnabled = IpSetup.IsEnabled = !savingIp;
         RefreshButtons();

@@ -128,10 +128,15 @@ SectionEnd
 
 Section -Finish
   SetOutPath "$INSTDIR"
-  ; The original uninstaller knows the exact hashed assets of the retained wizard.
+  ; Keep the wizard's removal manifest once it understands the login shortcut.
+  ; v0.2.47 is the first compatible uninstaller (47 << 16).
+  StrCpy $0 0
+  StrCpy $1 0
+  GetDLLVersion "$INSTDIR\Uninstall-MyLink.exe" $0 $1
   ${If} $KeepWizard != "1"
   ${OrIf} $RemoveWizard == "1"
-  ${OrIfNot} ${FileExists} "$INSTDIR\Uninstall-MyLink.exe"
+  ${OrIf} $0 < 2
+  ${OrIf} $1 < 3080192
     WriteUninstaller "$INSTDIR\Uninstall-MyLink.exe"
   ${EndIf}
   !insertmacro DesktopLocation
@@ -289,9 +294,7 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
-Section "Uninstall"
-  ; A user may have replaced the shortcut. Only remove a link to our executable.
-  !insertmacro DesktopLocation
+!macro RemoveShortcut Args
   ${If} ${FileExists} "$DesktopLink"
     !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
     ${If} $0 P<> 0
@@ -302,7 +305,11 @@ Section "Uninstall"
           ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,0).r2'
           ${If} $2 == 0
           ${AndIf} $3 == "$INSTDIR\MyLink.exe"
-            Delete "$DesktopLink"
+            ${IShellLink::GetArguments} $0 '(.r4,${NSIS_MAX_STRLEN}).r2'
+            ${If} $2 == 0
+            ${AndIf} $4 S== "${Args}"
+              Delete "$DesktopLink"
+            ${EndIf}
           ${EndIf}
         ${EndIf}
         ${IUnknown::Release} $1 ""
@@ -310,6 +317,20 @@ Section "Uninstall"
       ${IUnknown::Release} $0 ""
     ${EndIf}
   ${EndIf}
+!macroend
+
+Section "Uninstall"
+  ; Only remove shortcuts for our own executable and the expected action.
+  !insertmacro DesktopLocation
+  !insertmacro RemoveShortcut ""
+  ${If} $TestMode == "1"
+    StrCpy $DesktopLink "$TEMP\Startup\${APP}.lnk"
+    Delete "$TEMP\MyLink\Client\start-in-tray"
+  ${Else}
+    StrCpy $DesktopLink "$SMSTARTUP\${APP}.lnk"
+    Delete "$LOCALAPPDATA\MyLink\Client\start-in-tray"
+  ${EndIf}
+  !insertmacro RemoveShortcut "--startup"
   ${If} $TestMode != "1"
     Delete "$SMPROGRAMS\${APP}.lnk"
     DeleteRegKey HKCU "${UNKEY}"
@@ -317,6 +338,7 @@ Section "Uninstall"
   SetOutPath "$TEMP"
   IfFileExists "$INSTDIR\Deploy\*.*" 0 noTools
   RMDir "$INSTDIR\Deploy\.wrangler\tmp"
+  !include "legacy-wizard-assets.nsh"
   !include "${STAGE}\remove.nsh"
   noTools:
   Delete "$INSTDIR\Deploy.zip"

@@ -25,6 +25,8 @@ const root = mkdtempSync(join(temp, "MyLink-test-"))
 const folder = join(root, "MyLink Personal")
 const client = join(folder, "MyLink.exe")
 const shortcut = join(root, "Desktop", "MyLink Personal.lnk")
+const startupLink = join(root, "Startup", "MyLink Personal.lnk")
+const startInTray = join(root, "MyLink", "Client", "start-in-tray")
 const deploy = join(folder, "Deploy")
 const backups = join(root, "MyLink", "WizardBackups")
 const leftovers = () => (existsSync(backups) ? readdirSync(backups) : [])
@@ -42,6 +44,18 @@ const run = (exe, args) =>
     stdio: "inherit",
     timeout: 180_000,
   })
+function simulateOptIn(args = "--startup") {
+  mkdirSync(dirname(startupLink), { recursive: true })
+  run(join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+    "-NoProfile", "-NonInteractive", "-Command",
+    `$ErrorActionPreference = "Stop"
+     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:TEMP "Startup\\MyLink Personal.lnk"))
+     $link.TargetPath = Join-Path $env:TEMP "MyLink Personal\\MyLink.exe"
+     $link.Arguments = "${args}"
+     $link.Save()`,
+  ])
+  writeFileSync(startInTray, "")
+}
 const install = (...args) => {
   run(installer, ["/S", "/TEST", ...args])
   assert.ok(existsSync(client), "Missing installed app in isolated TEMP")
@@ -79,7 +93,7 @@ const restart = join(root, "restart.txt")
 const staged = join(root, "MyLink", "Updates", randomUUID().replaceAll("-", ""), basename(installer))
 mkdirSync(dirname(staged), { recursive: true })
 copyFileSync(installer, staged)
-function upgrade(legacy, hasWizard) {
+function upgrade(legacy, hasWizard, priorRelease = false) {
   const migrate = hasWizard && !existsSync(join(deploy, "setup", "authorization.mjs"))
   const before = leftovers()
   const script = join(deploy, "setup", "installed.mjs")
@@ -106,7 +120,8 @@ function upgrade(legacy, hasWizard) {
       assert.notEqual(digest(uninstaller), original)
     } else {
       assert.ok(readFileSync(script, "utf8").endsWith(marker))
-      assert.equal(digest(uninstaller), original, "Lost original wizard removal manifest")
+      if (priorRelease) assert.notEqual(digest(uninstaller), original, "Missing startup-aware uninstaller")
+      else assert.equal(digest(uninstaller), original, "Lost current wizard removal manifest")
     }
   }
   assert.equal(readFileSync(profile, "utf8"), "preserve")
@@ -121,7 +136,10 @@ assert.doesNotMatch(readFileSync("installer/MyLink.nsi", "utf8"), /!insertmacro\
 install()
 assert.ok(!existsSync(deploy), "Installing the client should not extract the wizard")
 assert.equal(readFileSync(checksum, "utf8"), digest(bundle))
-console.log("PASS fresh install without a components page, wizard is compressed")
+assert.ok(!existsSync(startupLink) && !existsSync(startInTray), "Unexpected startup defaults")
+simulateOptIn()
+const startupHash = digest(startupLink)
+console.log("PASS fresh install without a components page, wizard is compressed, startup off")
 const originalHash = readFileSync(checksum)
 writeFileSync(checksum, "0".repeat(64))
 assert.throws(() => run(client, ["--prepare-wizard"]), (error) => error.status === 1)
@@ -156,9 +174,11 @@ upgrade(false, true)
 const retained = digest(join(deploy, "setup", "installed.mjs"))
 install()
 assert.equal(digest(join(deploy, "setup", "installed.mjs")), retained, "Default reinstall replaced existing wizard")
-console.log("PASS default reinstall preserves existing wizard")
+assert.ok(existsSync(startInTray) && digest(startupLink) === startupHash)
+console.log("PASS default reinstall preserves existing wizard, startup shortcut and tray preference")
 run(test, ["--installed", folder])
 await uninstall()
+assert.ok(!existsSync(startupLink) && !existsSync(startInTray), "Login settings remain after removal")
 assert.ok(!existsSync(shortcut), "Desktop shortcut was left behind")
 for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
 assert.ok(!existsSync(folder), "Unexpected files left after removing the full install")
@@ -190,18 +210,22 @@ for (const [previous, sha256, legacy, hasWizard] of [
   ["0.2.43", "a456d6a9afd36dc3cb5fb57978ef8ec033f5779b86731b82dc805716c5adec69", false, true],
   ["0.2.44", "4e69feb29bc7dd36eb62d5372ad6d51324f2ab2fbf3e4e2a7dc3a088be88ee25", false, true],
   ["0.2.45", "b3d8f52d6c0e0573a5c4745fbf031f8932bebb119cc17809304b2736315cc689", false, true],
+  ["0.2.46", "e72152110deadcb26ddb3261d9965aedf271cd9a069da74cbf0a47ea5ed37439", false, true],
 ]) {
   const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
   if (!existsSync(prior)) continue
   assert.equal(digest(prior), sha256)
-  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42","0.2.43","0.2.44","0.2.45"].includes(previous) ? ["/WITHWIZARD"] : [])])
+  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42","0.2.43","0.2.44","0.2.45","0.2.46"].includes(previous) ? ["/WITHWIZARD"] : [])])
   assert.notEqual(digest(client), expected)
-  upgrade(legacy, hasWizard)
+  upgrade(legacy, hasWizard, true)
+  assert.ok(!existsSync(startupLink) && !existsSync(startInTray))
+  if (previous === "0.2.46") simulateOptIn()
   assert.equal(readFileSync(checksum, "utf8"), digest(bundle))
   run(test, ["--installed", folder])
   await uninstall()
   for (let i = 0; i < 30 && existsSync(folder); i++) await delay(100)
   assert.ok(!existsSync(folder), "Previous wizard assets not uninstalled")
+  assert.ok(!existsSync(startupLink) && !existsSync(startInTray), "Upgrade left startup settings behind")
   console.log("PASS v%s upgrade, wizard launch and uninstall", previous)
 }
 // v0.2.24 could not rename a verified staging directory over a leftover
@@ -256,7 +280,10 @@ assert.ok(!existsSync(bundle) && !existsSync(checksum))
 const keep = join(folder, "unrelated.txt")
 writeFileSync(keep, "test")
 writeFileSync(shortcut, "replaced shortcut")
+simulateOptIn("--other-action")
+const otherLink = digest(startupLink)
 await uninstall()
+assert.equal(digest(startupLink), otherLink, "Unrelated shortcut deleted")
 assert.equal(readFileSync(shortcut, "utf8"), "replaced shortcut")
 assert.equal(readFileSync(keep, "utf8"), "test")
 console.log("PASS reinstall, remove optional tools, preserve unrelated files at uninstall")

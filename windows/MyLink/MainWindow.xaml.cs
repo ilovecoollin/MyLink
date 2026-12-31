@@ -36,6 +36,7 @@ public partial class MainWindow : Window
         QuickIdentity = AssistIdentity.Default;
         registerNumber = true;
         HasDisplayDriver = DisplayDriver.Staged;
+        PrepareLaunch(App.ShowDashboard);
         Loaded += FirstLoad;
     }
 

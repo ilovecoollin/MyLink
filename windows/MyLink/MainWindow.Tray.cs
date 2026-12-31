@@ -125,6 +125,7 @@ public partial class MainWindow
 
     internal void RestoreWindow()
     {
+        RestoreLaunchState();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = restoreState;
         if (ShowActivated) Activate();

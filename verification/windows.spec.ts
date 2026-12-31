@@ -6,6 +6,15 @@ import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { WebSocketServer } from "ws"
 
+test("登入啟動捷徑、通知區待命與還原視窗", async () => {
+  const { stdout } = await promisify(execFile)(
+    "dotnet",
+    ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--startup"],
+    { timeout: 25000, windowsHide: true },
+  )
+  console.log(stdout)
+})
+
 test("分享權限、信任清單、連線歷程及清除密碼", async () => {
   const { stdout } = await promisify(execFile)(
     "dotnet",

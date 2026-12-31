@@ -15,13 +15,14 @@ internal static partial class Program
         var devices = new List<MainWindow>();
         var dir = Path.GetFullPath($"artifacts/assist-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
-        async Task<MainWindow> Open(string name, FakeSurface fake)
+        async Task<MainWindow> Open(string name, FakeSurface fake, bool inTray = false)
         {
             var view = new MainWindow(new ProfileStore(Path.Combine(dir,name+".profile")),
                 _=>throw new InvalidOperationException("Unexpected Personal access"))
             {
                 ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual,
                 Left=-20000,Top=-20000, Opacity=0, CreateSurface=()=>fake,
+                LaunchSettings = new StartupSettings(dir, typeof(Program).Assembly.Location, dir),
                 QuickIdentity=new AssistIdentity(Path.Combine(dir,name+".dat")),
                 PasteBoard=new TestClipboard(),
                 AssistUri=uri,
@@ -38,6 +39,12 @@ internal static partial class Program
                 w.Opacity = 0;
             };
             devices.Add(view);
+            if (inTray)
+            {
+                view.LaunchSettings.SetMinimize(true);
+                view.PrepareLaunch(false);
+                view.LaunchSettings.SetMinimize(false);
+            }
             view.Show();
             await view.Start(quickStart:true);
             try { await Until(()=>view.DialAssist.IsEnabled, "registration",360); }
@@ -99,7 +106,7 @@ internal static partial class Program
             var left = new FakeSurface();
             var right = new FakeSurface();
             var a = await Open("a",left);
-            var b = await Open("b",right);
+            var b = await Open("b",right, inTray:uri.IsLoopback);
             var number = a.QuickIdentity.Number;
             if (uri.IsLoopback) Expect(number == personalId.Number, "Personal and Quick IDs differ");
             Expect(AssistIdentity.Valid(number) && number!=b.QuickIdentity.Number,"Duplicate/invalid IDs");
@@ -121,8 +128,14 @@ internal static partial class Program
             a.AssistInput.Text = a.MyAssistId.Text;
             await Click(a,a.DialAssist);
             Expect(a.AssistInfo.Text.Contains("另一台"),"Self request");
+            if (uri.IsLoopback) Expect(b.InTray && !b.IsVisible, "Initial ID listener not in tray");
             await Ask(a,b);
-            if (uri.IsLoopback) Preview(b,"assist-consent");
+            if (uri.IsLoopback)
+            {
+                Expect(!b.InTray && b.IsVisible && b.Opacity == 1, "Consent not restored from notification area");
+                Console.WriteLine("PASS ID listener starts minimized and restores consent window before sharing");
+                Preview(b,"assist-consent");
+            }
             await Click(b,b.RejectAssist);
             await Until(()=>a.AssistDial.IsVisible,"Reject did not end request");
             Expect(a.RecentRows.Items.Count == 0 && b.RecentRows.Items.Count == 0,"Rejected request recorded");

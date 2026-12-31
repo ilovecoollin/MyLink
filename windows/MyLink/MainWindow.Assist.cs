@@ -51,7 +51,7 @@ public partial class MainWindow
     private bool CanAssist => idEnabled && online && assist?.Connected == true;
     private bool OtherSession => invitation != null || ipDial != null || call is { Quick:true } or { Ip:not null };
     private bool EditingDevice => pairing != null || RenameForm.Visibility == Visibility.Visible ||
-        NicknameForm.Visibility == Visibility.Visible;
+        NicknameForm.Visibility == Visibility.Visible || GroupEditor.Visibility == Visibility.Visible;
 
     private void ToggleAssist(object sender, RoutedEventArgs e)
     {
@@ -260,9 +260,9 @@ public partial class MainWindow
         // Never try a saved password against a partial, ambiguous or disabled
         // match. Resolve a name once, then use that card's normal auth path.
         bool Matches(string? name) => string.Equals(value, name, StringComparison.OrdinalIgnoreCase);
-        var managed = Rows.Items.OfType<DeviceCard>()
+        var managed = ManagedCards
             .Where(c => DevicesPage.IsVisible && (Matches(c.Nickname) || Matches(c.Original))).ToArray();
-        var recent = RecentRows.Items.OfType<RecentConnections.Entry>()
+        var recent = RecentCards
             .Where(c => (c.IsIp ? ipEnabled : idEnabled) && Matches(c.Nickname)).ToArray();
         if (managed.Length + recent.Length > 1)
             AssistInfo.Text = "有多台電腦符合此名稱，請雙擊指定卡片或輸入完整 ID、IP。";

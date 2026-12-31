@@ -136,6 +136,7 @@
     <DataTemplate x:Key="ComputerCard">
       <Border Margin="0,0,10,12" CornerRadius="12" Background="#EFF3FA">
         <StackPanel>
+          <Grid>
           <Border Background="{Binding Tile}" CornerRadius="12,12,0,0" Height="105"
                   Focusable="{Binding CanConnect}" MouseLeftButtonDown="DesktopMouseDown"
                   KeyDown="DesktopKeyDown" AutomationProperties.Name="{Binding Title}" ToolTip="{Binding Detail}">
@@ -162,6 +163,35 @@
               </StackPanel>
             </Grid>
           </Border>
+            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Width="29" Height="28" Padding="0"
+                    Margin="5" Background="#280C1932" Click="StarClick" x:Name="Star"
+                    AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}">
+              <Button.Style>
+                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                  <Setter Property="ToolTip" Value="加入我的最愛"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Favorite}" Value="True">
+                      <Setter Property="ToolTip" Value="從我的最愛移除"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Button.Style>
+              <Path StrokeLineJoin="Round" StrokeThickness="1.5" Data="M9 1 L11.5 6.5 17.5 7 13 11.4 14.4 17 9 14 3.6 17 5 11.4 .5 7 6.5 6.5 Z">
+                <Path.Style>
+                  <Style TargetType="Path">
+                    <Setter Property="Stroke" Value="White"/>
+                    <Setter Property="Fill" Value="Transparent"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Favorite}" Value="True">
+                        <Setter Property="Stroke" Value="#FFE99C"/>
+                        <Setter Property="Fill" Value="#FFD252"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Path.Style>
+              </Path>
+            </Button>
+          </Grid>
           <DockPanel Margin="11,2,3,2" Height="35">
             <Ellipse Width="9" Height="9" Fill="{Binding Color}" Margin="0,0,7,0" ToolTip="{Binding Detail}"/>
             <Button DockPanel.Dock="Right" Width="30" Padding="0" Background="Transparent" Click="ShowCardMenu"
@@ -179,6 +209,18 @@
               </TextBlock.ToolTip>
             </TextBlock>
           </DockPanel>
+          <TextBlock Text="{Binding GroupTitle}" ToolTip="{Binding GroupTitle}" FontSize="12"
+                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Foreground="#506889" Margin="27,-4,10,8">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding GroupTitle}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
         </StackPanel>
       </Border>
     </DataTemplate>
@@ -382,6 +424,17 @@
               </DockPanel>
             </StackPanel>
           </Border>
+          <Border x:Name="GroupEditor" DockPanel.Dock="Top" Visibility="Collapsed" Background="#F1F5FF"
+                  CornerRadius="10" Padding="14,11" Margin="22,10,22,0" PreviewKeyDown="GroupEditorKey">
+            <StackPanel>
+              <TextBlock x:Name="GroupHeading" FontWeight="SemiBold" Foreground="{StaticResource Blue}"/>
+              <DockPanel Margin="0,8,0,0">
+                <Button x:Name="SaveGroupButton" DockPanel.Dock="Right" Click="SubmitGroup" Padding="13,6" Style="{StaticResource Primary}"/>
+                <Button x:Name="CancelGroupButton" Content="取消" DockPanel.Dock="Right" Click="CancelGroup" Padding="13,6" Margin="5,0"/>
+                <TextBox x:Name="GroupName" MaxLength="32" Padding="8,5" AutomationProperties.Name="分組名稱"/>
+              </DockPanel>
+            </StackPanel>
+          </Border>
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="30,22,30,17">
               <StackPanel x:Name="AssistPage" Visibility="Collapsed" Margin="0,0,0,14">
@@ -452,6 +505,21 @@
                   <TextBlock x:Name="ConnectionNote" Style="{StaticResource Note}" FontSize="13"/>
                 </Border>
                 <Button x:Name="ClearBlocks" Click="UnblockAssist" HorizontalAlignment="Left" Visibility="Collapsed" Padding="10,6" Margin="0,6,0,0"/>
+              </StackPanel>
+              <StackPanel x:Name="Organizer" Visibility="Collapsed" Margin="0,0,0,9">
+                <WrapPanel VerticalAlignment="Center">
+                  <Button x:Name="AllCards" Click="SelectCards" FontSize="14" Padding="11,6" Height="34" Margin="0,0,6,5"
+                          ToolTip="顯示所有卡片並清除分組篩選"/>
+                  <Button x:Name="Favorites" Click="SelectCards" FontSize="14" Padding="11,6" Height="34" Margin="0,0,12,5"
+                          ToolTip="只顯示我的最愛，再按一次取消篩選"/>
+                  <ComboBox x:Name="GroupFilter" SelectionChanged="SelectGroup" DisplayMemberPath="Name" SelectedValuePath="Id"
+                            Width="144" Height="34" Padding="8,4" Margin="0,0,5,5" FontSize="14" VerticalContentAlignment="Center"
+                            AutomationProperties.Name="篩選裝置分組" ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}"/>
+                  <Button x:Name="ManageGroups" Content="管理分組 ▾" Click="ShowGroups" FontSize="14" Padding="9,6"
+                          Height="34" Background="Transparent" Margin="0,0,0,5"/>
+                </WrapPanel>
+                <TextBlock x:Name="FilterHint" Visibility="Collapsed" Style="{StaticResource Note}" FontSize="14" Margin="0,5,0,3"
+                           AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
               <StackPanel x:Name="PersonalPages">
               <StackPanel x:Name="WelcomePage" Visibility="Collapsed">

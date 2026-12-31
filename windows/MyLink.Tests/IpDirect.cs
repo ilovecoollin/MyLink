@@ -171,10 +171,17 @@ internal static partial class Program
             viewer.NicknameBox.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
                 PresentationSource.FromVisual(viewer)!,0,Key.Enter){ RoutedEvent=UIElement.KeyDownEvent });
             Expect(viewer.QuickIdentity.Recents.Items.Single().Nickname == "電腦教室", "Missing IP alias");
+            CardAction(viewer, viewer.RecentRows.Items[0], "加入我的最愛");
+            Choose(viewer.CardMenu(viewer.RecentRows.Items[0]), "移至分組", "新增分組");
+            viewer.GroupName.Text = "教學";
+            await Click(viewer, viewer.SaveGroupButton);
             viewer.Close();
             host.Close();
             host = await Open("host", true);
             viewer = await Open("viewer", true);
+            await Click(viewer, viewer.Favorites);
+            Expect(viewer.RecentRows.Items[0] is RecentConnections.Entry { GroupTitle:"教學", Favorite:true, Remembered:true },
+                "Lost favorite, group or remembered IP after restart");
             Expect(host.IpCard.IsVisible && viewer.RecentSection.IsVisible && viewer.QuickIdentity.Number == null &&
                 host.QuickIdentity.Number == null && viewer.QuickIdentity.Recents.Items.Single().Nickname == "電腦教室", "Offline restart");
             Double(viewer);

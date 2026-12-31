@@ -209,6 +209,9 @@ public partial class MainWindow : Window
         RenameForm.Visibility = Visibility.Collapsed;
         directory = null;
         Rows.ItemsSource = null;
+        favoritesOnly = false;
+        filterGroup = null;
+        GroupFilter.ItemsSource = null;
         SecretBox.Clear();
         OwnerKey.Clear();
         target = null;
@@ -545,22 +548,27 @@ public partial class MainWindow : Window
         }
         var me = directory.Current;
         directory = directory with { Devices = devices };
-        Summary.Text = synced ? $"{devices.Count(d => d.Online)} 台在線  /  共 {devices.Length} 台" : "正在取得最新狀態…";
         string? Alias(Device d) => target?.DeviceAliases?.GetValueOrDefault(d.Id);
-        var ordered = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => d.Online)
+        CardTag? Tag(Device d) => target?.DeviceTags?.GetValueOrDefault(d.Id);
+        var ordered = devices.OrderByDescending(d => d.Id == me).ThenByDescending(d => Tag(d)?.Favorite == true)
+            .ThenByDescending(d => d.Online)
             .ThenByDescending(d => d.LastSeen).ToArray();
         if (ordered.FirstOrDefault()?.Id == me && QuickIdentity.Number is { } ownId)
             ordered[0] = ordered[0] with { AssistId = ownId };
         // Keep the rendered controls (and their open tooltips) attached on a
         // rename. Only a membership/order change needs a different item list.
         if (Rows.ItemsSource is DeviceCard[] cards &&
-            cards.Select(c => c.Device.Id).SequenceEqual(ordered.Select(d => d.Id)))
+            cards.Select(c => c.Device.Id).SequenceEqual(ordered.Select(d => d.Id)) &&
+            cards.All(c => c.Tag == Tag(c.Device) && c.GroupTitle == Groups.Name(c.Tag?.Group)))
         {
             for (int i = 0; i < cards.Length; i++)
                 cards[i].Update(ordered[i], synced, pendingName, Alias(ordered[i]));
+            RefreshSummary();
             return;
         }
-        Rows.ItemsSource = ordered.Select(d => new DeviceCard(d, d.Id == me, directory.Owner, synced, pendingName, Alias(d))).ToArray();
+        Rows.ItemsSource = ordered.Select(d => new DeviceCard(d, d.Id == me, directory.Owner, synced, pendingName, Alias(d),
+            Tag(d), Groups.Name(Tag(d)?.Group))).ToArray();
+        RefreshOrganizer();
     }
 
     private void Expired(string message)

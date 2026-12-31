@@ -98,6 +98,13 @@ internal static partial class Program
             a.Height = 888;
             await a.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             Preview(a, "unified-home", 1200, 840);
+            MainWindow.DeviceCard Classroom() => a.Rows.Items.OfType<MainWindow.DeviceCard>().Single(d => d.Title == "六年甲班");
+            CardAction(a, Classroom(), "加入我的最愛");
+            Choose(a.CardMenu(Classroom()), "移至分組", "新增分組");
+            a.GroupName.Text = "六年級";
+            await Click(a, a.SaveGroupButton);
+            Expect(Classroom() is { Favorite:true, GroupTitle:"六年級" } && Ready(a), "Lost managed favorite");
+            var grade = Classroom().Tag!.Group;
             b.AssistInput.Text = a.MyAssistId.Text;
             await Click(b,b.DialAssist);
             await Until(() => a.AssistOffer.IsVisible, "ID consent missing in management");
@@ -148,9 +155,40 @@ internal static partial class Program
             ToggleId();
             await Click(a,a.CloseMenu);
             await Until(() => Ready(a) && a.MyAssistId.Text == oldId, "Stable ID after toggling");
+            var recent = (RecentConnections.Entry)a.RecentRows.Items[0];
+            CardAction(a, recent, "編輯別名");
+            a.NicknameBox.Text = "教室投影機";
+            await Click(a, a.SaveAliasButton);
+            Choose(a.CardMenu(a.RecentRows.Items[0]), "移至分組", "六年級");
+            CardAction(a, a.RecentRows.Items[0], "加入我的最愛");
+            Choose(a.CardMenu(a.Rows.Items[0]), "移至分組", "新增分組");
+            a.GroupName.Text = "行政處室";
+            await Click(a, a.SaveGroupButton);
+            a.AssistInput.Clear();
+            a.Height = 958;
+            a.Scroll.ScrollToTop();
+            await a.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Preview(a, "device-groups", 1200, 910);
+            await Click(a, a.Favorites);
+            a.GroupFilter.SelectedValue = grade;
+            Expect(a.Rows.Items.Count == 1 && a.RecentRows.Items.Count == 1 && Classroom().Favorite, "Unified filter failed");
+            Preview(a, "device-favorites", 1200, 910);
+            CardAction(a, a.RecentRows.Items[0], "編輯別名");
+            a.NicknameBox.Text = "六年甲班";
+            await Click(a, a.SaveAliasButton);
+            CardAction(a, a.RecentRows.Items[0], "從我的最愛移除");
+            Expect(!a.RecentSection.IsVisible && a.Rows.Items.Count == 1 && Classroom().Favorite, "ID favorite affected managed card");
             a.AssistInput.Text = "六年甲班";
             await Click(a, a.DialAssist);
             Expect(a.AssistInfo.Text.Contains("多台") && a.RemoteWindow == null && !b.AssistOffer.IsVisible, "Ambiguous name dialled");
+            // The personal service rejects repeat connection requests within three seconds.
+            await Task.Delay(3100);
+            DoubleClick(a, "六年甲班");
+            await Until(() => a.RemoteWindow?.HasFrame == true && b.HostControlsAvailable, "Filtered double click failed");
+            await Click(b, b.StopControl);
+            await Until(() => a.RemoteWindow == null && a.Organizer.IsVisible, "Filtered session failed to stop");
+            Expect(a.Rows.Items.Count == 1 && Classroom().Tag?.Group == grade && Classroom().Favorite, "Refresh lost filter");
+            Console.WriteLine("PASS combined favorites, cross-mode groups, hidden alias ambiguity, filtered double-click and reconnection");
             Console.WriteLine("PASS unified home: simultaneous ID/IP/management, consent, password, alias, exclusivity, independent switches");
         }
         finally

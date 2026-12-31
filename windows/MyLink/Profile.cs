@@ -18,7 +18,8 @@ internal readonly record struct ConnectionKey(string Address, Guid Instance, str
 }
 
 internal sealed record Profile(string Address, Guid Instance, string? Browser = null, string? Session = null,
-    bool PauseDesktop = false, int? DesktopIdleMinutes = null, Dictionary<Guid, string>? DeviceAliases = null)
+    bool PauseDesktop = false, int? DesktopIdleMinutes = null, Dictionary<Guid, string>? DeviceAliases = null,
+    Dictionary<Guid, CardTag>? DeviceTags = null)
 {
     internal int IdleMinutes => DesktopIdleMinutes is >= 0 and <= 1440 ? DesktopIdleMinutes.Value : 30;
     internal ConnectionKey Connection => new(Address, Instance, Browser, Session);

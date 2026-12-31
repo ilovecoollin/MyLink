@@ -12,11 +12,15 @@ public partial class MainWindow
         return TileColors[hash % TileColors.Length];
     }
 
-    internal sealed class DeviceCard(Device device, bool local, bool owner, bool synced, string? pending, string? nickname)
+    internal sealed class DeviceCard(Device device, bool local, bool owner, bool synced, string? pending, string? nickname,
+        CardTag? tag = null, string? groupTitle = null)
         : INotifyPropertyChanged
     {
         public Device Device { get; private set; } = device;
         public bool Local => local;
+        public CardTag? Tag => tag;
+        public bool Favorite => Tag?.Favorite == true;
+        public string? GroupTitle => groupTitle;
         public bool CanManage => local || owner;
         public string Original { get; private set; } = local ? pending ?? device.Name : device.Name;
         public string? Nickname { get; private set; } = nickname;

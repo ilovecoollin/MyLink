@@ -321,13 +321,14 @@ internal static partial class Program
             CardAction(viewer, viewer.RecentRows.Items[0], "設定別名");
             viewer.NicknameBox.Text = "教室投影機";
             await Click(viewer, viewer.SaveAliasButton);
+            CardAction(viewer, viewer.RecentRows.Items[0], "加入我的最愛");
             var encoded = File.ReadAllBytes(history);
             Expect(encoded.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(password)) < 0 &&
                 !System.Text.Encoding.UTF8.GetString(encoded).Contains(password), "Plaintext history");
             viewer.Close();
             devices.Remove(viewer);
             viewer = await Open("viewer",viewerSurface);
-            Expect(viewer.RecentRows.Items.Count == 1 && viewer.QuickIdentity.Recents.Items.Single().Remembered,
+            Expect(viewer.RecentRows.Items.Count == 1 && viewer.QuickIdentity.Recents.Items.Single() is { Remembered:true, Favorite:true },
                 "Remembered ID lost on restart");
             var savedEntry = viewer.QuickIdentity.Recents.Items.Single();
             Expect(savedEntry.Title == "教室投影機" && savedEntry.Label == "ID " + AssistIdentity.Format(savedNumber!),
@@ -386,7 +387,7 @@ internal static partial class Program
             await Until(()=>viewer.RemoteWindow==null && !host.HostControlsAvailable,"Disable did not stop session");
             Expect(host.QuickIdentity.Credential==null,"Disable did not remove verifier");
             viewer.UpdateLayout();
-            Expect(viewer.QuickIdentity.Recents.Items.Single().Nickname == "教室投影機", "Reconnect lost alias");
+            Expect(viewer.QuickIdentity.Recents.Items.Single() is { Nickname:"教室投影機", Favorite:true }, "Reconnect lost alias or star");
             CardAction(viewer, viewer.RecentRows.Items[0], "清除別名");
             Expect(new RecentConnections(history).Items.Single() is { Nickname: null, Remembered: true }, "Alias clear affected password");
             Console.WriteLine("PASS recent alias persistence, reconnect, unchanged ID and separate password control");

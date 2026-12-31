@@ -10,6 +10,7 @@ namespace MyLink;
 // first network request so an interrupted registration is always idempotent.
 internal sealed class AssistIdentity(string path)
 {
+    internal DeviceGroups Groups { get; } = new(path + ".groups");
     internal RecentConnections Recents { get; } = new(path + ".recent");
     internal ConnectionFeatures Features { get; } = new(path + ".features");
     internal static AssistIdentity Default => new(Path.Combine(

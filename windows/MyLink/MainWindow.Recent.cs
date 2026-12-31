@@ -14,10 +14,18 @@ public partial class MainWindow
     private void RefreshRecent()
     {
         RecentSection.Visibility = Visibility.Collapsed;
-        if (!OnHome || invitation != null || call != null || ipDial != null || EditingAccess) return;
+        if (!OnHome || invitation != null || call != null || ipDial != null || EditingAccess)
+        {
+            Organizer.Visibility = Visibility.Collapsed;
+            return;
+        }
         try
         {
-            var items = QuickIdentity.Recents.Items.Where(i => i.IsIp ? ipEnabled : idEnabled).ToList();
+            var items = QuickIdentity.Recents.Items.Where(i => i.IsIp ? ipEnabled : idEnabled)
+                .OrderByDescending(i => i.Favorite).ToList();
+            // Preserve the actual history entry. IP redial checks it against
+            // the current record before using any saved credential.
+            foreach (var item in items) item.GroupTitle = Groups.Name(item.Tag?.Group);
             RecentRows.ItemsSource = items;
             RecentHint.Text = StandaloneHome ? "雙擊電腦圖示重新連線。紀錄只保存在本機。" :
                 "雙擊卡片會使用上次的連線方式。紀錄只保存在本機。";
@@ -29,6 +37,7 @@ public partial class MainWindow
             RecentHint.Text = "無法讀取本機紀錄，仍可手動輸入 ID 連線。";
             RecentSection.Visibility = Visibility.Visible;
         }
+        RefreshOrganizer();
     }
 
     private void OpenRecent(object sender)
@@ -40,7 +49,7 @@ public partial class MainWindow
 
     private void ConnectRecent(Recent item)
     {
-        if (!CanOpenRecent || !RecentRows.Items.Contains(item)) return;
+        if (!CanOpenRecent || !RecentCards.Contains(item)) return;
         if (item.IsIp)
         {
             if (!ipEnabled) return;
@@ -90,7 +99,7 @@ public partial class MainWindow
     {
         try
         {
-            QuickIdentity.Recents.Connected(number, password, secret, pin);
+            QuickIdentity.Recents.Connected(number, password, secret, pin, QuickIdentity.Groups);
             if (secret != null) AssistInfo.Text = $"{(pin == null ? AssistIdentity.Format(number) : number)}  ·  已在這台電腦記住密碼。";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

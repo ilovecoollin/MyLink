@@ -37,6 +37,7 @@ public partial class MainWindow
             option.Click += (_, _) => action();
             menu.Items.Add(option);
         }
+        AddOrganization(menu, item);
         var alias = item is DeviceCard d ? d.Nickname : ((Recent)item).Nickname;
         Add(alias == null ? "設定別名" : "編輯別名", () => BeginAlias(item));
         if (alias != null) Add("清除別名", () => SaveAlias(item, null));
@@ -72,6 +73,7 @@ public partial class MainWindow
 
     private void BeginAlias(object item)
     {
+        if (GroupEditor.IsVisible) return;
         if (item is DeviceCard card && !StandaloneHome && Rows.Items.Contains(card))
         {
             NicknameTarget.Text = $"{card.Original}  ·  {card.Number}";
@@ -91,6 +93,7 @@ public partial class MainWindow
 
     private void CloseAlias()
     {
+        CloseGroupEditor();
         editingCard = null;
         NicknameBox.Clear();
         NicknameForm.Visibility = Visibility.Collapsed;

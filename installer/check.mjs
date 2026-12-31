@@ -63,7 +63,10 @@ const install = (...args) => {
 }
 const uninstall = async () => {
   run(join(folder, "Uninstall-MyLink.exe"), ["/S"])
-  for (let i = 0; i < 150 && existsSync(join(folder, "Uninstall-MyLink.exe")); i++) await delay(100)
+  // NSIS returns before its temporary process finishes removing the wizard tree.
+  const uninstaller = join(folder, "Uninstall-MyLink.exe")
+  for (let i = 0; i < 600 && existsSync(uninstaller); i++) await delay(100)
+  assert.ok(!existsSync(uninstaller), "Uninstaller still present after 60 seconds")
   assert.ok(!existsSync(client))
   assert.ok(!existsSync(join(folder, "Audio-LICENSE.txt")))
   assert.ok(!existsSync(join(deploy, "node.exe")))
@@ -184,11 +187,12 @@ for (const [previous, sha256, legacy, hasWizard] of [
   ["0.2.40", "fd652f2302a14619fb9d4092ed6fb3c1c933a0e62fe6fc7bb62d3e0e82b80697", false, true],
   ["0.2.41", "e1363cab7b771262e41d535dfc6c147efeff95406f398d4db67041ad55b7252e", false, true],
   ["0.2.42", "4166d97304eb9e4bf7291992b6f97482c557920658e17b02a0d565494958b150", false, true],
+  ["0.2.43", "a456d6a9afd36dc3cb5fb57978ef8ec033f5779b86731b82dc805716c5adec69", false, true],
 ]) {
   const prior = resolve("artifacts", "MyLink-Setup-" + previous + "-win-x64.exe")
   if (!existsSync(prior)) continue
   assert.equal(digest(prior), sha256)
-  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42"].includes(previous) ? ["/WITHWIZARD"] : [])])
+  run(prior, ["/S", "/TEST", ...(["0.2.25","0.2.26","0.2.27","0.2.28","0.2.29","0.2.30","0.2.31","0.2.32","0.2.33","0.2.34","0.2.35","0.2.36","0.2.37","0.2.38","0.2.39","0.2.40","0.2.41","0.2.42","0.2.43"].includes(previous) ? ["/WITHWIZARD"] : [])])
   assert.notEqual(digest(client), expected)
   upgrade(legacy, hasWizard)
   assert.equal(readFileSync(checksum, "utf8"), digest(bundle))

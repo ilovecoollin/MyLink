@@ -4,7 +4,7 @@ import { promisify } from "node:util"
 
 test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重用", async ({ page, browser, request, baseURL }) => {
   const idleCheck = process.env.MYLINK_IDLE_CHECK ? 150000 : 0
-  test.setTimeout(idleCheck + (process.env.MYLINK_RELAY_CHECK ? 230000 : 140000))
+  test.setTimeout(idleCheck + (process.env.MYLINK_RELAY_CHECK ? 270000 : 225000))
   const headers = { Origin: baseURL! }
   const { instance, emailLogin, quality, nameEvents, desktopIdle } = await (await request.get("/api/config")).json()
   expect(nameEvents).toBe(true)
@@ -115,7 +115,7 @@ test("同一個信箱在網頁及 Windows 登入，連結須確認且不可重�
         "dotnet",
         ["windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.dll", "--desktop"],
         {
-          timeout: idleCheck + (process.env.MYLINK_RELAY_CHECK ? 210000 : process.env.MYLINK_H264_CHECK ? 120000 : 60000),
+          timeout: idleCheck + (process.env.MYLINK_RELAY_CHECK ? 210000 : process.env.MYLINK_H264_CHECK ? 210000 : 180000),
           env: {
             ...process.env,
             FIXTURE_OWNER_BROWSER: cookies.find(c => c.name === "ml_browser")?.value,

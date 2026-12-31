@@ -14,7 +14,11 @@ export default defineConfig({
     channel: process.env.MYLINK_BROWSER || (process.platform === "win32" ? "msedge" : undefined),
     trace: "off",
   },
-  webServer: {
+  webServer: [{
+    command: "node scripts/wrangler.mjs dev --config wrangler.assist.jsonc --local --ip 127.0.0.1 --port 8813 --inspector-port 9263 --show-interactive-dev-session=false --persist-to .wrangler/home-" + randomUUID(),
+    port: 8813,
+    reuseExistingServer: false,
+  }, {
     command:
       "node scripts/wrangler.mjs dev verification/mail-worker.ts --local --ip 127.0.0.1 --port 8812 --inspector-port 9262 --show-interactive-dev-session=false --persist-to .wrangler/email-" +
       randomUUID() +
@@ -27,5 +31,5 @@ export default defineConfig({
     url: url + "/api/config",
     timeout: 60000,
     reuseExistingServer: false,
-  },
+  }],
 })

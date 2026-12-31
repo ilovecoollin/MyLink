@@ -283,13 +283,50 @@
         <TextBlock DockPanel.Dock="Bottom" x:Name="VersionLabel" Text="Windows" Foreground="#627595" FontSize="13" Margin="0,12"/>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
-          <StackPanel x:Name="QuickTitle" Visibility="Collapsed">
-            <TextBlock x:Name="ConnectionCaption" Text="ID 連線" Foreground="#2855DF" FontWeight="SemiBold"/>
-            <TextBlock Text="連線到另一台電腦" FontWeight="Bold" FontSize="22" Margin="0,8,0,18"/>
-          </StackPanel>
+          <Border x:Name="IdCard" Visibility="Collapsed" CornerRadius="14" Background="White"
+                  BorderThickness="1" BorderBrush="#D9E4F6" Padding="13,11" Margin="0,0,1,12">
+            <StackPanel>
+              <DockPanel>
+                <Button x:Name="CopyAssistId" DockPanel.Dock="Right" Content="複製 ID" Padding="8,5"
+                        FontSize="13" Click="CopyAssist" IsEnabled="False"/>
+                <TextBlock Text="我的裝置 ID" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBlock x:Name="MyAssistId" FontSize="25" FontFamily="Consolas" FontWeight="Bold" Margin="0,6,0,0"
+                         Foreground="#2148BB" Text="--- --- ---" AutomationProperties.Name="我的裝置 ID"/>
+              <TextBlock x:Name="AssistState" FontSize="13" Margin="0,2,0,8" Text="ID 連線中…"/>
+              <CheckBox x:Name="AcceptAssist" Content="接收 ID 連線請求" Click="ChangeAssistPermission" FontSize="13" IsEnabled="False"/>
+              <Border BorderBrush="#DFE7F4" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,8,0,0">
+                <StackPanel>
+                  <TextBlock x:Name="AccessState" FontWeight="SemiBold" FontSize="13" Text="無人值守　未開啟"/>
+                  <WrapPanel Margin="0,7,0,0">
+                    <Button x:Name="EditAccess" Click="EditAccessClick" Content="設定密碼" Padding="10,6" FontSize="13" IsEnabled="False"/>
+                    <Button x:Name="DisableAccess" Click="DisableAccessClick" Content="關閉" Foreground="#AE2733"
+                            Background="#FFF1F0" Padding="10,6" Margin="6,0,0,0" FontSize="13" Visibility="Collapsed"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Border>
+          <Border x:Name="IpCard" Visibility="Collapsed" CornerRadius="14" Background="White"
+                  BorderThickness="1" BorderBrush="#D9E4F6" Padding="13,11" Margin="0,0,1,12">
+            <StackPanel>
+              <DockPanel>
+                <Button x:Name="CopyHomeIp" DockPanel.Dock="Right" Content="複製 IP" Padding="8,5"
+                        FontSize="13" Click="CopyIp" ToolTip="複製選取的 IP 位址與自訂連接埠"/>
+                <TextBlock Text="本機 IP" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBlock x:Name="SingleIp" Visibility="Collapsed" FontFamily="Consolas" FontSize="14" FontWeight="SemiBold"
+                         Foreground="#2148BB" Margin="0,8,0,6" Text="{Binding SelectedItem, ElementName=HomeIp}"/>
+              <ComboBox x:Name="HomeIp" FontFamily="Consolas" FontSize="13" Margin="0,8,0,6"
+                        ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="本機 IP 位址"/>
+              <TextBlock x:Name="IpSummary" FontSize="13"/>
+              <Button x:Name="IpHostButton" Click="OpenFeatures" Content="IP 接收設定" Margin="0,8,0,0" Padding="10,5"
+                      HorizontalAlignment="Left" FontSize="13"/>
+            </StackPanel>
+          </Border>
           <TextBlock x:Name="Section" Foreground="#2855DF" FontWeight="SemiBold" Text="個人服務"/>
           <TextBlock x:Name="SideTitle" Text="連結你的電腦" FontWeight="Bold" FontSize="23" Margin="0,8,0,18"/>
-          <Viewbox Width="204" HorizontalAlignment="Left" Margin="0,6,0,18">
+          <Viewbox x:Name="CloudDiagram" Width="204" HorizontalAlignment="Left" Margin="0,6,0,18">
             <Canvas Width="208" Height="141">
               <Ellipse Fill="#E5EDFF" Width="134" Height="134" Canvas.Left="37" Canvas.Top="2"/>
               <Path Stroke="#6491EB" StrokeThickness="2" StrokeDashArray="2,2" Data="M33 84V50H174V88"/>
@@ -305,9 +342,8 @@
           <StackPanel x:Name="QuickGuide" Visibility="Collapsed">
             <TextBlock x:Name="ConnectionGuide" Style="{StaticResource Note}" Text="免登入、免部署。請先核對雙方 ID。無人值守可控制鍵鼠，預設分享系統聲音。請勿把密碼交給陌生人。"/>
             <Button x:Name="PersonalMode" Margin="0,20,0,8" Click="ToggleAssist" Content="管理模式"/>
-            <TextBlock Style="{StaticResource Note}" FontSize="13" Text="管理自己的電腦、登入或建立個人服務。"/>
+            <TextBlock x:Name="ManagementHint" Style="{StaticResource Note}" FontSize="13" Text="管理自己的電腦、登入或建立個人服務。"/>
           </StackPanel>
-          <Button x:Name="IpHostButton" Visibility="Collapsed" Click="OpenFeatures" Content="IP 接收設定" Margin="0,8,0,0"/>
           <StackPanel x:Name="AccountActions" Visibility="Collapsed">
             <Button x:Name="CollabButton" Content="同事協作" Click="StartCollaboration" Margin="0,16,0,8" Style="{StaticResource Primary}"/>
             <Button x:Name="ChangeButton" Content="更換個人網址" Click="Change" Margin="0,0,0,8"/>
@@ -348,41 +384,12 @@
           </Border>
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="30,22,30,17">
-              <StackPanel x:Name="AssistPage" Visibility="Collapsed">
-                <DockPanel>
-                  <Border Background="#EFF7F6" DockPanel.Dock="Right" CornerRadius="14" Padding="12,5" VerticalAlignment="Center">
-                    <TextBlock x:Name="AssistState" Text="連線中" Foreground="#08745F" FontSize="13"/>
-                  </Border>
-                  <TextBlock x:Name="ConnectionHeading" Text="ID 連線" Style="{StaticResource Title}" Margin="0"/>
+              <StackPanel x:Name="AssistPage" Visibility="Collapsed" Margin="0,0,0,14">
+                <DockPanel Margin="0,0,0,10">
+                  <Button DockPanel.Dock="Right" Content="最近連線 ↓" Click="JumpToRecent" Background="Transparent"
+                          Padding="8,4" FontSize="14" Visibility="{Binding Visibility, ElementName=RecentSection}"/>
+                  <TextBlock x:Name="ConnectionHeading" Text="連線到另一台電腦" Style="{StaticResource Title}" Margin="0"/>
                 </DockPanel>
-                <Border x:Name="IpCard" Visibility="Collapsed" Style="{StaticResource Card}" Padding="14,9" Margin="0,12,0,14">
-                  <DockPanel>
-                    <Button DockPanel.Dock="Right" Padding="12,6" FontSize="13" Click="OpenFeatures" Content="IP 設定" Background="White" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="IpSummary" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                  </DockPanel>
-                </Border>
-                <Border x:Name="IdCard" Style="{StaticResource Card}" Padding="18,14" Margin="0,16,0,18">
-                  <StackPanel>
-                    <TextBlock Text="我的裝置 ID" FontWeight="SemiBold"/>
-                    <DockPanel Margin="0,4,0,8">
-                      <Button x:Name="CopyAssistId" DockPanel.Dock="Right" Content="複製 ID" Background="White"
-                              Padding="12,6" VerticalAlignment="Center" Click="CopyAssist" IsEnabled="False"/>
-                      <TextBlock x:Name="MyAssistId" FontSize="32" FontFamily="Consolas" FontWeight="Bold"
-                                 Foreground="#2148BB" Text="--- --- ---" AutomationProperties.Name="我的裝置 ID"/>
-                    </DockPanel>
-                    <CheckBox x:Name="AcceptAssist" Content="接收 ID 連線（含密碼連線）"
-                              Click="ChangeAssistPermission" FontSize="14" IsEnabled="False"/>
-                    <Border BorderBrush="#D6E2F7" BorderThickness="0,1,0,0" Margin="0,11,0,0" Padding="0,9,0,0">
-                      <DockPanel>
-                        <Button DockPanel.Dock="Right" x:Name="DisableAccess" Click="DisableAccessClick" Content="關閉" Foreground="#AE2733"
-                                Background="White" Padding="12,6" Margin="6,0,0,0" FontSize="14" Visibility="Collapsed"/>
-                        <Button DockPanel.Dock="Right" x:Name="EditAccess" Click="EditAccessClick" Content="設定密碼"
-                                Background="White" Padding="12,6" FontSize="14" IsEnabled="False"/>
-                        <TextBlock x:Name="AccessState" FontWeight="SemiBold" VerticalAlignment="Center" FontSize="14" Text="無人值守　未開啟"/>
-                      </DockPanel>
-                    </Border>
-                  </StackPanel>
-                </Border>
                 <StackPanel x:Name="AccessSetup" Visibility="Collapsed">
                   <TextBlock FontWeight="SemiBold" FontSize="18" Text="設定本機的無人值守密碼"/>
                   <TextBlock Foreground="#953412" Text="知道本機 ID 和密碼的人可查看主螢幕、操作鍵鼠、雙向複製文字及檔案，預設分享系統聲音（含通知音），無須再按允許。請使用獨立密碼，勿使用 Windows 或信箱密碼。" Margin="0,6,0,8" FontSize="14"/>
@@ -408,8 +415,8 @@
                   <DockPanel>
                     <Button x:Name="DialAssist" DockPanel.Dock="Right" Content="連線" Click="RequestAssist"
                             Style="{StaticResource Primary}" Margin="10,0,0,0" MinWidth="90" IsEnabled="False"/>
-                    <TextBox x:Name="AssistInput" FontFamily="Consolas" FontSize="20" MaxLength="32" TextChanged="DestinationChanged"
-                             KeyDown="AssistKey" AutomationProperties.Name="對方的九位數 ID" InputMethod.IsInputMethodEnabled="False"/>
+                    <TextBox x:Name="AssistInput" FontSize="17" MaxLength="128" TextChanged="DestinationChanged"
+                             KeyDown="AssistKey" AutomationProperties.Name="對方的 ID、IP 或裝置別名"/>
                   </DockPanel>
                   <WrapPanel>
                     <CheckBox x:Name="UseAccess" Content="使用密碼連線" Click="UseAccessClick" Margin="0,10,20,0" FontSize="14"/>
@@ -433,10 +440,16 @@
                     </WrapPanel>
                   </StackPanel>
                 </Border>
-                <TextBlock x:Name="AssistInfo" Style="{StaticResource Note}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="AssistInfo" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+                      <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
                 <Button x:Name="AssistCancel" Content="取消請求" Click="CancelAssist" Visibility="Collapsed" Margin="0,10,0,0"/>
                 <Border x:Name="AssistFooter" BorderBrush="#DFE7F4" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,10,0,0">
-                  <TextBlock x:Name="ConnectionNote" Style="{StaticResource Note}" FontSize="13" Text="ID 中心由 MyLink 提供。連線優先使用區網，無法直連時會透過 Cloudflare 中繼加密資料。關閉程式或切回「管理模式」即停止接收 ID 連線。"/>
+                  <TextBlock x:Name="ConnectionNote" Style="{StaticResource Note}" FontSize="13"/>
                 </Border>
                 <Button x:Name="ClearBlocks" Click="UnblockAssist" HorizontalAlignment="Left" Visibility="Collapsed" Padding="10,6" Margin="0,6,0,0"/>
               </StackPanel>
@@ -617,7 +630,7 @@
               </StackPanel>
               </StackPanel>
               <StackPanel x:Name="RecentSection" Visibility="Collapsed" Margin="0,18,0,0">
-                <TextBlock Text="最近連線" FontWeight="Bold" FontSize="19"/>
+                <TextBlock x:Name="RecentTitle" Text="最近連線" FontWeight="Bold" FontSize="19"/>
                 <TextBlock x:Name="RecentHint" Style="{StaticResource Note}" FontSize="13" Margin="0,3,0,10"/>
                 <ItemsControl x:Name="RecentRows" Margin="0,0,-10,0" ItemsPanel="{StaticResource CardPanel}" ItemTemplate="{StaticResource ComputerCard}"/>
               </StackPanel>

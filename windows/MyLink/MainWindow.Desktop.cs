@@ -167,7 +167,7 @@ public partial class MainWindow
 
     private void HideIdle(object sender, RoutedEventArgs e) => IdleOptions.Visibility = Visibility.Collapsed;
 
-    private bool CanUseDesktop => call?.Ip != null ? IpAuthorized(call) : call?.Quick == true ? CanAssist : !QuickMode && target != null && service.SupportsDesktop && synced &&
+    private bool CanUseDesktop => call?.Ip != null ? IpAuthorized(call) : call?.Quick == true ? CanAssist : !StandaloneHome && target != null && service.SupportsDesktop && synced &&
         directory != null && DevicesPage.Visibility == Visibility.Visible &&
         directory.Devices.Any(d => d.Id == directory.Current && d.DeviceControl);
 
@@ -179,6 +179,7 @@ public partial class MainWindow
             else RestoreWindow();
             return;
         }
+        if (OtherSession || busy || MenuOpen || EditingAccess || EditingDevice || configuringDisplay) return;
         if (!service.SupportsDesktop) { Notice("請先用新版部署精靈更新原服務。", true); return; }
         if (!CanUseDesktop) { Notice("本機目前沒有遠端控制權限，請確認登入狀態。", true); return; }
         if (!peer.DeviceControl) { Notice("請確認對方電腦已更新至 v0.2.1 以上並開啟 MyLink。", true); return; }
@@ -195,7 +196,9 @@ public partial class MainWindow
     {
         var instance = ip != null ? Guid.Empty : assistCipher == null ? target!.Instance : AssistConnection.Protocol;
         var current = call = new Call(instance, id, peer, viewer, assistCipher, viewOnly) { PasswordAccess = password, Ip = ip };
-        RefreshRecent();
+        AccessPassword.Clear();
+        RememberAccess.IsChecked = false;
+        RefreshAssist();
         if (!viewer)
         {
             // Snapshot the saved policy. Never allow a remote change to extend this call.
@@ -337,6 +340,7 @@ public partial class MainWindow
     private Action? pendingNavigation;
     private void NavigateAway(string destination, Action navigate)
     {
+        if (invitation != null || ipDial != null || EditingAccess) { Notice("請先完成或取消目前的連線或設定。", true); return; }
         if (call == null) { navigate(); return; }
         pendingNavigation = navigate;
         LeaveDesktopText.Text = $"{destination}會中斷目前的遠端連線。要繼續嗎？";
@@ -367,7 +371,7 @@ public partial class MainWindow
         current.LocalCopies = null;
         AbortPaste(current);
         current.FirstFrame = null;
-        RefreshRecent();
+        RefreshAssist();
         ClearNavigation();
         CloseSound(current);
         display?.Release();
@@ -443,7 +447,7 @@ public partial class MainWindow
     {
         // A Personal packet (even an offer with the same ID) must never
         // enter the independently authorized quick-assistance session.
-        if (QuickMode || call?.Ip != null || ipDial != null)
+        if (OtherSession || StandaloneHome)
         {
             if (!binary)
             {
@@ -469,7 +473,7 @@ public partial class MainWindow
             if (msg.Type == "offer")
             {
                 var peer = directory?.Devices.FirstOrDefault(d => d.Id == msg.Peer && d.DeviceControl && d.Online);
-                if (call != null || busy || MenuOpen || configuringDisplay || !CanUseDesktop || !AcceptPersonalControl ||
+                if (call != null || busy || MenuOpen || EditingAccess || EditingDevice || configuringDisplay || !CanUseDesktop || !AcceptPersonalControl ||
                     peer == null || peer.Id == directory!.Current || msg.Key == null)
                 {
                     _ = Signal("end", msg.Id);

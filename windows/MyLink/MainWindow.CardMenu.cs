@@ -72,7 +72,7 @@ public partial class MainWindow
 
     private void BeginAlias(object item)
     {
-        if (item is DeviceCard card && !QuickMode && Rows.Items.Contains(card))
+        if (item is DeviceCard card && !StandaloneHome && Rows.Items.Contains(card))
         {
             NicknameTarget.Text = $"{card.Original}  ·  {card.Number}";
             NicknameBox.Text = card.Nickname ?? "";
@@ -116,7 +116,7 @@ public partial class MainWindow
         {
             var alias = value == null ? null : PersonalService.Label(value);
             // Capture identity, never a row index. Presence updates can reorder the grid while typing.
-            if (item is DeviceCard card && !QuickMode && target != null && directory != null &&
+            if (item is DeviceCard card && !StandaloneHome && target != null && directory != null &&
                 directory.Devices.Any(d => d.Id == card.Device.Id))
             {
                 var aliases = new Dictionary<Guid, string>(target.DeviceAliases ?? []);

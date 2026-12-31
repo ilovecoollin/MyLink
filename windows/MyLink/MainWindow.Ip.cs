@@ -87,7 +87,7 @@ public partial class MainWindow
             ipRefresh.Start();
         }
         if (ipEnabled && receiver != null && !ipFailed && !busy && IsLoaded && !configuringDisplay &&
-            (QuickMode || ConnectionPage)) ConfigureDisplay();
+            (OnHome || ConnectionPage)) ConfigureDisplay();
         string[] addressesNow = listeners.Select(l => (IPEndPoint)l.LocalEndpoint)
             .Select(ep => new IpTarget(ep.Address, ep.Port).ToString()).ToArray();
         if (IpList.ItemsSource is not string[] old || !old.SequenceEqual(addressesNow))
@@ -100,17 +100,34 @@ public partial class MainWindow
             receiver == null ? "只連出，不接受連入。開啟接收時需先設定專用密碼。" :
             Features.Value.Locked ? AccessLocked : addressesNow.Length == 0 ? listenerIssue :
             $"正在接收 · TCP {receiver.Port}　{listenerIssue}".TrimEnd();
-        IpHostButton.Content = addressesNow.Length > 0 && !Features.Value.Locked ? "IP 接收設定" : "檢查 IP 接收";
+        IpHostButton.Content = receiver == null ? "設定 IP 接收" : addressesNow.Length > 0 && !Features.Value.Locked ? "IP 接收設定" : "檢查 IP 接收";
         IpHostButton.ToolTip = status;
         ListenerInfo.Text = status;
-        IpSummary.Text = receiver == null ? "IP 直連 · 僅連出" :
-            addressesNow.Length > 0 && !Features.Value.Locked ? $"本機 IP　{addressesNow[0]}　·　接收中" : status;
+        string[] homeAddresses = addressesNow;
+        if (ipEnabled && receiver == null)
+        {
+            try { homeAddresses = LocalNetworks().Where(n => n.Host).Select(n => n.Address.ToString()).Distinct().ToArray(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { homeAddresses = []; }
+            ipRefresh.Start();
+        }
+        if (HomeIp.ItemsSource is not string[] before || !before.SequenceEqual(homeAddresses))
+        {
+            var selected = HomeIp.SelectedItem as string;
+            HomeIp.ItemsSource = homeAddresses;
+            HomeIp.SelectedItem = homeAddresses.Contains(selected) ? selected : homeAddresses.FirstOrDefault();
+        }
+        CopyHomeIp.IsEnabled = homeAddresses.Length > 0;
+        HomeIp.Visibility = VisibleIf(homeAddresses.Length > 1);
+        SingleIp.Visibility = VisibleIf(homeAddresses.Length == 1);
+        bool receiving = addressesNow.Length > 0 && !Features.Value.Locked;
+        IpSummary.Text = receiver == null ? "●  IP 直連 · 僅連出" : receiving ? "●  IP 直連 · 接收中" : status;
+        IpSummary.Foreground = receiving ? System.Windows.Media.Brushes.SeaGreen : System.Windows.Media.Brushes.SlateGray;
         RefreshFeatures();
     }
 
     private bool IpAvailable(IpReceiver receiver) => ipEnabled && !ipFailed && !savingIp && IpSetup.Visibility != Visibility.Visible && !busy &&
-        IsLoaded && IsEnabled && (QuickMode || ConnectionPage) && !EditingAccess && !configuringDisplay &&
-        ipDial == null && call == null && invitation == null && pendingRecent == null &&
+        IsLoaded && IsEnabled && (OnHome || ConnectionPage) && !EditingAccess && !configuringDisplay &&
+        ipDial == null && call == null && invitation == null && !EditingDevice &&
         ReferenceEquals(receiver, Features.Value.Receiver);
 
     private bool IpAuthorized(Call active) => ipEnabled && (active.Viewer ||
@@ -174,7 +191,7 @@ public partial class MainWindow
 
     private void IpMessage(string message)
     {
-        if (QuickMode) AssistInfo.Text = message;
+        if (OnHome) AssistInfo.Text = message;
         else Notice(message);
     }
 
@@ -199,8 +216,8 @@ public partial class MainWindow
 
     private async void DialIp(Recent? recent)
     {
-        if (!QuickMode || !ipEnabled || ipDial != null || busy || MenuOpen || call != null ||
-            invitation != null || EditingAccess || pendingRecent != null) return;
+        if (!OnHome || !ipEnabled || ipDial != null || busy || MenuOpen || call != null ||
+            invitation != null || EditingAccess || EditingDevice) return;
         if (!IpTarget.TryParse(AssistInput.Text, out var destination))
         {
             IpMessage("請輸入私有 IPv4，例如 192.168.1.100。自訂連接埠請使用 IP:連接埠（1024–65535）。");
@@ -231,7 +248,7 @@ public partial class MainWindow
             IpMessage($"正在核對 {address} 的裝置與密碼…");
             await channel.Authenticate(password, history?.Pin, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
-            if (!QuickMode || !ipEnabled || !IsLoaded || ipDial != timeout || call != null || invitation != null) return;
+            if (!OnHome || !ipEnabled || !IsLoaded || ipDial != timeout || call != null || invitation != null) return;
             var secret = remember ? RecentConnections.Protect("IP/" + channel.Fingerprint, address, password) : null;
             BeginIp(channel, address, true, secret);
             channel = null;

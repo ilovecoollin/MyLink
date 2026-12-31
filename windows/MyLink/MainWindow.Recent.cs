@@ -5,22 +5,21 @@ namespace MyLink;
 
 public partial class MainWindow
 {
-    private Recent? pendingRecent;
-
     private bool CanOpenRecent => !busy && !configuringDisplay && !InTray && call == null &&
-        invitation == null && !EditingAccess && pendingRecent == null &&
-        ipDial == null && (QuickMode || DevicesPage.Visibility == Visibility.Visible);
+        invitation == null && !EditingAccess && !EditingDevice && !MenuOpen && ipDial == null && OnHome;
+
+    private void JumpToRecent(object sender, RoutedEventArgs e) =>
+        Scroll.ScrollToVerticalOffset(Scroll.VerticalOffset + RecentTitle.TranslatePoint(new Point(), Scroll).Y);
 
     private void RefreshRecent()
     {
         RecentSection.Visibility = Visibility.Collapsed;
-        if (!QuickMode && DevicesPage.Visibility != Visibility.Visible || invitation != null ||
-            call != null || ipDial != null || EditingAccess || pendingRecent != null) return;
+        if (!OnHome || invitation != null || call != null || ipDial != null || EditingAccess) return;
         try
         {
             var items = QuickIdentity.Recents.Items.Where(i => i.IsIp ? ipEnabled : idEnabled).ToList();
             RecentRows.ItemsSource = items;
-            RecentHint.Text = QuickMode ? "雙擊電腦圖示重新連線。紀錄只保存在本機。" :
+            RecentHint.Text = StandaloneHome ? "雙擊電腦圖示重新連線。紀錄只保存在本機。" :
                 "雙擊卡片會使用上次的連線方式。紀錄只保存在本機。";
             RecentSection.Visibility = VisibleIf(items.Count != 0);
         }
@@ -36,11 +35,15 @@ public partial class MainWindow
     {
         if (!CanOpenRecent || sender is not FrameworkElement { DataContext: Recent item } ||
             !RecentRows.Items.Contains(item)) return;
+        ConnectRecent(item);
+    }
+
+    private void ConnectRecent(Recent item)
+    {
+        if (!CanOpenRecent || !RecentRows.Items.Contains(item)) return;
         if (item.IsIp)
         {
             if (!ipEnabled) return;
-            if (!QuickMode) EnterAssist();
-            if (!QuickMode) return;
             Notice();
             AssistInput.Text = item.Number;
             RefreshAccessChoice();
@@ -51,20 +54,7 @@ public partial class MainWindow
             return;
         }
         if (!idEnabled) return;
-        if (QuickMode && !CanAssist) { AssistInfo.Text = "ID 中心尚未連線，請稍後再試。"; return; }
-        if (!QuickMode)
-        {
-            pendingRecent = item;
-            EnterAssist();
-            if (!QuickMode) pendingRecent = null;
-            return;
-        }
-        ConnectRecent(item);
-    }
-
-    private void ConnectRecent(Recent item)
-    {
-        if (!CanOpenRecent || !CanAssist || !RecentRows.Items.Contains(item)) return;
+        if (!CanAssist) { AssistInfo.Text = "ID 中心尚未連線，請稍後再試。"; return; }
         Notice();
         AssistInput.Text = AssistIdentity.Format(item.Number);
         UseAccess.IsChecked = item.Password;
@@ -81,7 +71,7 @@ public partial class MainWindow
 
     private void EditRecent(Recent item, bool remove)
     {
-        if (!RecentRows.Items.Contains(item) || pendingRecent != null || call != null || invitation != null) return;
+        if (!RecentRows.Items.Contains(item) || call != null || invitation != null) return;
         CloseAlias();
         try
         {

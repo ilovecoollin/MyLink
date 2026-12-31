@@ -80,7 +80,7 @@ public partial class MainWindow : Window
             if (busy || savingIp || (KeyPage.Visibility == Visibility.Visible &&
                 !ConfirmAction("關閉後無法再次顯示管理者金鑰。確定已保存並關閉？"))) e.Cancel = true;
         };
-        Closed += (_, _) => { updateTimer.Stop(); CloseIp(); this.wizard.Dispose(); Stop(); DisposeTray(); };
+        Closed += (_, _) => { updateTimer.Stop(); CancelRestore(); CloseIp(); StopAssistService(); this.wizard.Dispose(); Stop(); DisposeTray(); };
     }
 
     private async void FirstLoad(object sender, RoutedEventArgs e)
@@ -157,11 +157,11 @@ public partial class MainWindow : Window
 
     private void RefreshAccountHeader()
     {
-        bool devices = !QuickMode && DevicesPage.Visibility == Visibility.Visible;
-        bool showAccount = !QuickMode && directory != null &&
+        bool devices = !StandaloneHome && DevicesPage.Visibility == Visibility.Visible;
+        bool showAccount = !StandaloneHome && directory != null &&
             (devices || CollabPage.Visibility == Visibility.Visible);
         AccountActions.Visibility = VisibleIf(devices);
-        Section.Visibility = SideTitle.Visibility = VisibleIf(!QuickMode && !showAccount);
+        Section.Visibility = SideTitle.Visibility = VisibleIf(!StandaloneHome && !showAccount);
         AccountBanner.Visibility = VisibleIf(showAccount);
         BrandSuffix.Visibility = VisibleIf(!showAccount || Dashboard.ActualWidth >= 890);
         AccountRole.Text = showAccount ? (directory!.Owner ? "管理者" : "已配對裝置") : "";
@@ -170,16 +170,16 @@ public partial class MainWindow : Window
 
     private void Page(StackPanel panel)
     {
-        CloseAlias();
-        if (QuickMode) LeaveAssist();
-        if (panel != DevicesPage) EndDesktop();
+        if (panel != DevicesPage)
+        {
+            CloseAlias();
+            EndDesktop();
+            if (OnHome) ClearDial();
+        }
+        StandaloneHome = false;
         foreach (var page in new[] { WelcomePage, AddressPage, AuthPage, KeyPage, DevicesPage, CollabPage })
             page.Visibility = VisibleIf(page == panel);
-        RefreshAccountHeader();
-        RefreshButtons();
-        RefreshRecent();
-        Scroll.ScrollToTop();
-        Notice();
+        ShowMode();
     }
 
     private void Connection(string text, bool connected = false)
@@ -187,12 +187,15 @@ public partial class MainWindow : Window
         Status.Text = text;
         Dot.Fill = connected ? Brushes.SeaGreen : Brushes.SlateGray;
         synced = connected;
-        if (!connected && !QuickMode && call?.Ip == null) EndDesktop(false);
+        StatusPill.ToolTip = connected ? "管理服務已連線" : "管理服務 · " + text;
+        if (!connected && call is { Quick:false, Ip:null }) EndDesktop(false);
     }
 
     private void Stop()
     {
-        if (QuickMode) LeaveAssist();
+        CancelRestore();
+        if (invitation != null) CancelInvitation("已取消連線請求。");
+        ipDial?.Cancel();
         EndDesktop();
         StopDisplay();
         CloseAlias();
@@ -220,27 +223,83 @@ public partial class MainWindow : Window
         catch
         {
             corrupt = true;
+            StartAssistService();
             Settings();
             Notice("無法解開已儲存的設定。請使用原 Windows 帳戶，或清除本機設定後重新配對。", true);
             return;
         }
-        // Only resume password access when it was explicitly enabled in
-        // Quick Assist. A deliberate switch to Personal must survive restart.
-        if (quickStart && !openSetup && ((!idEnabled && ipEnabled) || (idEnabled && QuickIdentity.ResumeAccess())))
+        if (quickStart && !openSetup && (ipEnabled || idEnabled))
         {
-            if (profile == null) Welcome();
-            else { saved = profile; Settings(); resumePersonal = true; }
-            EnterAssist();
+            StartHome(profile);
             return;
         }
-        if (profile == null && !openSetup)
-        {
-            Welcome();
-            if (quickStart && (ipEnabled || idEnabled) && (QuickIdentity.Credential == null || QuickIdentity.PreferQuick)) EnterAssist();
-            return;
-        }
+        StartAssistService();
+        if (profile == null && !openSetup) { Welcome(); return; }
         await ResumeProfile(profile);
         if (openSetup) await OpenWizard();
+    }
+
+    internal void StartHome(Profile? profile)
+    {
+        InitializeFeatures();
+        StartAssistService();
+        saved = profile;
+        if (profile == null) Welcome();
+        else Settings();
+        EnterAssist();
+        // Never wait for the management service before enabling offline IP.
+        if (profile?.Session != null) _ = RestoreManagement(profile);
+    }
+
+    private CancellationTokenSource? restoring;
+
+    private void CancelRestore()
+    {
+        restoring?.Cancel();
+        restoring = null;
+    }
+
+    private async Task RestoreManagement(Profile profile)
+    {
+        using var attempt = new CancellationTokenSource();
+        restoring = attempt;
+        try
+        {
+            while (!attempt.IsCancellationRequested)
+            {
+                ManagementHint.Text = "正在連線到管理服務…";
+                var ct = attempt.Token;
+                PersonalService client;
+                ServiceInfo info;
+                DirectoryState state;
+                try
+                {
+                    client = open(profile.Address);
+                    info = await client.Inspect(profile, ct);
+                    state = await client.Me(profile, ct);
+                }
+                catch (ClientError ex) when (ex.Status == 401)
+                {
+                    if (!ct.IsCancellationRequested) ManagementHint.Text = "登入已失效，請按「管理模式」重新登入。";
+                    return;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    if (ct.IsCancellationRequested) return;
+                    ManagementHint.Text = "管理服務暫時無法連線，30 秒後重試。";
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                    continue;
+                }
+                if (ct.IsCancellationRequested || !StandaloneHome || saved != profile) return;
+                service = client;
+                target = profile;
+                emailEnabled = info.EmailLogin;
+                ShowDevices(state);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+        finally { if (restoring == attempt) restoring = null; }
     }
 
     internal async Task ResumeProfile(Profile? profile)
@@ -254,6 +313,7 @@ public partial class MainWindow : Window
     {
         Stop();
         Page(WelcomePage);
+        ManagementHint.Text = "管理自己的電腦、登入或建立個人服務。";
         Section.Text = "首次使用";
         SideTitle.Text = "連結你的電腦";
         SideNote.Text = "每個人只需部署一次。換到另一台電腦時，使用原本的服務網址就能登入。";
@@ -270,6 +330,7 @@ public partial class MainWindow : Window
         InspectButton.IsEnabled = !corrupt;
         ResumeButton.Visibility = VisibleIf(saved != null);
         ForgetButton.Visibility = VisibleIf(saved != null || corrupt);
+        ManagementHint.Text = saved == null ? "管理自己的電腦、登入或建立個人服務。" : "開啟設定以繼續登入管理服務。";
         Section.Text = "個人服務";
         SideTitle.Text = saved == null ? "連結你的電腦" : "設定服務";
         SideNote.Text = saved == null
@@ -439,12 +500,12 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
-            // A failed personal service must not tear down an independent IP
+            // A failed management service must not tear down an ID or IP
             // session. Disable directory operations until that session ends.
-            if (call?.Ip != null || ipDial != null)
+            if (OtherSession || EditingAccess)
             {
                 Connection("同步中斷");
-                while (!ct.IsCancellationRequested && (call?.Ip != null || ipDial != null))
+                while (!ct.IsCancellationRequested && (OtherSession || EditingAccess))
                     await Task.Delay(500);
                 if (ct.IsCancellationRequested) return;
             }
@@ -519,6 +580,7 @@ public partial class MainWindow : Window
 
     private async void Logout(object sender, RoutedEventArgs e)
     {
+        if (OtherSession || EditingAccess) { Notice("請先結束目前連線或設定。", true); return; }
         if (!ConfirmAction("登出這台電腦？下次需重新登入或配對。")) return;
         await Run(async () =>
         {
@@ -571,7 +633,7 @@ public partial class MainWindow : Window
 
     private async void DeviceAction(DeviceCard card)
     {
-        if (QuickMode || !Rows.Items.Contains(card) || !card.CanManage || busy) return;
+        if (StandaloneHome || !Rows.Items.Contains(card) || !card.CanManage || busy) return;
         CloseAlias();
         var device = card.Device;
         if (directory?.Current == device.Id)

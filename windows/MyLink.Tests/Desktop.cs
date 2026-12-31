@@ -829,7 +829,10 @@ internal static partial class Program
                     $"Frames stopped during {action}");
                 Expect(host.RemoteWindow == null && host.HostControlsAvailable && !host.Topmost &&
                     (host.InTray || host.StopControl.IsVisible) && controller.RemoteWindow == viewer && viewer.Direct == direct,
-                    $"Host dashboard {action} interrupted sharing. Host {host.Message.Text}, viewer {controller.Message.Text}");
+                    $"Host dashboard {action} interrupted sharing. controls={host.HostControlsAvailable}, " +
+                    $"tray={host.InTray}, topmost={host.Topmost}, stop={host.StopControl.IsVisible}, " +
+                    $"viewer={controller.RemoteWindow == viewer}, direct={viewer.Direct}/{direct}. " +
+                    $"Host {host.Message.Text}, viewer {controller.Message.Text}");
                 await VerifyButtons(viewer, surface);
             }
 
@@ -879,6 +882,7 @@ internal static partial class Program
 
         try
         {
+            await UnifiedHome(origin, admin, previous);
             var left = new FakeSurface();
             var right = new FakeSurface();
             var displayA = new TestDisplayLink { Headless = true };

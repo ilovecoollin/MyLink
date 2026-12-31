@@ -29,98 +29,96 @@ public partial class MainWindow
 
     internal AssistIdentity QuickIdentity { get; init; }
     private readonly bool registerNumber;
-    private CancellationTokenSource? registration;
-
+    // The live ID socket owns registration. A second registration can race a
+    // fresh installation and leave the directory advertising a different ID.
     private async Task<string?> PersonalNumber(CancellationToken ct)
     {
-        if (!idEnabled) return null;
-        if (QuickIdentity.Number != null) return QuickIdentity.Number;
-        if (!registerNumber && !AssistUri.IsLoopback) return null;
-        QuickIdentity.Load();
-        while (idEnabled && QuickIdentity.Number == null && !ct.IsCancellationRequested)
-        {
-            if (!QuickMode)
-            {
-                using var link = new AssistConnection();
-                using var source = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                registration = source;
-                try { await link.Register(AssistUri, QuickIdentity, source.Token); }
-                catch (Exception ex) when (ex is not OutOfMemoryException) { /* personal devices stay online */ }
-                finally { if (registration == source) registration = null; }
-            }
-            if (QuickIdentity.Number == null) await Task.Delay(TimeSpan.FromMinutes(1), ct);
-        }
-        return QuickIdentity.Number;
+        while (idEnabled && assistLoop != null && QuickIdentity.Number == null)
+            await Task.Delay(1000, ct);
+        return idEnabled ? QuickIdentity.Number : null;
     }
+
     internal Uri AssistUri { get; init; } = AssistConnection.Center;
     private AssistConnection? assist;
     private CancellationTokenSource? assistLoop;
     private Invitation? invitation;
     private readonly DispatcherTimer offerClock = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private bool online;
-    private bool QuickMode => assistLoop != null;
-    private bool CanAssist => idEnabled && QuickMode && online && assist?.Connected == true;
+    // StandaloneHome is presentation only. Signed-in devices use the same
+    // dialler, listener, approval controls and history alongside their directory.
+    private bool StandaloneHome { get; set; }
+    private bool OnHome => StandaloneHome || DevicesPage.Visibility == Visibility.Visible;
+    private bool CanAssist => idEnabled && online && assist?.Connected == true;
+    private bool OtherSession => invitation != null || ipDial != null || call is { Quick:true } or { Ip:not null };
+    private bool EditingDevice => pairing != null || RenameForm.Visibility == Visibility.Visible ||
+        NicknameForm.Visibility == Visibility.Visible;
 
     private void ToggleAssist(object sender, RoutedEventArgs e)
     {
-        if (call != null || invitation != null || ipDial != null)
+        if (call != null || invitation != null || ipDial != null || EditingAccess || busy || configuringDisplay) return;
+        if (StandaloneHome)
         {
-            Notice("請先結束目前的遠端連線或請求，再切換模式。", true);
-            return;
+            CancelRestore();
+            StandaloneHome = false;
+            ClearDial();
+            ShowMode();
         }
-        if (busy || configuringDisplay) return;
-        if (QuickMode)
+        else if (AssistSwitch.IsVisible)
         {
-            try { QuickIdentity.Prefer(false); }
-            catch { Notice("無法儲存模式選擇，請先關閉無人值守。",true); return; }
-            LeaveAssist();
-            if (resumePersonal && saved != null)
-            {
-                resumePersonal = false;
-                _ = Connect(saved.Address);
-            }
+            preferIpDial = false;
+            EnterAssist();
         }
-        else if (AssistSwitch.Visibility == Visibility.Visible) EnterAssist();
     }
 
     private void ShowMode()
     {
-        CloseAlias();
-        QuickGuide.Visibility = QuickTitle.Visibility = AssistPage.Visibility = VisibleIf(QuickMode);
-        PersonalPages.Visibility = StatusPill.Visibility = SideNote.Visibility = VisibleIf(!QuickMode);
+        if (!OnHome) CloseAlias();
+        QuickGuide.Visibility = VisibleIf(StandaloneHome);
+        PersonalPages.Visibility = StatusPill.Visibility = VisibleIf(!StandaloneHome);
         RefreshAccountHeader();
-        RefreshButtons();
-        RefreshRecent();
+        RefreshAssist();
         Scroll.ScrollToTop();
         Notice();
     }
 
     private void EnterAssist()
     {
-        if ((!idEnabled && !ipEnabled) || QuickMode || call != null || busy || configuringDisplay || pairing != null ||
-            RenameForm.Visibility == Visibility.Visible) {
-            Notice("請先結束目前的操作或取消配對碼，再開啟「ID 連線」。",true);
-            return;
-        }
-        registration?.Cancel();
-        assistLoop = new();
+        if ((!idEnabled && !ipEnabled) || call != null || invitation != null || ipDial != null ||
+            busy || EditingAccess || EditingDevice) return;
+        StandaloneHome = DevicesPage.Visibility != Visibility.Visible;
+        AssistInput.Clear();
+        UseAccess.IsChecked = false;
         RefreshAccessChoice();
+        AssistInfo.Text = "";
         ShowMode();
         ConfigureDisplay();
-        offerClock.Tick += CheckOffer;
-        accessClock.Tick += CheckAccessLock;
-        AssistInfo.Text = "";
-        if (idEnabled) _ = WatchAssist(assistLoop.Token);
-        else RefreshAssist();
+        AssistInput.Focus();
     }
 
-    private void LeaveAssist()
+    private void ClearDial()
+    {
+        preferIpDial = false;
+        ClearAccessFields();
+        UseAccess.IsChecked = false;
+        AssistInput.Clear();
+        RefreshAccessChoice();
+        AssistInfo.Text = "";
+    }
+
+    private void StartAssistService()
+    {
+        if (!idEnabled || assistLoop != null || (!registerNumber && AssistUri == AssistConnection.Center)) return;
+        assistLoop = new();
+        offerClock.Tick += CheckOffer;
+        accessClock.Tick += CheckAccessLock;
+        _ = WatchAssist(assistLoop.Token);
+    }
+
+    private void StopAssistService()
     {
         if (assistLoop == null) return;
-        ipDial?.Cancel();
-        preferIpDial = false;
-        pendingRecent = null;
         if (call?.Quick == true) EndDesktop(false);
+        online = false;
         ClearInvitation();
         offerClock.Tick -= CheckOffer;
         accessClock.Stop();
@@ -130,13 +128,6 @@ public partial class MainWindow
         assistLoop = null;
         assist?.Dispose();
         assist = null;
-        online = false;
-        ClearAccessFields();
-        UseAccess.IsChecked = false;
-        RefreshAccessChoice();
-        AssistInput.Clear();
-        ShowMode();
-        RefreshAssist();
     }
 
     private async Task WatchAssist(CancellationToken ct)
@@ -149,17 +140,17 @@ public partial class MainWindow
             try
             {
                 QuickIdentity.Load();
-                QuickIdentity.Prefer(true);
+                // Earlier releases used "switch to management" to suspend
+                // unattended access. Migrate that decision once, atomically.
+                QuickIdentity.MigrateStandby();
                 RefreshAssist();
                 await link.Run(AssistUri, QuickIdentity, () => {
                     if (ct.IsCancellationRequested || assist != link) return;
                     online = true;
                     delay = 2;
                     if (!IpInput && ipDial == null && call?.Ip == null) AssistInfo.Text = "";
-                    var selected = pendingRecent;
-                    pendingRecent = null;
                     RefreshAssist();
-                    if (selected != null) ConnectRecent(selected);
+                    if (directory != null && DevicesPage.IsVisible) RenderRows(directory.Devices);
                 }, msg => {
                     if (link == assist && !ct.IsCancellationRequested) AssistMessage(msg);
                 }, packet => {
@@ -183,7 +174,6 @@ public partial class MainWindow
                 link.Dispose();
                 if (assist == link)
                 {
-                    pendingRecent = null; // never retry a saved password on automatic reconnect
                     online = false;
                     if (call?.Quick == true) EndDesktop(false);
                     ClearInvitation();
@@ -203,13 +193,15 @@ public partial class MainWindow
         bool free = invitation == null && call == null && ipDial == null && !EditingAccess;
         RefreshButtons();
         AssistSwitch.IsEnabled = PersonalMode.IsEnabled = free;
-        if (!QuickMode) return;
+        AccountActions.IsEnabled = invitation == null && ipDial == null && !EditingAccess;
+        PairButton.IsEnabled = free;
         RefreshRecent();
+        if (!OnHome) return;
         RefreshAccess(free);
         MyAssistId.Text = QuickIdentity.Number is { } id ? AssistIdentity.Format(id) : "--- --- ---";
         CopyAssistId.IsEnabled = QuickIdentity.Number != null;
         AcceptAssist.IsChecked = !QuickIdentity.Paused;
-        AcceptAssist.IsEnabled = CanAssist && free;
+        AcceptAssist.IsEnabled = idEnabled && QuickIdentity.Number != null && free;
         AssistDial.Visibility = VisibleIf(free);
         AssistOffer.Visibility = VisibleIf(invitation is { Viewer:false, Approved:null, Password:false });
         AssistCancel.Visibility = VisibleIf(ipDial != null || call is { Ip:not null, Viewer:true } || invitation is { Viewer:true } or { Approved:not null } or { Password:true } || call is { Quick:true, Viewer:true });
@@ -226,7 +218,7 @@ public partial class MainWindow
     private void ChangeAssistPermission(object sender, RoutedEventArgs e)
     {
         try { QuickIdentity.Pause(AcceptAssist.IsChecked != true); }
-        catch { Notice("無法儲存接收設定，請切換到「管理模式」以停止接收 ID 連線。",true); }
+        catch { Notice("無法儲存接收設定，如需停止接收，請從齒輪關閉 ID 連線。",true); }
         RefreshAssist();
     }
 
@@ -240,19 +232,54 @@ public partial class MainWindow
 
     private void AssistKey(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) { e.Handled = true; RequestAssist(sender,e); }
+        if (e.Key == Key.Enter && !e.IsRepeat) { e.Handled = true; RequestAssist(sender,e); }
     }
 
     private void RequestAssist(object sender, RoutedEventArgs e)
     {
-        if (IpInput) DialIp(null);
-        else if (IpTarget.LooksLikeIp(AssistInput.Text)) AssistInfo.Text = "請先按右上角齒輪，在功能表開啟 IP 直連。";
-        else DialNumber(null);
+        if (EditingDevice) { Notice("請先完成名稱設定或關閉配對碼。", true); return; }
+        if (!CanOpenRecent) return;
+        Notice();
+        AssistInfo.Text = "";
+        string value = AssistInput.Text.Trim();
+        if (value.Length == 0) { AssistInfo.Text = "請輸入" + DialLabel.Text + "。"; return; }
+        if (NumericAddress(value))
+        {
+            if (ipEnabled) DialIp(null);
+            else AssistInfo.Text = "請先按右上角齒輪，在功能表開啟 IP 直連。";
+            return;
+        }
+        if (NumberInput(value))
+        {
+            if (!idEnabled) AssistInfo.Text = "請先在功能表開啟 ID 連線。";
+            else if (!CanAssist) AssistInfo.Text = "ID 中心尚未連線，請稍後再試。";
+            else DialNumber(null);
+            return;
+        }
+
+        // Never try a saved password against a partial, ambiguous or disabled
+        // match. Resolve a name once, then use that card's normal auth path.
+        bool Matches(string? name) => string.Equals(value, name, StringComparison.OrdinalIgnoreCase);
+        var managed = Rows.Items.OfType<DeviceCard>()
+            .Where(c => DevicesPage.IsVisible && (Matches(c.Nickname) || Matches(c.Original))).ToArray();
+        var recent = RecentRows.Items.OfType<RecentConnections.Entry>()
+            .Where(c => (c.IsIp ? ipEnabled : idEnabled) && Matches(c.Nickname)).ToArray();
+        if (managed.Length + recent.Length > 1)
+            AssistInfo.Text = "有多台電腦符合此名稱，請雙擊指定卡片或輸入完整 ID、IP。";
+        else if (recent.Length == 1) ConnectRecent(recent[0]);
+        else if (managed.Length == 1)
+        {
+            var card = managed[0];
+            if (card.Local) AssistInfo.Text = "這是本機，請選擇另一台電腦。";
+            else if (!card.CanConnect || !synced) AssistInfo.Text = "這台管理裝置目前離線，請稍後再試。";
+            else RequestDesktop(card.Device);
+        }
+        else AssistInfo.Text = "找不到符合的裝置，請確認完整名稱、別名或連線位址。";
     }
 
     private void DialNumber(RecentConnections.Entry? recent)
     {
-        if (!CanAssist || call != null || invitation != null || busy || EditingAccess || ipDial != null || pendingRecent != null) return;
+        if (!CanAssist || call != null || invitation != null || busy || EditingAccess || ipDial != null) return;
         Notice();
         var number = recent?.Number ?? AssistInput.Text.Replace(" ","").Replace("-","");
         if (!AssistIdentity.Valid(number) || number == QuickIdentity.Number || QuickIdentity.Blocked(number))
@@ -394,7 +421,7 @@ public partial class MainWindow
         if (msg.Id == Guid.Empty) throw new InvalidDataException();
         if (msg.Type is "offer" or "accessOffer")
         {
-            if (busy || MenuOpen || ipDial != null || EditingAccess || configuringDisplay || invitation != null || call != null || !CanAssist || !IsEnabled ||
+            if (!OnHome || EditingDevice || busy || MenuOpen || ipDial != null || EditingAccess || configuringDisplay || invitation != null || call != null || !CanAssist || !IsEnabled ||
                 QuickIdentity.Paused || !AssistIdentity.Valid(msg.Peer) || msg.Peer == QuickIdentity.Number ||
                 QuickIdentity.Blocked(msg.Peer!) || msg.Key == null || msg.Ticket == null)
             {

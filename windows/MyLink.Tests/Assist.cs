@@ -183,7 +183,7 @@ internal static partial class Program
             await Click(b,b.DialAssist);
             await Until(()=>b.AssistDial.IsVisible,"Blocked request hanging");
             Expect(!a.AssistOffer.IsVisible && !a.HostControlsAvailable,"Blocked request accepted");
-            Console.WriteLine("PASS blocked request and mode-switch teardown");
+            Console.WriteLine("PASS blocked request survives management navigation");
             b.AcceptAssist.IsChecked=false;
             b.AcceptAssist.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             b.Close();
@@ -213,6 +213,7 @@ internal static partial class Program
                 viewer.UseAccess.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 viewer.AssistInput.Text = host.MyAssistId.Text;
                 Expect(viewer.RememberAccess.IsVisible && viewer.RememberAccess.IsChecked == false, "Remember not opt-in");
+                if (uri.IsLoopback && viewer.PersonalMode.IsVisible && remember && ok) Preview(viewer,"assist-remember");
                 viewer.RememberAccess.IsChecked = remember;
                 viewer.AccessPassword.Password = value;
                 await Click(viewer,viewer.DialAssist);
@@ -347,13 +348,16 @@ internal static partial class Program
             await Click(viewer,viewer.PersonalMode);
             Expect(viewer.DevicesPage.IsVisible && viewer.RecentSection.IsVisible,"Personal page lost history");
             await Task.Delay(3700);
-            OpenCard(viewer,savedNumber!);
-            await Until(()=>viewer.RemoteWindow?.HasFrame==true,"Stored password did not connect",360);
+            Expect(viewer.AssistPage.IsVisible && viewer.DialAssist.IsEnabled && viewer.MyAssistId.Text != "--- --- ---",
+                "ID listener or dialler stopped on management home");
+            viewer.AssistInput.Text = "教室投影機";
+            await Click(viewer,viewer.DialAssist);
+            await Until(()=>viewer.RemoteWindow?.HasFrame==true,"ID alias did not use saved password",360);
             Expect(!host.AssistOffer.IsVisible && host.SharingLabel.Text.Contains("無人值守") &&
                 viewer.AccessPassword.Password.Length == 0,"Incorrect saved session");
             await Click(host,host.StopControl);
             await Until(()=>viewer.RemoteWindow==null,"Saved password call did not close");
-            Console.WriteLine("PASS protected history after restart, Personal shortcut, double-click and fresh host verification");
+            Console.WriteLine("PASS protected history after restart, management home alias and fresh host verification");
             await Click(host,host.EditAccess);
             await SetPassword(updated);
             Console.WriteLine("PASS minimized password access, LAN input, local stop and password change");
@@ -365,7 +369,6 @@ internal static partial class Program
             OpenCard(viewer,savedNumber!);
             Expect(viewer.UseAccess.IsChecked==true && viewer.AccessPassword.IsVisible && viewer.AssistDial.IsVisible,
                 "Did not ask for password after change");
-            if (uri.IsLoopback) Preview(viewer,"assist-remember");
             await Task.Delay(3700);
             direct=false;
             await Dial(updated,true,true);

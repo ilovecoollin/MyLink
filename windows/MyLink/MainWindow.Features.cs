@@ -12,8 +12,11 @@ public partial class MainWindow
     private bool ConnectionPage => DevicesPage.Visibility == Visibility.Visible ||
         WelcomePage.Visibility == Visibility.Visible || AddressPage.Visibility == Visibility.Visible;
     private bool preferIpDial;
-    private bool IpInput => ipEnabled && (!idEnabled || IpTarget.LooksLikeIp(AssistInput.Text) ||
-        (preferIpDial && AssistInput.Text.Length == 0));
+    private static bool NumericAddress(string value) => IpTarget.LooksLikeIp(value) &&
+        value.All(c => char.IsAsciiDigit(c) || c is '.' or ':' or ' ');
+    private static bool NumberInput(string value) => AssistIdentity.Valid(value.Replace(" ", "").Replace("-", ""));
+    private bool IpInput => ipEnabled && (NumericAddress(AssistInput.Text) ||
+        (AssistInput.Text.Length == 0 && (preferIpDial || !idEnabled)));
     private string? oldDestination;
     private readonly DispatcherTimer ipRefresh = new() { Interval = TimeSpan.FromSeconds(5) };
 
@@ -41,37 +44,44 @@ public partial class MainWindow
     private void RefreshButtons()
     {
         bool free = call == null && invitation == null && ipDial == null && !EditingAccess;
-        AssistSwitch.Visibility = VisibleIf(!QuickMode && ConnectionPage && idEnabled);
-        IpSwitch.Visibility = VisibleIf(!QuickMode && ConnectionPage && ipEnabled);
+        AssistSwitch.Visibility = VisibleIf(!StandaloneHome && ConnectionPage && idEnabled);
+        IpSwitch.Visibility = VisibleIf(!StandaloneHome && ConnectionPage && ipEnabled);
         IpSwitch.IsEnabled = free;
-        IpHostButton.Visibility = VisibleIf(!QuickMode && ConnectionPage && ipEnabled &&
-            featuresReady && Features.Value.Receiver != null);
-        if (!QuickMode) return;
-        IdCard.Visibility = VisibleIf(idEnabled);
-        IpCard.Visibility = VisibleIf(ipEnabled);
-        ConnectionHeading.Text = ConnectionCaption.Text = !ipEnabled ? "ID 連線" :
-            idEnabled ? "ID 連線與 IP 直連" : "IP 直連";
-        ConnectionGuide.Text = !ipEnabled ? "免登入、免部署。請先核對雙方 ID。無人值守可控制鍵鼠，預設分享系統聲音。請勿把密碼交給陌生人。" :
-            "IP 直連可離線使用。請先核對對方位址，勿將密碼交給陌生人。連入後可控制鍵鼠，預設分享系統聲音。";
+        AssistPage.Visibility = VisibleIf(OnHome);
+        IdCard.Visibility = VisibleIf(OnHome && idEnabled);
+        IpCard.Visibility = VisibleIf(OnHome && ipEnabled);
+        CloudDiagram.Visibility = VisibleIf(!OnHome || (!idEnabled && !ipEnabled));
+        SideNote.Visibility = VisibleIf(!StandaloneHome);
+        if (!OnHome) return;
+        ConnectionGuide.Text = idEnabled ? "請先核對雙方 ID。無人值守連入時可控制鍵鼠，預設分享系統聲音。" :
+            "IP 直連可離線使用。請先核對對方位址，勿將密碼交給陌生人。";
         ConnectionNote.Text = !idEnabled ? "IP 直連只使用私有網路，不會改用雲端中繼。" :
-            "ID 連線需要 ID 中心，切回「管理模式」會停止接收 ID 連線。" +
-            (ipEnabled ? "IP 直連獨立運作，不會改用雲端中繼。" : "無法直連時會透過 Cloudflare 中繼加密資料。");
-        DialLabel.Text = !ipEnabled ? "對方的裝置 ID" : idEnabled ? "對方的裝置 ID 或 IP 位址" : "對方的 IP 位址";
+            "ID 連線優先使用區網，無法直連時會透過 Cloudflare 中繼。" +
+            (ipEnabled ? "IP 直連只使用私有網路。" : "");
+        DialLabel.Text = (idEnabled, ipEnabled) switch {
+            (true, true) => "對方的 ID、IP 位址或裝置別名",
+            (true, false) => "對方的 ID 或裝置別名",
+            (false, true) => "對方的 IP 位址或裝置別名",
+            _ => "管理裝置名稱或別名"
+        };
         System.Windows.Automation.AutomationProperties.SetName(AssistInput, DialLabel.Text);
-        AssistState.Text = !idEnabled ? "本機網路" : CanAssist ? "●  已連線" : ipEnabled ? "ID 連線中…" : "連線中…";
-        DialAssist.IsEnabled = free && (IpInput || CanAssist);
-        UseAccess.Visibility = VisibleIf(!IpInput);
+        bool receiving = CanAssist && !QuickIdentity.Paused;
+        AssistState.Text = !CanAssist ? "●  ID 連線中…" : !receiving ? "●  ID 已連線 · 暫停接收" : "●  ID 已連線";
+        AssistState.Foreground = receiving ? System.Windows.Media.Brushes.SeaGreen : System.Windows.Media.Brushes.SlateGray;
+        var address = AssistInput.Text.Trim();
+        DialAssist.IsEnabled = free && (NumberInput(address) ? CanAssist :
+            NumericAddress(address) ? ipEnabled : CanAssist || ipEnabled || DevicesPage.Visibility == Visibility.Visible);
+        UseAccess.Visibility = VisibleIf(idEnabled && !IpInput);
         IpPasswordLabel.Visibility = VisibleIf(IpInput);
-        if (IpInput) AssistHint.Text = "輸入私有 IP 或 IP:連接埠，使用對方的 IP 直連密碼。共用帳戶請勿記住密碼。";
     }
 
     private void DestinationChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
-        if (AccessPassword == null || !QuickMode) return;
+        if (AccessPassword == null || !OnHome) return;
         if (oldDestination != AssistInput.Text)
         {
             oldDestination = AssistInput.Text;
-            if (IpInput && ipDial == null && call == null) AssistInfo.Text = "";
+            if (ipDial == null && call == null && invitation == null) AssistInfo.Text = "";
             RefreshAccessChoice();
         }
         RefreshButtons();
@@ -82,14 +92,13 @@ public partial class MainWindow
         if (!ipEnabled || !IpSwitch.IsVisible) return;
         preferIpDial = true;
         EnterAssist();
-        if (QuickMode) { AssistInput.Focus(); AssistInput.BringIntoView(); }
-        else preferIpDial = false;
+        if (!OnHome) preferIpDial = false;
     }
 
     private void OpenFeatures(object sender, RoutedEventArgs e)
     {
-        if (busy || !featuresReady || invitation != null || EditingAccess || ipDial != null ||
-            (!QuickMode && !ConnectionPage)) { Notice("請先完成目前操作再開啟功能表。", true); return; }
+        if (busy || !featuresReady || invitation != null || EditingAccess || EditingDevice || ipDial != null ||
+            (!StandaloneHome && !ConnectionPage)) { Notice("請先完成目前操作再開啟功能表。", true); return; }
         FeatureStatus.Text = "";
         FeatureMenu.Visibility = Visibility.Visible;
         Dashboard.IsEnabled = false;
@@ -140,24 +149,19 @@ public partial class MainWindow
         bool id = IdFeature.IsChecked == true, ip = IpFeature.IsChecked == true;
         var settings = Features.Value;
         if (!SaveFeatures(settings with { Id = id, Ip = ip, Receiver = ip ? settings.Receiver : null })) return;
-        bool restart = idEnabled != id;
         idEnabled = id;
         ipEnabled = ip;
-        if (!id) registration?.Cancel();
+        if (!id) StopAssistService();
+        else StartAssistService();
         if (!ip) StopIpReceiver();
-        if (QuickMode && restart)
+        if (StandaloneHome && !id && !ip)
         {
-            LeaveAssist();
-            if (id || ip) EnterAssist();
+            CancelRestore();
+            StandaloneHome = false;
         }
-        else if (QuickMode)
-        {
-            AssistInput.Clear();
-            RefreshAccessChoice();
-            RefreshAssist();
-        }
+        ClearDial();
         RefreshListeners();
-        RefreshRecent();
+        ShowMode();
     }
 
     private bool SaveFeatures(FeatureState state)
@@ -242,8 +246,18 @@ public partial class MainWindow
 
     private void CopyIp(object sender, RoutedEventArgs e)
     {
-        if (IpList.SelectedItem is not string address) return;
-        try { Clipboard.SetText(address); FeatureStatus.Text = "已複製連線位址。"; }
-        catch { FeatureStatus.Text = "無法使用剪貼簿。"; }
+        bool home = sender == CopyHomeIp;
+        if ((home ? HomeIp : IpList).SelectedItem is not string address) return;
+        try
+        {
+            Clipboard.SetText(address);
+            if (home) Notice("已複製本機 IP 位址。");
+            else FeatureStatus.Text = "已複製連線位址。";
+        }
+        catch
+        {
+            if (home) Notice("無法使用剪貼簿。", true);
+            else FeatureStatus.Text = "無法使用剪貼簿。";
+        }
     }
 }

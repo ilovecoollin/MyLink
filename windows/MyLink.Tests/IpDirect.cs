@@ -199,8 +199,9 @@ internal static partial class Program
             Preview(viewer, "ip-combined");
             Expect(viewer.AccessPassword.IsVisible && !viewer.UseAccess.IsVisible && viewer.DialAssist.IsEnabled,
                 "Cannot dial IP from the shared offline input");
-            Double(viewer);
-            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Reconnect");
+            viewer.AssistInput.Text = "電腦教室";
+            Press(viewer.DialAssist);
+            await Until(() => viewer.RemoteWindow?.HasFrame == true, "Saved IP alias cannot reconnect with hub offline");
             await Task.Delay(3400);
             Expect(viewer.RemoteWindow?.Direct == true && host.HostControlsAvailable && surface.CloudFrames == 0,
                 "An ID-center reconnect interrupted IP");

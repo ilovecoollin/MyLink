@@ -24,9 +24,9 @@ internal sealed class AssistIdentity(string path)
     internal bool Locked => state != null && state.LockedUntil > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     internal void SetAccess(AccessVerifier? verifier) => Write(state! with
         { Credential = verifier, Failures = 0, LockedUntil = 0, PreferQuick = verifier != null });
-    internal void Prefer(bool quick)
+    internal void MigrateStandby()
     {
-        if (Credential != null && state!.PreferQuick != quick) Write(state with { PreferQuick = quick });
+        if (Credential != null && !PreferQuick) Write(state! with { Paused = true, PreferQuick = true });
     }
     internal void FailedAccess()
     {
@@ -40,12 +40,6 @@ internal sealed class AssistIdentity(string path)
     internal void SuccessfulAccess()
     {
         if (state!.Failures != 0 || state.LockedUntil != 0) Write(state with { Failures = 0, LockedUntil = 0 });
-    }
-    internal bool ResumeAccess()
-    {
-        if (!File.Exists(path)) return false;
-        try { Load(); return PreferQuick && !Paused; }
-        catch { return false; }
     }
     internal bool Blocked(string number) => state!.Blocked.Contains(number);
     internal static bool Valid(string? n) => n is { Length: 9 } && n[0] != '0' && n.All(char.IsAsciiDigit);

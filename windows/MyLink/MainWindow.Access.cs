@@ -7,7 +7,6 @@ namespace MyLink;
 
 public partial class MainWindow
 {
-    private bool resumePersonal;
     private readonly System.Windows.Threading.DispatcherTimer accessClock = new() { Interval = TimeSpan.FromSeconds(1) };
     private const string AccessLocked = "連續 5 次驗證失敗，已暫停密碼連線 5 分鐘。";
     private bool EditingAccess => AccessSetup.Visibility == Visibility.Visible;
@@ -23,9 +22,9 @@ public partial class MainWindow
     private void RefreshAccess(bool free)
     {
         bool enabled = QuickIdentity.Credential != null;
-        if (enabled && QuickIdentity.Locked) accessClock.Start();
+        if (enabled && assistLoop != null && QuickIdentity.Locked) accessClock.Start();
         else accessClock.Stop();
-        AssistFooter.Visibility = VisibleIf(!EditingAccess);
+        AssistFooter.Visibility = VisibleIf(StandaloneHome && !EditingAccess);
         AccessState.Text = "無人值守　" + (!enabled ? "未開啟" : QuickIdentity.Paused ? "暫停接收" :
             !CanAssist ? "等待連線" : QuickIdentity.Locked ? "暫時鎖定" : "已開啟");
         EditAccess.Content = enabled ? "更改密碼" : "設定密碼";
@@ -35,7 +34,8 @@ public partial class MainWindow
         SaveAccess.IsEnabled = CanAssist && !QuickIdentity.Paused && assist!.SupportsAccess;
         DisableAccess.Visibility = VisibleIf(enabled && !EditingAccess);
         DisableAccess.ToolTip = "刪除無人值守密碼並中斷目前連入的密碼連線";
-        AcceptAssist.Content = enabled ? "接收 ID 連線（含密碼連線）" : "允許他人提出協助請求，每次都要我同意";
+        AcceptAssist.Content = enabled ? "接收 ID 與密碼連線" : "接收 ID 連線請求";
+        AcceptAssist.ToolTip = enabled ? "使用密碼連入時不會再次詢問。" : "每次連入都需要你同意。";
     }
 
     private void RefreshAccessChoice()
@@ -44,8 +44,10 @@ public partial class MainWindow
         AccessPassword.Clear();
         RememberAccess.IsChecked = false;
         RememberAccess.Visibility = AccessPassword.Visibility = VisibleIf(password);
-        AssistHint.Text = password ? "記住密碼後，使用此 Windows 帳戶的人可雙擊連線。共用電腦請勿勾選。" :
-            "輸入對方提供的 9 位數 ID，等待對方同意。";
+        AssistHint.Text = IpInput ? "請使用對方的 IP 直連密碼。自訂連接埠時請輸入 IP:連接埠。" :
+            !idEnabled ? (ipEnabled ? "輸入私有 IP 或卡片別名。IP 直連不經雲端。" : "請輸入管理裝置的名稱或別名。") :
+            password ? "記住密碼後，使用此 Windows 帳戶的人可雙擊連線。共用電腦請勿勾選。" :
+            "輸入 ID 需對方同意。使用別名會沿用該卡片的連線方式。";
     }
 
     private void UseAccessClick(object sender, RoutedEventArgs e)
@@ -66,12 +68,13 @@ public partial class MainWindow
 
     private void EditAccessClick(object sender, RoutedEventArgs e)
     {
-        if (!CanAssist || QuickIdentity.Paused || call != null || invitation != null || busy || InTray) return;
+        if (!CanAssist || QuickIdentity.Paused || call != null || invitation != null || busy || InTray || EditingDevice || ipDial != null) return;
         ClearAccessFields();
         Notice();
         AssistInfo.Text = "";
         AccessSetup.Visibility = Visibility.Visible;
         RefreshAssist();
+        Scroll.ScrollToTop();
         NewAccessPassword.Focus();
     }
 
@@ -110,14 +113,14 @@ public partial class MainWindow
             QuickIdentity.SetAccess(verifier);
             ClearAccessFields();
             RefreshAssist();
-            AssistInfo.Text = "已開啟無人值守。請讓 MyLink 停留在「ID 連線」頁面，可最小化到通知區。";
+            AssistInfo.Text = "已開啟無人值守。在首頁即可接收 ID 連線，也可最小化到通知區。";
             Scroll.ScrollToTop();
         }, "正在保護密碼…");
     }
 
     private void DisableAccessClick(object sender, RoutedEventArgs e)
     {
-        if (!QuickMode || QuickIdentity.Credential == null || busy) return;
+        if (!OnHome || !idEnabled || QuickIdentity.Credential == null || busy) return;
         if (invitation is {Viewer:false, Password:true}) CancelInvitation("已取消密碼連線。");
         if (call is {Quick:true, Viewer:false, PasswordAccess:true}) EndDesktop();
         try
@@ -129,7 +132,7 @@ public partial class MainWindow
         catch
         {
             // Never keep listening if revocation could not be persisted.
-            LeaveAssist();
+            StopAssistService();
             Notice("無法刪除密碼，已停止接收 ID 連線。請確認本機寫入權限並重新關閉無人值守。",true);
         }
         RefreshAssist();

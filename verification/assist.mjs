@@ -148,7 +148,7 @@ try {
     const child = spawn(
       "windows/MyLink.Tests/bin/Release/net10.0-windows10.0.19041.0/MyLink.Tests.exe",
       ["--assist", uri.toString()],
-      { stdio: "inherit", windowsHide: true, timeout: 120000 },
+      { stdio: "inherit", windowsHide: true, timeout: 180000 },
     )
     assert.equal((await once(child, "exit"))[0], 0)
   }

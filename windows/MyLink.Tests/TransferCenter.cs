@@ -17,7 +17,10 @@ internal static partial class Program
         await Until(() => remote.TransferOrder.Count == 1, "Missing switch test source");
         ClipboardChord(remote, Key.V, true);
         await Until(() => remote.Jobs.Count == 1 && remote.PasteMessage.Contains('%') &&
-            Directory.Exists(board.Folder) && Directory.GetDirectories(board.Folder!, ".MyLink-*.partial").Any(),
+            // The destination folder is created before the first data packet.
+            // Interrupt only once the receiver has opened the actual partial file.
+            Directory.Exists(board.Folder) && Directory.EnumerateDirectories(board.Folder!, ".MyLink-*.partial")
+                .Any(folder => Directory.EnumerateFiles(folder, "*.part").Any()),
             "Transfer not active during route test");
         viewer.DropLocalRoute();
         try
